@@ -689,7 +689,15 @@ impl AppState {
             // The micro-batch and the file mapping this load takes: the
             // flags', unless the expert cache chose (`fit::plan_moe_cache`,
             // `fit::plan_read_into_memory`).
-            let cache_n_ubatch = plan.as_ref().and_then(|plan| plan.n_ubatch);
+            //
+            // Not without flash attention: its compute buffer grows with the micro-batch
+            // times the context, and at 2,048 tokens beside 65,536 of context on
+            // Qwen3.8-Flash-Next it wanted 13,395 MiB; the load tried, logged the
+            // out-of-memory errors, and fell back to the default anyway (28-11-2026).
+            let cache_n_ubatch = plan
+                .as_ref()
+                .and_then(|plan| plan.n_ubatch)
+                .filter(|_| self.flash_attn);
             let load_n_ubatch = cache_n_ubatch
                 .or(self.n_ubatch)
                 .unwrap_or(crate::inference::DEFAULT_N_UBATCH);
