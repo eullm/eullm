@@ -495,6 +495,24 @@ type StateCheckpoints = Vec<Vec<StateCheckpoint>>;
 /// How many checkpoints a slot keeps: the two its last prompt left.
 const STATE_CHECKPOINTS_PER_SLOT: usize = 2;
 
+/// Says that a micro-batch above the default did not fit and that prompts
+/// are read the default's tokens at a time instead, in the log and in the
+/// Monitor's history.
+fn warn_micro_batch_fallback(n_ubatch: u32, e: &impl std::fmt::Display) {
+    tracing::warn!(
+        "A micro-batch of {n_ubatch} tokens did not fit ({e}; the out-of-memory error above is \
+         that attempt, not a failed load). Reading prompts {} tokens at a time instead",
+        super::DEFAULT_N_UBATCH
+    );
+    crate::monitor::history::event(
+        "warning",
+        format!(
+            "Micro-batch {n_ubatch} → {}: its compute buffer did not fit ({e})",
+            super::DEFAULT_N_UBATCH
+        ),
+    );
+}
+
 /// How many tokens before a prompt's end its recurrent state is kept: 4, the
 /// header of an answer a chat template may write again otherwise (Qwen3's
 /// empty thinking block), and a micro-batch more, as llama.cpp's server does.
@@ -2344,6 +2362,29 @@ fn run_scheduler_loop(
     // cap the reserve at n_outputs_max_per_seq=1 per sequence, while our
     // host-side sampling path fell into the n_batch-sized default. The true
     // ceiling here is one output per concurrent slot.
+    // `--moe-cache auto` measures the cache beside the context this scheduler
+    // really makes, so the micro-batch is settled first: a larger one whose
+    // compute buffer does not fit beside the planned cache goes back to the
+    // default here, before the measure, and not after it (below), when the
+    // cache was already sized beside a context with the smaller buffer the
+    // plan expected. Without flash attention the 2,048-token micro-batch of
+    // Qwen3.8-Flash-Next at 65,536 tokens wanted 13,395 MiB; the cache was
+    // measured with it, could not be, stayed as planned beside the 3,391 MiB
+    // of the default's buffer, and the first long prompt aborted the server
+    // (28-11-2026).
+    if config.moe_cache_grow.is_some()
+        && config.moe_cache_bytes > 0
+        && config.n_ubatch > super::DEFAULT_N_UBATCH
+        && image_ubatch.is_none()
+    {
+        let params = super::build_ctx_params(&config, ctx_size)
+            .with_n_seq_max(sched_config.max_batch_size as u32)
+            .with_n_outputs_max(n_outputs_max);
+        if let Err(e) = model.new_context(&backend, params) {
+            warn_micro_batch_fallback(config.n_ubatch, &e);
+            config.n_ubatch = super::DEFAULT_N_UBATCH;
+        }
+    }
     // `--moe-cache auto`: the VRAM the plan left over goes to the cache, measured
     // with the context this scheduler really makes.
     config.moe_cache_bytes = super::grow_moe_cache(&backend, model, &config, |c| {
@@ -2385,20 +2426,7 @@ fn run_scheduler_loop(
     // 16 GB RTX 5070 Ti and the load failed (24-11-2026).
     let first = match first {
         Err(e) if config.n_ubatch > super::DEFAULT_N_UBATCH => {
-            tracing::warn!(
-                "A micro-batch of {} tokens did not fit ({e}; the out-of-memory error above is \
-                 that attempt, not a failed load). Reading prompts {} tokens at a time instead",
-                config.n_ubatch,
-                super::DEFAULT_N_UBATCH
-            );
-            crate::monitor::history::event(
-                "warning",
-                format!(
-                    "Micro-batch {} → {}: its compute buffer did not fit ({e})",
-                    config.n_ubatch,
-                    super::DEFAULT_N_UBATCH
-                ),
-            );
+            warn_micro_batch_fallback(config.n_ubatch, &e);
             config.n_ubatch = super::DEFAULT_N_UBATCH;
             let params = super::build_ctx_params(&config, ctx_size)
                 .with_n_seq_max(sched_config.max_batch_size as u32)

@@ -522,11 +522,6 @@ pub(crate) fn grow_moe_cache(
     config: &InferenceConfig,
     params_for: impl Fn(&InferenceConfig) -> LlamaContextParams,
 ) -> u64 {
-    // Granularity of the cache, as in `fit::plan_moe_cache`.
-    const STEP: u64 = 256 << 20;
-    // Left free beyond that for what the first request makes.
-    const MARGIN: u64 = 256 << 20;
-
     let planned = config.moe_cache_bytes;
     let Some(grow) = config.moe_cache_grow else {
         return planned;
@@ -534,53 +529,117 @@ pub(crate) fn grow_moe_cache(
     if planned == 0 || config.mtp > 0 || config.mtp_model.is_some() {
         return planned;
     }
-    let measure = |bytes: u64| -> Option<(u64, u64)> {
+    let measure = |bytes: u64| -> Option<u64> {
         let mut probe = config.clone();
         probe.moe_cache_bytes = bytes;
         let ctx = model.new_context(backend, params_for(&probe)).ok()?;
         let memory = gpu_memory(config.first_gpu_only);
         drop(ctx);
-        memory
+        memory.map(|(free, _)| free)
     };
     // Never less than the reserve the whole load is sized to leave. Without
     // prefetch slots nothing is made after this context, and that reserve
     // (plus the margin) is all that is kept.
-    let kept = grow_kept_bytes(grow.keep_bytes, config.vram_reserve);
-    let Some((free, _)) = measure(planned) else {
-        let fits = |bytes: u64| {
-            measure(bytes).is_some_and(|(free_after, _)| free_after >= kept.saturating_sub(MARGIN))
-        };
-        return match largest_fitting(crate::fit::MOE_CACHE_MIN_BYTES, planned, STEP, fits) {
-            Some(smaller) => {
-                tracing::warn!(
-                    "--moe-cache auto: no context fits beside the planned {:.2} GiB cache, the \
-                     cache goes down to {:.2} GiB",
-                    (planned as f64) / f64::from(1u32 << 30),
-                    (smaller as f64) / f64::from(1u32 << 30),
-                );
-                smaller
-            }
-            // Not even the smallest cache: the load fails as it would have,
-            // with the context's own error.
-            None => planned,
-        };
-    };
-    let extra = free.saturating_sub(kept) / STEP * STEP;
-    let target = (planned + extra).min(grow.max_bytes / STEP * STEP);
-    if target <= planned {
-        return planned;
+    let kept = grow_kept_bytes(grow.keep_bytes, config.vram_reserve)
+        + attention_scratch_bytes(
+            config.flash_attn,
+            model.n_head(),
+            config.n_ubatch,
+            config.context_size,
+        );
+    sized_moe_cache(planned, grow.max_bytes, kept, measure)
+}
+
+/// What attention without flash attention takes from llama.cpp's CUDA pool
+/// as a prompt is read, outside the compute buffer the context reserves:
+/// the scores of a micro-batch against the whole context, converted to f16
+/// for cuBLAS (`ggml_cuda_mul_mat_batched_cublas`), `n_head` × `n_ubatch` ×
+/// `n_ctx` × 2 bytes. Nothing with flash attention, which reads the scores
+/// a tile at a time. With --no-flash-attn, Qwen3.8-Flash-Next at 65,536
+/// tokens left 1,993 MiB free beside a 5.25 GiB expert cache, the prefetch
+/// took 1 GiB of it, and a 47,714-token prompt ran CUDA out of memory
+/// growing the pool (28-11-2026).
+fn attention_scratch_bytes(flash_attn: bool, n_head: u32, n_ubatch: u32, n_ctx: u32) -> u64 {
+    if flash_attn {
+        0
+    } else {
+        u64::from(n_head) * u64::from(n_ubatch) * u64::from(n_ctx) * 2
     }
-    match measure(target) {
-        Some((free_after, _)) if free_after >= kept.saturating_sub(MARGIN) => {
-            tracing::info!(
-                "--moe-cache auto: {:.2} GiB of VRAM were left over after the plan, the cache goes from {:.2} to {:.2} GiB",
-                (free as f64) / f64::from(1u32 << 30),
-                (planned as f64) / f64::from(1u32 << 30),
-                (target as f64) / f64::from(1u32 << 30),
-            );
-            target
+}
+
+/// The size `grow_moe_cache` loads with, given `measure`, the VRAM free
+/// beside a context made with a cache of so many bytes (`None`: the context
+/// cannot be made). The cache grows into what is free beyond `kept`; it
+/// shrinks to the largest size that leaves `kept` (less a margin) free when
+/// the planned one does not, whether the context fails or is made with too
+/// little left beside it.
+///
+/// Until 0.10.30 only a context that failed made it shrink. Without flash
+/// attention a context of 65,536 tokens on Qwen3.8-Flash-Next was made with
+/// the 7 GiB cache planned for flash attention and a compute buffer four
+/// times the planned one (3,391 MiB), 203 MiB were left free, and the first
+/// long prompt ran CUDA out of memory and aborted the server (28-11-2026).
+fn sized_moe_cache(
+    planned: u64,
+    max_bytes: u64,
+    kept: u64,
+    measure: impl Fn(u64) -> Option<u64>,
+) -> u64 {
+    // Granularity of the cache, as in `fit::plan_moe_cache`.
+    const STEP: u64 = 256 << 20;
+    // Left free beyond that for what the first request makes.
+    const MARGIN: u64 = 256 << 20;
+    let floor = kept.saturating_sub(MARGIN);
+    let gib = |bytes: u64| (bytes as f64) / f64::from(1u32 << 30);
+    match measure(planned) {
+        Some(free) if free >= floor => {
+            let extra = free.saturating_sub(kept) / STEP * STEP;
+            let target = (planned + extra).min(max_bytes / STEP * STEP);
+            if target <= planned {
+                return planned;
+            }
+            match measure(target) {
+                Some(free_after) if free_after >= floor => {
+                    tracing::info!(
+                        "--moe-cache auto: {:.2} GiB of VRAM were left over after the plan, the \
+                         cache goes from {:.2} to {:.2} GiB",
+                        gib(free),
+                        gib(planned),
+                        gib(target),
+                    );
+                    target
+                }
+                _ => planned,
+            }
         }
-        _ => planned,
+        measured => {
+            let fits = |bytes: u64| measure(bytes).is_some_and(|free| free >= floor);
+            match largest_fitting(crate::fit::MOE_CACHE_MIN_BYTES, planned, STEP, fits) {
+                Some(smaller) => {
+                    match measured {
+                        Some(free) => tracing::warn!(
+                            "--moe-cache auto: the planned {:.2} GiB cache leaves {:.2} GiB of \
+                             VRAM beside the context, less than the {:.2} GiB kept free, the \
+                             cache goes down to {:.2} GiB",
+                            gib(planned),
+                            gib(free),
+                            gib(kept),
+                            gib(smaller),
+                        ),
+                        None => tracing::warn!(
+                            "--moe-cache auto: no context fits beside the planned {:.2} GiB \
+                             cache, the cache goes down to {:.2} GiB",
+                            gib(planned),
+                            gib(smaller),
+                        ),
+                    }
+                    smaller
+                }
+                // Not even the smallest: the load goes on as it would have,
+                // and fails, when it does, with the context's own error.
+                None => planned,
+            }
+        }
     }
 }
 
@@ -3753,6 +3812,52 @@ mod tests {
         assert_eq!(
             largest_fitting(min, 52 * GIB, STEP, |b| b < 52 * GIB),
             Some(52 * GIB - STEP)
+        );
+    }
+
+    /// Without flash attention the scores of a micro-batch against the whole
+    /// context are kept free beside the cache; with it, nothing.
+    #[test]
+    fn attention_without_flash_attention_keeps_its_scores_free() {
+        assert_eq!(attention_scratch_bytes(true, 32, 512, 65_536), 0);
+        assert_eq!(attention_scratch_bytes(false, 32, 512, 65_536), 2 * GIB);
+    }
+
+    /// The cache grows into what is free beyond what is kept, and shrinks
+    /// when the planned one leaves less, whether the context fails or is made
+    /// with too little beside it.
+    #[test]
+    fn the_cache_grows_into_free_vram_and_shrinks_when_too_little_is_left() {
+        let kept = 2 * GIB;
+        // Each GiB of cache takes a GiB of what is free.
+        let card =
+            |free_without_cache: u64| move |bytes: u64| free_without_cache.checked_sub(bytes);
+        // Room to spare: 4.5 GiB free beside the planned 7 GiB, 2.5 beyond
+        // the 2 kept, and the cache takes them.
+        assert_eq!(
+            sized_moe_cache(7 * GIB, 20 * GIB, kept, card(11 * GIB + GIB / 2)),
+            9 * GIB + GIB / 2
+        );
+        // No more than the most the cache can take.
+        assert_eq!(
+            sized_moe_cache(7 * GIB, 7 * GIB, kept, card(20 * GIB)),
+            7 * GIB
+        );
+        // Flash attention off: the context is made with 203 MiB left. The
+        // cache comes down to where 2 GiB less the margin stay free.
+        let after = sized_moe_cache(7 * GIB, 20 * GIB, kept, card(7 * GIB + 203 * MIB));
+        assert!(after < 7 * GIB, "{after}");
+        assert!(7 * GIB + 203 * MIB - after >= kept - 256 * MIB);
+        // The context cannot be made with the planned cache at all.
+        let fails_above = |bytes: u64| (bytes <= 5 * GIB).then_some(kept);
+        assert_eq!(
+            sized_moe_cache(7 * GIB, 20 * GIB, kept, fails_above),
+            5 * GIB
+        );
+        // Not even the smallest leaves enough: the planned size stays.
+        assert_eq!(
+            sized_moe_cache(7 * GIB, 20 * GIB, kept, |_| Some(0)),
+            7 * GIB
         );
     }
 
