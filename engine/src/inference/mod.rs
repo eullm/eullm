@@ -540,8 +540,31 @@ pub(crate) fn grow_moe_cache(
     // Never less than the reserve the whole load is sized to leave. Without
     // prefetch slots nothing is made after this context, and that reserve
     // (plus the margin) is all that is kept.
-    let kept = grow_kept_bytes(grow.keep_bytes, config.vram_reserve);
+    let kept = grow_kept_bytes(grow.keep_bytes, config.vram_reserve)
+        + attention_scratch_bytes(
+            config.flash_attn,
+            model.n_head(),
+            config.n_ubatch,
+            config.context_size,
+        );
     sized_moe_cache(planned, grow.max_bytes, kept, measure)
+}
+
+/// What attention without flash attention takes from llama.cpp's CUDA pool
+/// as a prompt is read, outside the compute buffer the context reserves:
+/// the scores of a micro-batch against the whole context, converted to f16
+/// for cuBLAS (`ggml_cuda_mul_mat_batched_cublas`), `n_head` × `n_ubatch` ×
+/// `n_ctx` × 2 bytes. Nothing with flash attention, which reads the scores
+/// a tile at a time. With --no-flash-attn, Qwen3.8-Flash-Next at 65,536
+/// tokens left 1,993 MiB free beside a 5.25 GiB expert cache, the prefetch
+/// took 1 GiB of it, and a 47,714-token prompt ran CUDA out of memory
+/// growing the pool (28-11-2026).
+fn attention_scratch_bytes(flash_attn: bool, n_head: u32, n_ubatch: u32, n_ctx: u32) -> u64 {
+    if flash_attn {
+        0
+    } else {
+        u64::from(n_head) * u64::from(n_ubatch) * u64::from(n_ctx) * 2
+    }
 }
 
 /// The size `grow_moe_cache` loads with, given `measure`, the VRAM free
@@ -3790,6 +3813,14 @@ mod tests {
             largest_fitting(min, 52 * GIB, STEP, |b| b < 52 * GIB),
             Some(52 * GIB - STEP)
         );
+    }
+
+    /// Without flash attention the scores of a micro-batch against the whole
+    /// context are kept free beside the cache; with it, nothing.
+    #[test]
+    fn attention_without_flash_attention_keeps_its_scores_free() {
+        assert_eq!(attention_scratch_bytes(true, 32, 512, 65_536), 0);
+        assert_eq!(attention_scratch_bytes(false, 32, 512, 65_536), 2 * GIB);
     }
 
     /// The cache grows into what is free beyond what is kept, and shrinks
