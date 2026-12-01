@@ -859,7 +859,26 @@ JUPITER, named by its Slurm job id.
   of maintenance were most likely already known and added. What is lost
   beyond them is the cooling outage, from the 27th until the maintenance
   begins. With 355 node-hours left of 1,250, the work moves to
-  14-31 December, about 21 node-hours a day. The jobs queued on the 26th (four lines, 162 jobs) are to be
+  14-31 December, about 21 node-hours a day.
+
+  **Mistral Large 4 as a teacher, asked of JUPITER by Leonardo (30-11).**
+  On Leonardo the model (1T, 52B active) loaded over four nodes through
+  llama.cpp's RPC in 58 minutes and wrote nothing. One GH200 node has 384
+  GB of HBM and about 480 GB of Grace memory over NVLink-C2C, enough for
+  the GGUF UD-Q4_K_XL (14 parts, ~605 GB), which the same Hugging Face
+  repository serves (unsloth), so it is downloaded on a login node rather
+  than copied from Leonardo; the engine's llama.cpp pin knows the
+  `mistral-large4` architecture. `sbatch_large4_pilot.slurm`: every layer
+  on the GPUs, the experts of as few layers as load in the Grace memory
+  (`--n-cpu-moe`, tried upwards from 40% of the layers), eight requests of
+  6,144 tokens; load time, tokens a second with one and eight requests,
+  memory; under 1 token a second with eight the job stops; otherwise the
+  pilot, cases and explanations of the first 200 articles, as Gemma's on
+  Leonardo (7% and 6% of rows flagged by every checker). The rows go to
+  Leonardo, whose checkers and report judge every teacher of the pilot.
+  The licence (modified MIT, a clause on serving third parties) allows the
+  trial; before any production use the PI reads the clause. To run once
+  JUPITER is back from its maintenance. The jobs queued on the 26th (four lines, 162 jobs) are to be
   checked once the system is back.
 
   General abilities (GSM8K / ARC-E / ARC-C, 400 each; g9r-r2 353 / 361 /
