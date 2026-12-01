@@ -125,7 +125,9 @@ partizione, `lrd_all_serial`, ha `MaxSubmitPU=10`, `MaxJobsPU=2` e
 `MaxTRESPU=cpu=8,mem=30800M,node=1` per tutti i lavori di un utente insieme,
 4 ore al massimo. Un pacchetto chiede 30 GB, quindi ne gira uno alla volta,
 non due. Esiste anche `qos_mserial` (20 core e 77 GB per utente, 4 ore,
-nessun limite di invio indicato).
+nessun limite di invio indicato, con `OverPartQOS`, cioè sopra i limiti della
+partizione), ma non è tra le QOS del nostro account: un invio di prova con
+`--qos=qos_mserial` risponde `Invalid qos specification`.
 Ogni round di training passa da lì una volta, per il pacchetto: unione
 dell'adattatore, GGUF, lavoro solo CPU. Così ci passano anche le
 ricostruzioni dei pesi uniti cancellati dalla pulizia dello scratch e le

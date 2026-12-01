@@ -398,9 +398,14 @@ novembre (domande 5 e 7).
    si spezza in molti lavori da 1-3 GPU. Ognuno ha un passo seriale (unione
    e GGUF), e con dieci posti un piano di più giorni non entra in coda: il
    1/12 ne ha rifiutato metà, e la coda era vuota con 1.345 ore nodo di
-   ritardo (`fastlane-infrastruttura.md`, 1 dicembre). Chiedere un limite
-   più alto per il progetto, o una QOS per lavori solo CPU. Nel frattempo i
-   pacchetti in eccesso vanno su una GPU. *Da inviare.*
+   ritardo (`fastlane-infrastruttura.md`, 1 dicembre). La QOS della
+   partizione ha 10 in coda, 2 in esecuzione, 8 core e 30,8 GB per utente,
+   quindi gira un pacchetto alla volta. `qos_mserial` (20 core, 77 GB,
+   `OverPartQOS`, nessun limite di invio) risolverebbe, ma il nostro account
+   non ce l'ha: un invio di prova risponde `Invalid qos specification`
+   (associazioni: `boost_qos_bprod`, `boost_qos_dbg`, `boost_qos_lprod`,
+   `normal`). Si chiede di abilitare `qos_mserial` per `aifac_f02_1400`.
+   Nel frattempo i pacchetti in eccesso vanno su una GPU. *Da inviare.*
 
 ## Report finale
 
