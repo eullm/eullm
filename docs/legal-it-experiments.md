@@ -1610,3 +1610,35 @@ full volume, clean): r2l-k850, g1, OPD 200; the 4B on clean files, jpn17
 with k8-jpn17 merged whole (197 on the closed book) and 300 steps of OPD
 with jpn17 as teacher. The queue stood empty from 26 to 28 November with
 nothing behind the chains that ended: the hours of those two days are lost.
+
+## 31. 2026-11-30: the clean candidate chosen, and Large 4 closed on Leonardo
+
+**The clean candidates** (against r2l, the same condition; closed book of 674):
+
+| | devbig | no note | practical | closed book |
+|---|---|---|---|---|
+| r2l-k850-g1-opd200 (Gemma only, clean), seeds 0 and 1 | 10:8, 8:6 | 15:13, 11:8 | 7:12, 5:10 | 270, 214 |
+| r2l-k950-g1-opd200 (Qwen and Gemma, clean), seeds 0-2 | 8:11, 8:9, 8:6 | 14:14, 12:11, 12:9 | 8:16, 7:12, 9:16 | 216, 233, 235 |
+
+**r2l-k850-g1-opd200, seed 0, is the clean candidate**: the only one ahead
+of r2l on devbig in both seeds, with and without the note, a little behind
+on the practical exam (not significant), and 38% more on the closed book.
+Taught by Gemma 4 31B alone (Apache 2.0); Flash-Next and gpt-oss only
+checked. It sits the held-out exams (the 233 questions with and without the
+note, and the practical held-out, where r2l answered 48 of 70); a GRPO
+round with the false premises rebuilt by the corrected `premise_gen` (796
+prompts) runs on it, and the recipe runs on k10 (Qwen and all eight Gemma
+samples, clean) and on the 4B.
+
+**Large 4 over llama.cpp's RPC: not usable for a corpus.** With InfiniBand
+it loaded in 58 minutes, then every one of 144 requests timed out: none
+kept in 100 minutes. The RPC backend splits the model by layers, so each
+token crosses the 16 GPUs one after the other and the network twelve
+times, over plain TCP; llama.cpp calls it experimental. Serving a 1T MoE
+is done with tensor and expert parallelism over NVLink (vLLM, SGLang),
+on nodes of eight 80-192 GB GPUs, across nodes over RDMA. On Leonardo
+that would be vLLM on 8 nodes (FP8 weights, about 1 TB, do not leave room
+for the cache on 4 A100 nodes), with a vLLM build for its CUDA: days of
+work and about a hundred node-hours to try, for a teacher not shown to beat
+Gemma's 6-7% on a corpus the checkers already filter. Closed on Leonardo;
+the GH200 nodes of JUPITER (96 GB, FP8) are the place to try it if ever.
