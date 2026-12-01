@@ -103,11 +103,16 @@ def test_the_round_is_queued_whole_and_in_order(tmp_path):
     assert calls[5][7].endswith("norm-exam-devbig.jsonl")
 
 
-def test_a_full_serial_partition_refuses_the_round_before_anything_is_queued(tmp_path):
+def test_a_full_serial_partition_packages_on_one_gpu_instead(tmp_path):
+    # 2026-12-01: refusing the round left a plan's later lanes half-queued
     env, log = _setup(tmp_path, serial=10)
     r = _run(env, "jg-x", str(Path(env["WORK"]) / "start"), "3", "750")
-    assert r.returncode == 1 and "lrd_all_serial" in r.stderr
-    assert not log.exists()
+    assert r.returncode == 0, r.stderr
+    assert "boost_usr_prod" in r.stderr
+    calls = [ln.split("|") for ln in log.read_text(encoding="utf-8").splitlines()]
+    pkg = next(c[1] for c in calls if "eullm-package-jg-x" in c[1])
+    assert "-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G" in pkg
+    assert not any("lrd_all_serial" in c[1] for c in calls)
 
 
 def test_links_zero_packages_and_examines_a_chain_already_queued(tmp_path):

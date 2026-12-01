@@ -29,7 +29,7 @@
 #      Enterprise asks. Compare with compare_graded.py.
 #
 # A round takes 1 place on the serial partition (the packaging); with none
-# free it is refused before anything is submitted. LINKS=0 queues only steps 2-5, after AFTER
+# free the packaging goes to one GPU of boost_usr_prod. LINKS=0 queues only steps 2-5, after AFTER
 # (afterany): the packaging and exams of a chain already queued.
 #
 # Written on 2026-10-15: the first judge-reward rounds were submitted as
@@ -51,7 +51,8 @@
 #   PACKAGED       the job id of a packaging already queued for NAME (LINKS=0):
 #                  only the exams are queued, after it, and no serial place is
 #                  taken -- to move a round's exams off the serial partition
-#   SERIAL_LIMIT   jobs a user may queue on lrd_all_serial (default 10)
+#   SERIAL_LIMIT   jobs a user may queue on lrd_all_serial (default 10); past
+#                  it the packaging runs on one GPU of boost_usr_prod
 #   GRPO_MERGED_ROOT  where the merged bf16 weights go (default the project's
 #                  fast scratch, .../grpo-merged/NAME, behind a symlink at
 #                  NAME/merged; unused when the scratch is not there)
@@ -114,11 +115,16 @@ if [ -z "${PACKAGED:-}" ] && [ -n "$(squeue --me -h -n "eullm-package-$NAME" -o 
     echo "[round] $NAME: packaging already queued, nothing submitted"
     exit 0
 fi
+# The packaging is CPU work and belongs on the serial partition; when that is
+# full it goes to one GPU of boost_usr_prod instead of refusing the round: on
+# 2026-12-01 a plan of six lanes found the 10 places taken, and every lane
+# after the first ones was refused while its OPD chains were already queued.
 serial=$(squeue --me -h -p lrd_all_serial -o %i 2>/dev/null | wc -l)
+PKG_WHERE=(-p lrd_all_serial -c 4 --mem=30G)
 if [ -z "${PACKAGED:-}" ] && [ $((serial + 1)) -gt "${SERIAL_LIMIT:-10}" ]; then
-    echo "[round] $NAME: $serial jobs queued on lrd_all_serial, a round needs 1 of" \
-         "${SERIAL_LIMIT:-10}: nothing submitted, try when some have ended" >&2
-    exit 1
+    PKG_WHERE=(-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G)
+    echo "[round] $NAME: $serial jobs queued on lrd_all_serial (${SERIAL_LIMIT:-10} a user)," \
+         "the packaging goes to one GPU of boost_usr_prod" >&2
 fi
 
 sub() {  # sbatch that prints the job id; fails (and says so) when sbatch does
@@ -187,7 +193,7 @@ fi
 if [ -n "${PACKAGED:-}" ]; then
     pkg=$PACKAGED
 else
-    pkg=$(sub -J "eullm-package-$NAME" -p lrd_all_serial -c 4 --mem=30G -t 04:00:00 \
+    pkg=$(sub -J "eullm-package-$NAME" "${PKG_WHERE[@]}" -t 04:00:00 \
         -o "$G/logs/%x-%j.out" ${dep:+--dependency=$dep} \
         --wrap "$ENVSH && PYTHONPATH=$REPO/forge python -c 'import sys; from eullm_forge.identity import merge_identity_adapter as m; m(*sys.argv[1:])' $START $OUT/adapter $OUT/merged && GGUF_NAME=$NAME LCPP_SKIP_UPDATE=1 bash $REPO/forge/scripts/quantize_to_gguf.sh $OUT/merged $OUT/gguf && rm -f $OUT/gguf/$NAME-f16.gguf") || exit 1
     echo "[round] merge + GGUF: $pkg"

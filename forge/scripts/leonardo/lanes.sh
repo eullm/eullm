@@ -41,6 +41,15 @@ after_pkg() {
     if [ -s "$G/$1/gguf/$1-q4_k_m.gguf" ]; then remerge "$1"; else pkg_id "$1"; fi
 }
 
+# where a CPU job goes: the serial partition while it has room (10 queued
+# jobs a user), one GPU of boost_usr_prod after (2026-12-01: a plan's remerge
+# and scaling jobs were refused there with QOSMaxSubmitJobPerUserLimit)
+cpu_part() {
+    local n; n=$(squeue --me -h -p lrd_all_serial -o %i 2>/dev/null | wc -l)
+    if [ "$n" -lt "${SERIAL_LIMIT:-10}" ]; then echo "-p lrd_all_serial -c 4 --mem=30G"
+    else echo "-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G"; fi
+}
+
 # closed-book exam of a packaged round, after its packaging when given
 closed_book() {
     EXAM_ITEMS=$E/closed-book.jsonl EXAM_OUT=$C EXAM_MODELS="cb-$1=$G/$1/merged" \
@@ -59,7 +68,8 @@ remerge() {  # name
     [ -n "$st" ] && [ -e "$G/$n/adapter/adapter_config.json" ] ||
         { echo "!! $n: no start or no adapter to merge again" >&2; return 1; }
     dst=$F/grpo-merged/$n; mkdir -p "$dst"; [ -e "$G/$n/merged" ] || ln -s "$dst" "$G/$n/merged"
-    sbatch --parsable -p lrd_all_serial -c 4 --mem=30G -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
+    # shellcheck disable=SC2046
+    sbatch --parsable $(cpu_part) -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
         --wrap "source $WORK/eullm/forge/scripts/leonardo/env.sh && PYTHONPATH=$WORK/eullm/forge python -c 'import sys; from eullm_forge.identity import merge_identity_adapter as m; m(*sys.argv[1:])' $st $G/$n/adapter $dst"
 }
 
@@ -69,9 +79,11 @@ scale_job() {  # name adapter scale [after]
     local n=$1 ad=$2 s=$3 after=${4:-}
     mkdir -p "$G/$n"
     if [ -e "$G/$n/adapter/adapter_config.json" ]; then
-        sbatch --parsable -p lrd_all_serial -t 00:01:00 -J "eullm-ready-$n" --wrap true
+        # shellcheck disable=SC2046
+        sbatch --parsable $(cpu_part) -t 00:01:00 -J "eullm-ready-$n" --wrap true
     else
-        sbatch --parsable -p lrd_all_serial -c 2 --mem=16G -t 00:20:00 -J "eullm-scale-$n" \
+        # shellcheck disable=SC2046
+        sbatch --parsable $(cpu_part) -t 00:20:00 -J "eullm-scale-$n" \
             -o "$G/$n/scale-%j.out" ${after:+-d afterany:$after} \
             --wrap "cd $WORK/eullm && python forge/scripts/scale_adapter.py --adapter $ad --out $G/$n/adapter --scale $s"
     fi
@@ -83,6 +95,7 @@ package() {  # name base after
     local n=$1 base=$2 after=$3
     if ! grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null; then
         AFTER=$after GRPO_JUDGE_GGUF=$T bash "$L/submit_grpo_round.sh" "$n" "$base" 0 0 > "$G/$n/round.txt"
+        [ -n "$(pkg_id "$n")" ] || { echo "!! $n: not packaged, see $G/$n/round.txt" >&2; return 1; }
         closed_book "$n" "$(pkg_id "$n")"
     fi
     pkg_id "$n"
@@ -96,6 +109,7 @@ grpo() {  # name start links prompts [after] [extra grpo_train options]
     if ! queued "eullm-grpo-$n" && ! grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null; then
         AFTER=$after GRPO_PROMPTS=$pr GRPO_EXTRA=$extra GRPO_JUDGE_GGUF=$T \
             bash "$L/submit_grpo_round.sh" "$n" "$st" "$links" 750 > "$G/$n/round.txt"
+        [ -n "$(pkg_id "$n")" ] || { echo "!! $n: round not submitted, see $G/$n/round.txt" >&2; return 1; }
         closed_book "$n" "$(pkg_id "$n")"
     fi
     pkg_id "$n"
@@ -104,9 +118,34 @@ grpo() {  # name start links prompts [after] [extra grpo_train options]
 # 6 links of on-policy distillation of <student> by <teacher>, then its
 # packaging, exams and closed book; prints the packaging job id
 opd() {  # name student teacher opd-args [after]
-    local m=$1 st=$2 te=$3 args=$4 after=${5:-} lo
-    if queued "eullm-opd-$m" || [ -e "$G/$m/merged/config.json" ] || grep -q "merge + GGUF" "$G/$m/round.txt" 2>/dev/null; then
+    local m=$1 st=$2 te=$3 args=$4 after=${5:-} lo first
+    # a chain queued with nothing to wait for and no student would start and
+    # fail on "no student" (2026-12-01: the lanes whose GRPO round had been
+    # refused): cancelled, with its packaging and exams, and queued again below
+    first=$(squeue --me -h -n "eullm-opd-$m" -o "%i %t %E" 2>/dev/null | sort -n | head -1)
+    if [ -n "$first" ] && [ ! -e "$st/config.json" ] && ! squeue --me -h -n "eullm-opd-$m" -t R -o %i | grep -q . &&
+       case "$first" in *" PD (null)"|*" PD ") true ;; *) false ;; esac; then
+        echo "!! $m: queued without a student and with nothing to wait for: cancelled, queued again" >&2
+        scancel -u "$USER" -n "eullm-opd-$m"; scancel -u "$USER" -n "eullm-package-$m"; scancel -u "$USER" -n "eullm-exam-$m"
+        rm -f "$G/$m/round.txt"; sleep 5
+    elif queued "eullm-opd-$m" && ! grep -q "merge + GGUF" "$G/$m/round.txt" 2>/dev/null; then
+        # the chain is there, its packaging was refused (the serial partition was full)
+        lo=$(squeue --me -h -n "eullm-opd-$m" -o %i | sort -n | tail -1)
+        AFTER=$lo GRPO_JUDGE_GGUF=$T bash "$L/submit_grpo_round.sh" "$m" "$st" 0 0 > "$G/$m/round.txt"
+        [ -n "$(pkg_id "$m")" ] && closed_book "$m" "$(pkg_id "$m")"
         pkg_id "$m"; return
+    elif queued "eullm-opd-$m" || [ -e "$G/$m/merged/config.json" ] || grep -q "merge + GGUF" "$G/$m/round.txt" 2>/dev/null; then
+        pkg_id "$m"; return
+    fi
+    # a student that is a packaged round's merged weights, removed by the
+    # scratch's cleanup, is merged again first (2026-12-01: an OPD seed
+    # failed on "no student" with its six links, package and exams)
+    local r rm
+    case "$st" in "$G"/*/merged) r=${st#"$G"/}; r=${r%/merged}
+        if [ ! -e "$st/config.json" ] && [ -s "$G/$r/gguf/$r-q4_k_m.gguf" ]; then
+            rm=$(remerge "$r") || return 1; after="${after:+$after:}$rm"; fi ;; esac
+    if [ -z "$after" ] && [ ! -e "$st/config.json" ]; then
+        echo "!! $m: no student at $st and nothing to wait for: not queued" >&2; return 1
     fi
     mkdir -p "$G/$m"; [ -e "$G/$m/prompts.jsonl" ] || cp "$P0" "$G/$m/prompts.jsonl"
     lo=$(OPD_STUDENT=$st OPD_TEACHER=$te OPD_PROMPTS=$G/$m/prompts.jsonl OPD_OUT=$G/$m OPD_ARGS="$args" \
@@ -114,6 +153,7 @@ opd() {  # name student teacher opd-args [after]
         --gres=gpu:2 --cpus-per-task=16 --mem=240G | awk '/submitted/{id=$3} END{print id}')
     [ -n "$lo" ] || { echo "!! $m: the OPD chain was not submitted" >&2; return 1; }
     AFTER=$lo GRPO_JUDGE_GGUF=$T bash "$L/submit_grpo_round.sh" "$m" "$st" 0 0 > "$G/$m/round.txt"
+    [ -n "$(pkg_id "$m")" ] || { echo "!! $m: OPD queued but not packaged, see $G/$m/round.txt" >&2; return 1; }
     closed_book "$m" "$(pkg_id "$m")"
     pkg_id "$m"
 }
