@@ -340,6 +340,22 @@ Senza cancelli ci sono ~17.500 GPU-ore (A0-A2, B, C0-C3, C5): bastano a
 riempire la coda fino a dicembre inoltrato, quando A2 e C1 hanno già dato
 il loro esito.
 
+### Il 1° dicembre: il posto di A3
+
+Al 1° dicembre il progetto era a 1.094 ore nodo consumate su 2.440 della
+linea retta. Le 7.000 ore di A3 erano cadute con il cancello di A2-mini
+(registro, sezione 15), e al loro posto non era entrato nessun lavoro della
+stessa taglia. Da allora la ricetta girava su 8B e 4B, a 2-3 GPU per lavoro.
+Decisione del PI, quella sera: **a + b**.
+* **a: la ricetta su uno studente grande** (C3), Qwen3-30B-A3B-Instruct-2507,
+  il backbone di A1. Primo passo la LoRA di conoscenza sul corpus pulito, con
+  3 GPU per anello (`plans/2026-12-01-30b.sh`); GRPO e OPD sul 30B dopo che
+  la conoscenza avrà risposto.
+* **b: la linea B**, a partire da B0: l'all-reduce su 1, 2, 4 e 8 nodi interi
+  (`sbatch_allreduce_bench.slurm`), poi il lanciatore multinodo per i
+  training del 30B. Lo studente grande è il carico vero di B1, quindi lo
+  stesso lavoro serve due impegni.
+
 ## Calendario
 
 | Settimane | A — MoE n-gram | B — multinodo | C — coda |
@@ -379,7 +395,7 @@ JUPITER (1434) resta attivo fino al 31 dicembre. La divisione:
 ## Domande per CINECA
 
 La prima mail è partita il 2 novembre 2026 (domande 1-2), la seconda il 3
-novembre (domande 5 e 7).
+novembre (domande 5 e 7), la terza il 1° dicembre (domanda 8).
 
 1. Collegare o lasciare leggibile `$WORK` di AIFAC_P02_1147 fino alla copia
    interna; sorte di `$SCRATCH`. *Aperta.*
@@ -398,9 +414,15 @@ novembre (domande 5 e 7).
    si spezza in molti lavori da 1-3 GPU. Ognuno ha un passo seriale (unione
    e GGUF), e con dieci posti un piano di più giorni non entra in coda: il
    1/12 ne ha rifiutato metà, e la coda era vuota con 1.345 ore nodo di
-   ritardo (`fastlane-infrastruttura.md`, 1 dicembre). Chiedere un limite
-   più alto per il progetto, o una QOS per lavori solo CPU. Nel frattempo i
-   pacchetti in eccesso vanno su una GPU. *Da inviare.*
+   ritardo (`fastlane-infrastruttura.md`, 1 dicembre). La QOS della
+   partizione ha 10 in coda, 2 in esecuzione, 8 core e 30,8 GB per utente,
+   quindi gira un pacchetto alla volta. `qos_mserial` (20 core, 77 GB,
+   `OverPartQOS`, nessun limite di invio) risolverebbe, ma il nostro account
+   non ce l'ha: un invio di prova risponde `Invalid qos specification`
+   (associazioni: `boost_qos_bprod`, `boost_qos_dbg`, `boost_qos_lprod`,
+   `normal`). Si chiede di abilitare `qos_mserial` per `aifac_f02_1400`.
+   Nel frattempo i pacchetti in eccesso vanno su una GPU. *Inviata il 1°
+   dicembre 2026, in attesa di risposta.*
 
 ## Report finale
 

@@ -171,6 +171,14 @@ seems to change (`docs/cineca/fastlane-plan.md`, "Il primo giorno").
 4. **The serial partition is small:** `lrd_all_serial` allows 10 queued and
    2 running jobs per user. Keep it for packaging only; evaluation and
    anything that can, go on `boost_usr_prod` with one GPU.
+   Read from Slurm on 2026-12-01: the partition's QOS is `lrd_all_serial`
+   (`MaxSubmitPU=10`, waiting dependents included; `MaxJobsPU=2`;
+   `MaxTRESPU=cpu=8,mem=30800M,node=1` for all of a user's jobs together;
+   4 h), so two packaging jobs of 30 GB each do not run side by side: one
+   at a time. `qos_mserial` exists too (cpu=20, mem=77000M a user, 4 h, no
+   submit limit, `OverPartQOS`), but our account does not have it
+   (`Invalid qos specification`); asked of CINECA on 2026-12-01 (fastlane-plan, question 8). Past the 10, `submit_grpo_round.sh` and `lanes.sh`
+   send the packaging to one GPU of `boost_usr_prod`.
 5. **Never install into the shared venv** (`$WORK/eullm_venv`), not even
    from a script: no `pip install --upgrade`, never torch or transformers.
    Extra libraries go to a `--target` directory on PYTHONPATH for the jobs

@@ -120,6 +120,14 @@ la linea retta a 2.439: **1.345 ore nodo indietro**. Per recuperare servono
 Il piano scritto per quei giorni (sei corsie indipendenti) è stato rifiutato
 a metà dal limite di `lrd_all_serial`: **10 lavori in coda per utente**,
 quelli in attesa di una dipendenza compresi (`QOSMaxSubmitJobPerUserLimit`).
+I limiti letti da Slurm la stessa sera (`sacctmgr show qos`): la QOS della
+partizione, `lrd_all_serial`, ha `MaxSubmitPU=10`, `MaxJobsPU=2` e
+`MaxTRESPU=cpu=8,mem=30800M,node=1` per tutti i lavori di un utente insieme,
+4 ore al massimo. Un pacchetto chiede 30 GB, quindi ne gira uno alla volta,
+non due. Esiste anche `qos_mserial` (20 core e 77 GB per utente, 4 ore,
+nessun limite di invio indicato, con `OverPartQOS`, cioè sopra i limiti della
+partizione), ma non è tra le QOS del nostro account: un invio di prova con
+`--qos=qos_mserial` risponde `Invalid qos specification`.
 Ogni round di training passa da lì una volta, per il pacchetto: unione
 dell'adattatore, GGUF, lavoro solo CPU. Così ci passano anche le
 ricostruzioni dei pesi uniti cancellati dalla pulizia dello scratch e le
