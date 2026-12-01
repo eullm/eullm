@@ -379,7 +379,7 @@ JUPITER (1434) resta attivo fino al 31 dicembre. La divisione:
 ## Domande per CINECA
 
 La prima mail è partita il 2 novembre 2026 (domande 1-2), la seconda il 3
-novembre (domande 5 e 7).
+novembre (domande 5 e 7), la terza il 1° dicembre (domanda 8).
 
 1. Collegare o lasciare leggibile `$WORK` di AIFAC_P02_1147 fino alla copia
    interna; sorte di `$SCRATCH`. *Aperta.*
@@ -405,7 +405,8 @@ novembre (domande 5 e 7).
    non ce l'ha: un invio di prova risponde `Invalid qos specification`
    (associazioni: `boost_qos_bprod`, `boost_qos_dbg`, `boost_qos_lprod`,
    `normal`). Si chiede di abilitare `qos_mserial` per `aifac_f02_1400`.
-   Nel frattempo i pacchetti in eccesso vanno su una GPU. *Da inviare.*
+   Nel frattempo i pacchetti in eccesso vanno su una GPU. *Inviata il 1°
+   dicembre 2026, in attesa di risposta.*
 
 ## Report finale
 
