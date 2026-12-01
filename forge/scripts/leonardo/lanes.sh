@@ -196,7 +196,9 @@ recipe() {  # name adapter base grpo-prompts opd-teacher opd-steps [after]
 # what runs, what waits, what failed lately, and what each chain still has
 lanes_status() {
     bash "$L/budget.sh" | grep -E "consumed|straight|behind"
-    squeue --me -h -o "%t %b" | awk '{split($2,a,":"); g=a[length(a)]+0; if ($1=="R") r+=g; else p+=g}
+    # %b is e.g. gres/gpu:2,gres/tmpfs:10G: the GPUs only, not the last number
+    squeue --me -h -o "%t %b" | awk '{g=0; if (match($2, /gpu(:[A-Za-z0-9_]+)?:[0-9]+/)) {n=split(substr($2,RSTART,RLENGTH),a,":"); g=a[n]+0}
+        if ($1=="R") r+=g; else p+=g}
         END {print "GPUs running:", r+0, " queued:", p+0}'
     squeue --me -h -o "%j %t" | sed 's/-[0-9]*$//' | sort | uniq -c
     sacct -X -S now-24hours -n -P -o JobID,JobName,State,Elapsed | grep -vE "RUNNING|PENDING|COMPLETED" |
