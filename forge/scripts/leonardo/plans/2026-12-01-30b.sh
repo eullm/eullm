@@ -18,11 +18,13 @@
 # Idempotent like every plan: run again, it queues only what is missing.
 cd "$WORK/eullm" || exit 1
 source forge/scripts/leonardo/lanes.sh && type knowledge >/dev/null && echo "lanes ok" || exit 1
-M=""
-for d in $(find "$F/models" "$WORK/models" -maxdepth 2 -type d -iname "*30b-a3b-instruct-2507*" 2>/dev/null); do
-    [ -f "$d/config.json" ] && { M=$d; break; }
-done
-[ -n "$M" ] || { echo "!! no Qwen3-30B-A3B-Instruct-2507 weights (config.json) under $F/models or $WORK/models"; exit 1; }
+# Q30=<dir with config.json> names the weights; else they are looked for,
+# a plain directory or a Hugging Face cache (models--Qwen--.../snapshots/<hash>)
+M=${Q30:-}
+[ -n "$M" ] || M=$(find "$F/models" "$WORK/models" "$F/hf" "$WORK/hf" "$F/huggingface" "$WORK/huggingface" \
+    -maxdepth 5 -name config.json -ipath "*30b-a3b-instruct-2507*" 2>/dev/null | grep -v -e eullm_runs -e checkpoint | head -1)
+M=${M%/config.json}
+[ -f "$M/config.json" ] || { echo "!! no Qwen3-30B-A3B-Instruct-2507 weights found: Q30=<dir> names them"; exit 1; }
 echo "base: $M"
 D10="$CL/v3s/program.jsonl $CL/v3s/rewrites*.jsonl $CL/gemma-ok/rewrites-*.jsonl $CL/gemma2-ok/rewrites-*.jsonl $CL/gemma3-ok/rewrites-*.jsonl $CL/gemma4-ok/rewrites-*.jsonl"
 # shellcheck disable=SC2086
