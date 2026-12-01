@@ -108,6 +108,13 @@ opd() {  # name student teacher opd-args [after]
     if queued "eullm-opd-$m" || [ -e "$G/$m/merged/config.json" ] || grep -q "merge + GGUF" "$G/$m/round.txt" 2>/dev/null; then
         pkg_id "$m"; return
     fi
+    # a student that is a packaged round's merged weights, removed by the
+    # scratch's cleanup, is merged again first (2026-12-01: an OPD seed
+    # failed on "no student" with its six links, package and exams)
+    local r rm
+    case "$st" in "$G"/*/merged) r=${st#"$G"/}; r=${r%/merged}
+        if [ ! -e "$st/config.json" ] && [ -s "$G/$r/gguf/$r-q4_k_m.gguf" ]; then
+            rm=$(remerge "$r") || return 1; after="${after:+$after:}$rm"; fi ;; esac
     mkdir -p "$G/$m"; [ -e "$G/$m/prompts.jsonl" ] || cp "$P0" "$G/$m/prompts.jsonl"
     lo=$(OPD_STUDENT=$st OPD_TEACHER=$te OPD_PROMPTS=$G/$m/prompts.jsonl OPD_OUT=$G/$m OPD_ARGS="$args" \
         bash "$L/submit_chain.sh" ${after:+--after $after} "$L/sbatch_opd.slurm" 6 -J "eullm-opd-$m" \
