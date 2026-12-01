@@ -110,6 +110,42 @@ alla velocità attesa (4.170 token/s su un'A100).
   operation`, ma il job risulta in coda: con quell'errore si controlla con
   `squeue` prima di inviare di nuovo, o si fa un doppione.
 
+## 1 dicembre 2026: dieci lavori seriali, e il cane che si morde la coda
+
+Alle 21:50, prima di quattro giorni senza nessuno alla tastiera, la coda era
+vuota: 0 GPU in uso, 0 in attesa. Il consumo era al 14,6% (1.094 ore nodo),
+la linea retta a 2.439: **1.345 ore nodo indietro**. Per recuperare servono
+103 ore nodo al giorno, cioè 17 GPU giorno e notte fino al 2 febbraio.
+
+Il piano scritto per quei giorni (sei corsie indipendenti) è stato rifiutato
+a metà dal limite di `lrd_all_serial`: **10 lavori in coda per utente**,
+quelli in attesa di una dipendenza compresi (`QOSMaxSubmitJobPerUserLimit`).
+Ogni round di training passa da lì una volta, per il pacchetto: unione
+dell'adattatore, GGUF, lavoro solo CPU. Così ci passano anche le
+ricostruzioni dei pesi uniti cancellati dalla pulizia dello scratch e le
+scale degli adattatori. Sei corsie con due o tre round ciascuna ne chiedono
+più di dieci già al momento dell'invio. Le corsie dopo le prime sono rimaste
+fuori, alcune con le catene OPD già in coda e senza il pacchetto dietro.
+
+È un circolo:
+* i lavori su più nodi, o a nodo intero, aspettano ore prima di partire
+  (9,5-10 ore la notte del 4 novembre; le prove di Mistral Large 4 su quattro
+  nodi sono partite la mattina dopo l'invio);
+* per tenere occupate le GPU si spezza quindi il lavoro in tanti lavori
+  piccoli, da 1-3 GPU e anelli di 2 ore, che partono subito;
+* ma ogni lavoro piccolo produce un passo seriale, e oltre dieci in coda la
+  partizione seriale rifiuta il resto: non si può mettere in coda abbastanza
+  lavoro da coprire più giorni;
+* e una coda che non copre più giorni si svuota quando nessuno guarda
+  (26-28 e 29-30 novembre), che è il ritardo da cui si partiva.
+
+Per uscirne abbiamo spostato il pacchetto, quando la coda seriale è piena,
+su una GPU di `boost_usr_prod` (`submit_grpo_round.sh`, `lanes.sh`,
+`cpu_part`). Costa circa un'ora GPU a round per un lavoro che non usa la GPU.
+Visto il ritardo, è un costo che possiamo permetterci, ma non è il modo in
+cui il sistema è pensato per essere usato. La domanda a CINECA è in
+`fastlane-plan.md`, "Domande per CINECA", n. 8.
+
 ## Cosa ci è costato
 
 Da tenere aggiornato con `sacct` e con le serie sopra:
@@ -118,4 +154,7 @@ Da tenere aggiornato con `sacct` e con le serie sopra:
   A1 e il file sbagliato dell'esame di Flash-Next);
 * ore di lavoro ferme per il fermo del 4/11: dal pomeriggio alle 18 circa;
 * attese in coda per forma di job: dai rapporti delle prove e da
-  `queue-stats`.
+  `queue-stats`;
+* dal 1/12, i pacchetti finiti su una GPU perché la coda seriale era piena
+  (`sacct` sui lavori `eullm-package-*` in `boost_usr_prod`), circa un'ora GPU
+  l'uno.

@@ -393,6 +393,14 @@ novembre (domande 5 e 7).
 6. Data di fine allineata all'inizio effettivo. *Risposta: no*, finisce il 2
    febbraio comunque.
 7. Aumento di `$WORK` a 4 TB (su EFP la richiesta risulta: storageRequest 4096 GB). *Fatto: 5 TB* dal 4 novembre.
+8. Il limite di 10 lavori in coda per utente su `lrd_all_serial`. Per usare
+   le ore senza lavori su più nodi, che aspettano ore per partire, il lavoro
+   si spezza in molti lavori da 1-3 GPU. Ognuno ha un passo seriale (unione
+   e GGUF), e con dieci posti un piano di più giorni non entra in coda: il
+   1/12 ne ha rifiutato metà, e la coda era vuota con 1.345 ore nodo di
+   ritardo (`fastlane-infrastruttura.md`, 1 dicembre). Chiedere un limite
+   più alto per il progetto, o una QOS per lavori solo CPU. Nel frattempo i
+   pacchetti in eccesso vanno su una GPU. *Da inviare.*
 
 ## Report finale
 
