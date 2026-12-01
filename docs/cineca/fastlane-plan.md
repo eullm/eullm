@@ -340,6 +340,22 @@ Senza cancelli ci sono ~17.500 GPU-ore (A0-A2, B, C0-C3, C5): bastano a
 riempire la coda fino a dicembre inoltrato, quando A2 e C1 hanno già dato
 il loro esito.
 
+### Il 1° dicembre: il posto di A3
+
+Al 1° dicembre il progetto era a 1.094 ore nodo consumate su 2.440 della
+linea retta. Le 7.000 ore di A3 erano cadute con il cancello di A2-mini
+(registro, sezione 15), e al loro posto non era entrato nessun lavoro della
+stessa taglia. Da allora la ricetta girava su 8B e 4B, a 2-3 GPU per lavoro.
+Decisione del PI, quella sera: **a + b**.
+* **a: la ricetta su uno studente grande** (C3), Qwen3-30B-A3B-Instruct-2507,
+  il backbone di A1. Primo passo la LoRA di conoscenza sul corpus pulito, con
+  3 GPU per anello (`plans/2026-12-01-30b.sh`); GRPO e OPD sul 30B dopo che
+  la conoscenza avrà risposto.
+* **b: la linea B**, a partire da B0: l'all-reduce su 1, 2, 4 e 8 nodi interi
+  (`sbatch_allreduce_bench.slurm`), poi il lanciatore multinodo per i
+  training del 30B. Lo studente grande è il carico vero di B1, quindi lo
+  stesso lavoro serve due impegni.
+
 ## Calendario
 
 | Settimane | A — MoE n-gram | B — multinodo | C — coda |

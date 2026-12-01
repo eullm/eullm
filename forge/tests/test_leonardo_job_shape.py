@@ -46,6 +46,7 @@ WHOLE_NODE = {
     "sbatch_phase2_cds.slurm": "30B teacher + student, four GPUs",
     "sbatch_phase2_split_graze.slurm": "split-node teacher/student, four GPUs",
     "sbatch_rpc_rewrites.slurm": "a 1T teacher (605 GB) over four whole nodes, llama.cpp RPC",
+    "sbatch_allreduce_bench.slurm": "B0: all-reduce between whole nodes, 1 to 8, the multi-node measure promised",
 }
 
 

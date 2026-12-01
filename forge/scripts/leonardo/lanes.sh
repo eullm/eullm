@@ -159,18 +159,20 @@ opd() {  # name student teacher opd-args [after]
 }
 
 # a knowledge adapter (ngram_train.py, LoRA) of <links> links on <base>,
-# with the closed book at scales 0.5 and 1.0 behind it; prints the last link
+# with the closed book at scales 0.5 and 1.0 behind it; prints the last link.
+# KN_SBATCH: more sbatch options for the links (a larger base: "--gres=gpu:3
+# --cpus-per-task=24 --mem=340G"), KN_EXAM_SBATCH the same for its exams
 knowledge() {  # name base links "data files" [ngram args]
     local n=$1 base=$2 links=$3 data=$4 args=${5:---epochs 3 --lr 1e-4} j sc t
     if queued "eullm-$n" || [ -d "$A/$n" ]; then
         squeue --me -h -n "eullm-$n" -o %i | sort -n | tail -1; return
     fi
     j=$(NG_MODEL=$base NG_MODE=lora NG_OUT=$A/$n NG_DATA="$data" NG_ARGS="$args" \
-        bash "$L/submit_chain.sh" "$L/sbatch_ngram_train.slurm" "$links" -J "eullm-$n" | awk '/submitted/{id=$3} END{print id}')
+        bash "$L/submit_chain.sh" "$L/sbatch_ngram_train.slurm" "$links" -J "eullm-$n" ${KN_SBATCH:-} | awk '/submitted/{id=$3} END{print id}')
     for sc in 0.5 1.0; do
         t=s${sc/./}
         EXAM_ITEMS=$E/closed-book.jsonl EXAM_OUT=$C EXAM_ARGS="--adapter-scale $sc" EXAM_MODELS="cb-$n-$t=$base" \
-            EXAM_ADAPTER="cb-$n-$t=$A/$n/adapter" sbatch -d "afterany:$j" -J eullm-exam-cb "$L/sbatch_norm_exam.slurm" >/dev/null
+            EXAM_ADAPTER="cb-$n-$t=$A/$n/adapter" sbatch ${KN_EXAM_SBATCH:-} -d "afterany:$j" -J eullm-exam-cb "$L/sbatch_norm_exam.slurm" >/dev/null
     done
     echo "$j"
 }
