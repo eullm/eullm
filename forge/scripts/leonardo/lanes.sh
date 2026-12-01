@@ -1,0 +1,145 @@
+# Functions to queue the legal-it recipe's steps, each idempotent: a step
+# already queued or already done is not submitted again, so a block of them
+# can be run twice, or again after a failure, and only what is missing goes
+# into the queue.
+#
+#   cd $WORK/eullm && source forge/scripts/leonardo/lanes.sh
+#   lanes_status                    # GPUs, queue, failures, end of each chain
+#   opd r2l-x-opd200 $G/r2l-x/merged $R "--steps 200" "$(after_pkg r2l-x)"
+#
+# Written on 2026-12-01 for four days without a human at the keyboard: the
+# queue emptied twice in a week because chains ended earlier than estimated
+# and nothing stood behind them, and a step that failed took its dependents
+# with it. Each lane of a plan is a separate chain, so one that breaks leaves
+# the others running.
+#
+# Sourced into an interactive shell: no `set -e`, no `exit`.
+
+L=$WORK/eullm/forge/scripts/leonardo
+F=/leonardo_scratch/fast/AIFAC_F02_1400
+G=$WORK/eullm_runs/grpo
+A=$WORK/eullm_runs/lineA
+CL=$WORK/eullm_runs/clean
+E=$WORK/eval
+C=$E/closed-book-answers
+R=$F/grpo-merged/r2l-steps-8b-quote
+S4=$F/grpo-merged/jpn17-q35-4b-p6deny
+P0=$G/r2l-k50-g1-opd/prompts.jsonl
+T=$F/gguf/qwen3-30b-a3b-instruct-2507/qwen3-30b-a3b-instruct-2507-q8_0.gguf
+
+# queued (pending or running) under this exact job name?
+queued() { squeue --me -h -o %j 2>/dev/null | grep -qx -- "$1"; }
+
+# the packaging job of a round, from the round.txt submit_grpo_round.sh wrote
+pkg_id() { awk '/merge \+ GGUF:/{print $NF}' "$G/$1/round.txt" 2>/dev/null | tail -1; }
+
+# what a step behind round N waits for: nothing when N is packaged already
+# (its job may be gone from Slurm's memory, and afterok on it would be
+# refused), its packaging job otherwise
+after_pkg() { [ -e "$G/$1/merged/config.json" ] || pkg_id "$1"; }
+
+# closed-book exam of a packaged round, after its packaging when given
+closed_book() {
+    EXAM_ITEMS=$E/closed-book.jsonl EXAM_OUT=$C EXAM_MODELS="cb-$1=$G/$1/merged" \
+        sbatch ${2:+-d afterok:$2} -J eullm-exam-cb "$L/sbatch_norm_exam.slurm" >/dev/null
+}
+
+# a serial job that writes $G/<name>/adapter scaled from <adapter> once
+# <after> has ended; prints its id (nothing to do: a job that ends at once)
+scale_job() {  # name adapter scale [after]
+    local n=$1 ad=$2 s=$3 after=${4:-}
+    mkdir -p "$G/$n"
+    if [ -e "$G/$n/adapter/adapter_config.json" ]; then
+        sbatch --parsable -p lrd_all_serial -t 00:01:00 -J "eullm-ready-$n" --wrap true
+    else
+        sbatch --parsable -p lrd_all_serial -c 2 --mem=16G -t 00:20:00 -J "eullm-scale-$n" \
+            -o "$G/$n/scale-%j.out" ${after:+-d afterany:$after} \
+            --wrap "cd $WORK/eullm && python forge/scripts/scale_adapter.py --adapter $ad --out $G/$n/adapter --scale $s"
+    fi
+}
+
+# package $G/<name>/adapter onto <base> (merge, GGUF and the exams of a
+# round), after <after>; prints the packaging job id
+package() {  # name base after
+    local n=$1 base=$2 after=$3
+    if ! grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null; then
+        AFTER=$after GRPO_JUDGE_GGUF=$T bash "$L/submit_grpo_round.sh" "$n" "$base" 0 0 > "$G/$n/round.txt"
+        closed_book "$n" "$(pkg_id "$n")"
+    fi
+    pkg_id "$n"
+}
+
+# a GRPO round of <links> two-hour links on <start>, then its packaging and
+# exams; prints the packaging job id
+grpo() {  # name start links prompts [after] [extra grpo_train options]
+    local n=$1 st=$2 links=$3 pr=$4 after=${5:-} extra=${6:-}
+    mkdir -p "$G/$n"
+    if ! queued "eullm-grpo-$n" && ! grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null; then
+        AFTER=$after GRPO_PROMPTS=$pr GRPO_EXTRA=$extra GRPO_JUDGE_GGUF=$T \
+            bash "$L/submit_grpo_round.sh" "$n" "$st" "$links" 750 > "$G/$n/round.txt"
+        closed_book "$n" "$(pkg_id "$n")"
+    fi
+    pkg_id "$n"
+}
+
+# 6 links of on-policy distillation of <student> by <teacher>, then its
+# packaging, exams and closed book; prints the packaging job id
+opd() {  # name student teacher opd-args [after]
+    local m=$1 st=$2 te=$3 args=$4 after=${5:-} lo
+    if queued "eullm-opd-$m" || [ -e "$G/$m/merged/config.json" ] || grep -q "merge + GGUF" "$G/$m/round.txt" 2>/dev/null; then
+        pkg_id "$m"; return
+    fi
+    mkdir -p "$G/$m"; [ -e "$G/$m/prompts.jsonl" ] || cp "$P0" "$G/$m/prompts.jsonl"
+    lo=$(OPD_STUDENT=$st OPD_TEACHER=$te OPD_PROMPTS=$G/$m/prompts.jsonl OPD_OUT=$G/$m OPD_ARGS="$args" \
+        bash "$L/submit_chain.sh" ${after:+--after $after} "$L/sbatch_opd.slurm" 6 -J "eullm-opd-$m" \
+        --gres=gpu:2 --cpus-per-task=16 --mem=240G | awk '/submitted/{id=$3} END{print id}')
+    [ -n "$lo" ] || { echo "!! $m: the OPD chain was not submitted" >&2; return 1; }
+    AFTER=$lo GRPO_JUDGE_GGUF=$T bash "$L/submit_grpo_round.sh" "$m" "$st" 0 0 > "$G/$m/round.txt"
+    closed_book "$m" "$(pkg_id "$m")"
+    pkg_id "$m"
+}
+
+# a knowledge adapter (ngram_train.py, LoRA) of <links> links on <base>,
+# with the closed book at scales 0.5 and 1.0 behind it; prints the last link
+knowledge() {  # name base links "data files" [ngram args]
+    local n=$1 base=$2 links=$3 data=$4 args=${5:---epochs 3 --lr 1e-4} j sc t
+    if queued "eullm-$n" || [ -d "$A/$n" ]; then
+        squeue --me -h -n "eullm-$n" -o %i | sort -n | tail -1; return
+    fi
+    j=$(NG_MODEL=$base NG_MODE=lora NG_OUT=$A/$n NG_DATA="$data" NG_ARGS="$args" \
+        bash "$L/submit_chain.sh" "$L/sbatch_ngram_train.slurm" "$links" -J "eullm-$n" | awk '/submitted/{id=$3} END{print id}')
+    for sc in 0.5 1.0; do
+        t=s${sc/./}
+        EXAM_ITEMS=$E/closed-book.jsonl EXAM_OUT=$C EXAM_ARGS="--adapter-scale $sc" EXAM_MODELS="cb-$n-$t=$base" \
+            EXAM_ADAPTER="cb-$n-$t=$A/$n/adapter" sbatch -d "afterany:$j" -J eullm-exam-cb "$L/sbatch_norm_exam.slurm" >/dev/null
+    done
+    echo "$j"
+}
+
+# the whole recipe on a knowledge adapter that may not exist yet: scaled
+# once <after> ends, packaged onto <base>, one GRPO round, OPD with two seeds
+recipe() {  # name adapter base grpo-prompts opd-teacher opd-steps [after]
+    local n=$1 ad=$2 base=$3 pr=$4 te=$5 steps=$6 after=${7:-} s p1 p2
+    if grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null; then p1=$(after_pkg "$n")
+    else
+        s=$(scale_job "$n" "$ad" 0.5 "$after")
+        [ -n "$s" ] || { echo "!! $n: the scaling job was not submitted, nothing queued" >&2; return 1; }
+        p1=$(package "$n" "$base" "$s")
+    fi
+    [ -n "$p1" ] || [ -e "$G/$n/merged/config.json" ] || { echo "!! $n: no packaging job, nothing more queued" >&2; return 1; }
+    p2=$(grpo "$n-g1" "$G/$n/merged" 5 "$pr" "$p1")
+    [ -e "$G/$n-g1/merged/config.json" ] && p2=""
+    opd "$n-g1-opd$steps" "$G/$n-g1/merged" "$te" "--steps $steps" "$p2" >/dev/null
+    opd "$n-g1-opd${steps}s1" "$G/$n-g1/merged" "$te" "--steps $steps --seed 1" "$p2" >/dev/null
+    echo "== $n: package ${p1:-done}, g1 package ${p2:-done}, OPD two seeds queued"
+}
+
+# what runs, what waits, what failed lately, and what each chain still has
+lanes_status() {
+    bash "$L/budget.sh" | grep -E "consumed|straight|behind"
+    squeue --me -h -o "%t %b" | awk '{split($2,a,":"); g=a[length(a)]+0; if ($1=="R") r+=g; else p+=g}
+        END {print "GPUs running:", r+0, " queued:", p+0}'
+    squeue --me -h -o "%j %t" | sed 's/-[0-9]*$//' | sort | uniq -c
+    sacct -X -S now-24hours -n -P -o JobID,JobName,State,Elapsed | grep -vE "RUNNING|PENDING|COMPLETED" |
+        while IFS="|" read -r id n s e; do echo "== $n $s $e"; [ -f "logs/$n-$id.out" ] && grep -v "^\[hb\]" "logs/$n-$id.out" | tail -2; done | head -30
+}
