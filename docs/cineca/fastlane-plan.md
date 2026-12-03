@@ -422,7 +422,10 @@ novembre (domande 5 e 7), la terza il 1° dicembre (domanda 8).
    (associazioni: `boost_qos_bprod`, `boost_qos_dbg`, `boost_qos_lprod`,
    `normal`). Si chiede di abilitare `qos_mserial` per `aifac_f02_1400`.
    Nel frattempo i pacchetti in eccesso vanno su una GPU. *Inviata il 1°
-   dicembre 2026, in attesa di risposta.*
+   dicembre 2026. Risposta del 3 dicembre: `qos_mserial` non si concede (è riservata a un
+   servizio gestito da CINECA); CINECA propone `MaxSubmitPU` da 10 a 20 sulla
+   QOS `lrd_all_serial`. Gli script leggono il limite dalla QOS (`sacctmgr`),
+   quindi l'aumento vale da solo appena applicato.*
 
 ## Report finale
 

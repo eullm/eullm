@@ -115,6 +115,18 @@ def test_a_full_serial_partition_packages_on_one_gpu_instead(tmp_path):
     assert not any("lrd_all_serial" in c[1] for c in calls)
 
 
+def test_the_serial_limit_is_read_from_the_qos(tmp_path):
+    # CINECA offered MaxSubmitPU 20 on 2026-12-03: with 10 queued the
+    # packaging stays on the serial partition
+    env, log = _setup(tmp_path, serial=10)
+    _exe(Path(env["PATH"].split(":")[0]) / "sacctmgr", "#!/usr/bin/env bash\necho 20\n")
+    r = _run(env, "jg-x", str(Path(env["WORK"]) / "start"), "3", "750")
+    assert r.returncode == 0, r.stderr
+    lines = log.read_text(encoding="utf-8").splitlines()
+    pkg = next(ln for ln in lines if "eullm-package-jg-x" in ln)
+    assert "-p lrd_all_serial" in pkg and "boost_usr_prod" not in pkg
+
+
 def test_links_zero_packages_and_examines_a_chain_already_queued(tmp_path):
     env, log = _setup(tmp_path, queued="555")
     r = _run({**env, "AFTER": "555"}, "jg-x", str(Path(env["WORK"]) / "start"), "0", "750")

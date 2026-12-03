@@ -45,8 +45,10 @@ after_pkg() {
 # jobs a user), one GPU of boost_usr_prod after (2026-12-01: a plan's remerge
 # and scaling jobs were refused there with QOSMaxSubmitJobPerUserLimit)
 cpu_part() {
-    local n; n=$(squeue --me -h -p lrd_all_serial -o %i 2>/dev/null | wc -l)
-    if [ "$n" -lt "${SERIAL_LIMIT:-10}" ]; then echo "-p lrd_all_serial -c 4 --mem=30G"
+    local n lim; n=$(squeue --me -h -p lrd_all_serial -o %i 2>/dev/null | wc -l)
+    lim=${SERIAL_LIMIT:-$(sacctmgr -n -P show qos lrd_all_serial format=MaxSubmitPU 2>/dev/null | head -1)}
+    case "$lim" in ""|*[!0-9]*) lim=10 ;; esac
+    if [ "$n" -lt "$lim" ]; then echo "-p lrd_all_serial -c 4 --mem=30G"
     else echo "-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G"; fi
 }
 

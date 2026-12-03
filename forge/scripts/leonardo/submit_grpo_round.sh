@@ -51,7 +51,8 @@
 #   PACKAGED       the job id of a packaging already queued for NAME (LINKS=0):
 #                  only the exams are queued, after it, and no serial place is
 #                  taken -- to move a round's exams off the serial partition
-#   SERIAL_LIMIT   jobs a user may queue on lrd_all_serial (default 10); past
+#   SERIAL_LIMIT   jobs a user may queue on lrd_all_serial (default: the QOS's
+#                  MaxSubmitPU from sacctmgr, 10 if unreadable); past
 #                  it the packaging runs on one GPU of boost_usr_prod
 #   GRPO_MERGED_ROOT  where the merged bf16 weights go (default the project's
 #                  fast scratch, .../grpo-merged/NAME, behind a symlink at
@@ -119,11 +120,15 @@ fi
 # full it goes to one GPU of boost_usr_prod instead of refusing the round: on
 # 2026-12-01 a plan of six lanes found the 10 places taken, and every lane
 # after the first ones was refused while its OPD chains were already queued.
+# The limit is read from the QOS itself (CINECA offered 20 instead of 10 on
+# 2026-12-03), 10 when it cannot be read.
 serial=$(squeue --me -h -p lrd_all_serial -o %i 2>/dev/null | wc -l)
+limit=${SERIAL_LIMIT:-$(sacctmgr -n -P show qos lrd_all_serial format=MaxSubmitPU 2>/dev/null | head -1)}
+case "$limit" in ""|*[!0-9]*) limit=10 ;; esac
 PKG_WHERE=(-p lrd_all_serial -c 4 --mem=30G)
-if [ -z "${PACKAGED:-}" ] && [ $((serial + 1)) -gt "${SERIAL_LIMIT:-10}" ]; then
+if [ -z "${PACKAGED:-}" ] && [ $((serial + 1)) -gt "$limit" ]; then
     PKG_WHERE=(-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G)
-    echo "[round] $NAME: $serial jobs queued on lrd_all_serial (${SERIAL_LIMIT:-10} a user)," \
+    echo "[round] $NAME: $serial jobs queued on lrd_all_serial ($limit a user)," \
          "the packaging goes to one GPU of boost_usr_prod" >&2
 fi
 
