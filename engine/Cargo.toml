@@ -88,7 +88,7 @@ sysinfo = { version = "0.40.0", default-features = false, features = ["system"] 
 pdf-extract = "0.12.1"
 zip = { version = "9.8.1", default-features = false, features = ["deflate"] }
 quick-xml = "0.42.0"
-calamine = { version = "0.38.0", default-features = false }
+calamine = { version = "0.39.0", default-features = false }
 
 # NVIDIA GPU load, temperature, power and PCIe traffic for the Monitor page,
 # from the driver's NVML. Loaded at run time (libloading): a machine without

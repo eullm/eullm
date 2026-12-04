@@ -154,6 +154,36 @@ Visto il ritardo, è un costo che possiamo permetterci, ma non è il modo in
 cui il sistema è pensato per essere usato. La domanda a CINECA è in
 `fastlane-plan.md`, "Domande per CINECA", n. 8.
 
+## 3-4 dicembre 2026: la coda vuota di nuovo, e la rete fra i nodi misurata
+
+Il 4 dicembre la coda era di nuovo vuota: 0 GPU in uso, 0 in attesa. In tre
+giorni il consumo è passato da 1.094 a 1.188 ore nodo, in media circa 5 GPU,
+e il ritardo è salito a 1.496 ore nodo. Le cause sono due, ed entrambe sono
+nostre:
+* **le catene sono finite prima della stima, e dietro non c'era niente.** Il
+  30B a 3 epoche è finito in tempo, e così le corsie del piano del 2.
+* **`k11-r2l` era stata dimensionata male:** 30 anelli per 5 epoche. Si è
+  fermata al passo 48.287 su 53.915, senza adattatore, e la ricetta r2l-k1150
+  dietro di lei è caduta tutta.
+
+Le correzioni sono in `lanes.sh`: una catena di conoscenza ferma prima della
+fine riprende con altri anelli, e un round il cui pacchetto è finito senza
+GGUF viene rimesso in coda (`stale_round`).
+
+**B0, l'all-reduce fra nodi interi** (job 65845716-19, `allreduce.jsonl`):
+NCCL usa l'InfiniBand con GPUDirect RDMA (`NET/IB/0/GDRDMA`). Bus bandwidth
+su messaggi da 1 GiB:
+
+| nodi | GPU | busbw (GB/s) |
+|---:|---:|---:|
+| 1 | 4 | 200 |
+| 2 | 8 | 84 |
+| 4 | 16 | 49 |
+| 8 | 32 | 49 |
+
+Da 4 nodi in su la banda resta a ~48 GB/s, quella delle schede di rete di
+un nodo: aggiungere nodi non la peggiora.
+
 ## Cosa ci è costato
 
 Da tenere aggiornato con `sacct` e con le serie sopra:

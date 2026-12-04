@@ -45,15 +45,31 @@ after_pkg() {
 # jobs a user), one GPU of boost_usr_prod after (2026-12-01: a plan's remerge
 # and scaling jobs were refused there with QOSMaxSubmitJobPerUserLimit)
 cpu_part() {
-    local n; n=$(squeue --me -h -p lrd_all_serial -o %i 2>/dev/null | wc -l)
-    if [ "$n" -lt "${SERIAL_LIMIT:-10}" ]; then echo "-p lrd_all_serial -c 4 --mem=30G"
+    local n lim; n=$(squeue --me -h -p lrd_all_serial -o %i 2>/dev/null | wc -l)
+    lim=${SERIAL_LIMIT:-$(sacctmgr -n -P show qos lrd_all_serial format=MaxSubmitPU 2>/dev/null | head -1)}
+    case "$lim" in ""|*[!0-9]*) lim=10 ;; esac
+    if [ "$n" -lt "$lim" ]; then echo "-p lrd_all_serial -c 4 --mem=30G"
     else echo "-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G"; fi
 }
 
-# closed-book exam of a packaged round, after its packaging when given
+# closed-book exam of a packaged round, after its packaging when given;
+# CB_SBATCH: more sbatch options (a 30B in bf16 needs two GPUs)
 closed_book() {
     EXAM_ITEMS=$E/closed-book.jsonl EXAM_OUT=$C EXAM_MODELS="cb-$1=$G/$1/merged" \
-        sbatch ${2:+-d afterok:$2} -J eullm-exam-cb "$L/sbatch_norm_exam.slurm" >/dev/null
+        sbatch ${CB_SBATCH:-} ${2:+-d afterok:$2} -J eullm-exam-cb "$L/sbatch_norm_exam.slurm" >/dev/null
+}
+
+# a round whose packaging ended without a GGUF and has nothing queued any more
+# (its start was missing, its training failed) is moved aside so that the
+# functions below submit it again: on 2026-12-03 r2l-k1150 fell behind a
+# knowledge chain that stopped short, and its round.txt files said "queued"
+stale_round() {  # name
+    local n=$1
+    grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null || return 0
+    [ -s "$G/$n/gguf/$n-q4_k_m.gguf" ] && return 0
+    queued "eullm-package-$n" || queued "eullm-grpo-$n" || queued "eullm-opd-$n" && return 0
+    mv "$G/$n/round.txt" "$G/$n/round.txt.failed-$(date +%m%d%H%M)"
+    echo "!! $n: its packaging ended without a GGUF: submitted again" >&2
 }
 
 # the merged weights of a packaged round, made again from its adapter and
@@ -93,6 +109,7 @@ scale_job() {  # name adapter scale [after]
 # round), after <after>; prints the packaging job id
 package() {  # name base after
     local n=$1 base=$2 after=$3
+    stale_round "$n"
     if ! grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null; then
         AFTER=$after GRPO_JUDGE_GGUF=$T bash "$L/submit_grpo_round.sh" "$n" "$base" 0 0 > "$G/$n/round.txt"
         [ -n "$(pkg_id "$n")" ] || { echo "!! $n: not packaged, see $G/$n/round.txt" >&2; return 1; }
@@ -105,6 +122,7 @@ package() {  # name base after
 # exams; prints the packaging job id
 grpo() {  # name start links prompts [after] [extra grpo_train options]
     local n=$1 st=$2 links=$3 pr=$4 after=${5:-} extra=${6:-}
+    stale_round "$n"
     mkdir -p "$G/$n"
     if ! queued "eullm-grpo-$n" && ! grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null; then
         AFTER=$after GRPO_PROMPTS=$pr GRPO_EXTRA=$extra GRPO_JUDGE_GGUF=$T \
@@ -119,6 +137,7 @@ grpo() {  # name start links prompts [after] [extra grpo_train options]
 # packaging, exams and closed book; prints the packaging job id
 opd() {  # name student teacher opd-args [after]
     local m=$1 st=$2 te=$3 args=$4 after=${5:-} lo first
+    stale_round "$m"
     # a chain queued with nothing to wait for and no student would start and
     # fail on "no student" (2026-12-01: the lanes whose GRPO round had been
     # refused): cancelled, with its packaging and exams, and queued again below
@@ -164,8 +183,16 @@ opd() {  # name student teacher opd-args [after]
 # --cpus-per-task=24 --mem=340G"), KN_EXAM_SBATCH the same for its exams
 knowledge() {  # name base links "data files" [ngram args]
     local n=$1 base=$2 links=$3 data=$4 args=${5:---epochs 3 --lr 1e-4} j sc t
-    if queued "eullm-$n" || [ -d "$A/$n" ]; then
+    if queued "eullm-$n"; then
         squeue --me -h -n "eullm-$n" -o %i | sort -n | tail -1; return
+    fi
+    # a run that ended (DONE) is left alone; one whose links ran out before
+    # the end resumes from its last save with KN_MORE links (default 5):
+    # k11-r2l stopped at step 48,287 of 53,915 on 2026-12-03
+    if [ -d "$A/$n" ]; then
+        [ -e "$A/$n/DONE" ] && return 0
+        links=${KN_MORE:-5}
+        echo "!! $n: its links ran out before the end, $links more" >&2
     fi
     j=$(NG_MODEL=$base NG_MODE=lora NG_OUT=$A/$n NG_DATA="$data" NG_ARGS="$args" \
         bash "$L/submit_chain.sh" "$L/sbatch_ngram_train.slurm" "$links" -J "eullm-$n" ${KN_SBATCH:-} | awk '/submitted/{id=$3} END{print id}')
@@ -181,6 +208,7 @@ knowledge() {  # name base links "data files" [ngram args]
 # once <after> ends, packaged onto <base>, one GRPO round, OPD with two seeds
 recipe() {  # name adapter base grpo-prompts opd-teacher opd-steps [after]
     local n=$1 ad=$2 base=$3 pr=$4 te=$5 steps=$6 after=${7:-} s p1 p2
+    stale_round "$n"
     if grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null; then p1=$(after_pkg "$n")
     else
         s=$(scale_job "$n" "$ad" 0.5 "$after")
