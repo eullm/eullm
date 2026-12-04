@@ -53,7 +53,7 @@ index 73a0b3eea..70504eba8 100644
  }
  #endif
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index da2a09360..151bfd9a9 100644
+index 49285abbb..e78942d40 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1219,6 +1219,16 @@ struct ggml_backend_sched_split {
@@ -215,10 +215,10 @@ index da2a09360..151bfd9a9 100644
      GGML_ASSERT(sched);
      return sched->n_splits;
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index e822c75e3..16f897ed8 100644
+index 1fe98db3a..31b359476 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -796,6 +796,10 @@ void llama_context::sched_new(const sched_params & params) {
+@@ -767,6 +767,10 @@ void llama_context::sched_new(const sched_params & params) {
      if (cparams.moe_prefetch_slots > 0) {
          // EuLLM: from 512 tokens a micro-batch uses nearly every expert of a layer
          ggml_backend_sched_set_moe_prefetch(sched.get(), (int) cparams.moe_prefetch_slots, 512);
@@ -230,10 +230,10 @@ index e822c75e3..16f897ed8 100644
  
      sched_params_cur = params;
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 6e65800e7..b56db55a2 100644
+index ac800327d..42d2d399f 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -989,6 +989,29 @@ struct llama_moe_cache::impl {
+@@ -1087,6 +1087,29 @@ struct llama_moe_cache::impl {
          return n;
      }
  
@@ -263,7 +263,7 @@ index 6e65800e7..b56db55a2 100644
      bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
          const auto it = layer_of.find(src);
          if (it == layer_of.end()) {
-@@ -1243,3 +1266,7 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
+@@ -1360,3 +1383,7 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
      }
      return res;
  }
@@ -272,10 +272,10 @@ index 6e65800e7..b56db55a2 100644
 +    return static_cast<llama_moe_cache *>(user_data)->pimpl->lookup(src, bank, slot_of);
 +}
 diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
-index 833eac360..7e739ea49 100644
+index e2e9adad5..4f769f52d 100644
 --- a/src/llama-moe-cache.h
 +++ b/src/llama-moe-cache.h
-@@ -62,6 +62,10 @@ public:
+@@ -71,6 +71,10 @@ public:
  
      std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
  

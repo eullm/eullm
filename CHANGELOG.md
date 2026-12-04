@@ -13,6 +13,11 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
+## Unreleased
+
+### Added
+- **llama.cpp b13001: Qwen4.** Qwen4-35B-A3B loads and answers: 0.10.20 stopped at "unknown pre-tokenizer type: 'qwen4'". Its chat template and tool calls come with it. Three more architectures: Clef-Omni (`clef-omni`), Ergo (`ergo`) and MiniCPM5 MoE (`minicpm5_moe`). Upstream also tuned Vulkan's Flash Attention for RDNA3/4 cards.
+
 ## 0.10.20 — 2026-11-28
 
 ### Added
