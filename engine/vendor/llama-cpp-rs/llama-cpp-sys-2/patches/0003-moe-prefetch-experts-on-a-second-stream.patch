@@ -82,7 +82,7 @@ index 000000000..73a0b3eea
 +}
 +#endif
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 9a12391bb..da2a09360 100644
+index 88def1505..49285abbb 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -10,6 +10,7 @@
@@ -564,7 +564,7 @@ index 9cc17a82b..581677209 100644
          // Abort callback
          // if it returns true, execution of llama_decode() will be aborted
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index aa0b93045..e822c75e3 100644
+index 54b30f8e2..1fe98db3a 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,6 +1,7 @@
@@ -575,7 +575,7 @@ index aa0b93045..e822c75e3 100644
  #include "llama-arch.h"
  #include "llama-graph.h"
  #include "llama-impl.h"
-@@ -384,6 +385,7 @@ llama_context::llama_context(
+@@ -355,6 +356,7 @@ llama_context::llama_context(
  
      cparams.moe_cache_size      = params.moe_cache_size;
      cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
@@ -583,7 +583,7 @@ index aa0b93045..e822c75e3 100644
  
      // resolved after flash attention, see resolve_fused_ops()
      {
-@@ -791,6 +793,10 @@ void llama_context::sched_new(const sched_params & params) {
+@@ -762,6 +764,10 @@ void llama_context::sched_new(const sched_params & params) {
  
      ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
      ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
@@ -594,7 +594,7 @@ index aa0b93045..e822c75e3 100644
  
      sched_params_cur = params;
  }
-@@ -4434,6 +4440,7 @@ llama_context_params llama_context_default_params() {
+@@ -4482,6 +4488,7 @@ llama_context_params llama_context_default_params() {
          /*.type_v                      =*/ GGML_TYPE_F16,
          /*.moe_cache_size              =*/ 0,
          /*.moe_cache_cpu_share         =*/ 0.0f,
@@ -603,10 +603,10 @@ index aa0b93045..e822c75e3 100644
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
 diff --git a/src/llama-cparams.h b/src/llama-cparams.h
-index c71582a3c..4e83a0a26 100644
+index d1e7e1284..d915cbdb5 100644
 --- a/src/llama-cparams.h
 +++ b/src/llama-cparams.h
-@@ -57,6 +57,7 @@ struct llama_cparams {
+@@ -58,6 +58,7 @@ struct llama_cparams {
  
      size_t moe_cache_size;
      float  moe_cache_cpu_share;
