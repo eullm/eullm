@@ -51,6 +51,8 @@
 #   PACKAGED       the job id of a packaging already queued for NAME (LINKS=0):
 #                  only the exams are queued, after it, and no serial place is
 #                  taken -- to move a round's exams off the serial partition
+#   PKG_SBATCH     where the packaging runs, as sbatch options, in place of the
+#                  serial partition (a 30B: "-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G")
 #   SERIAL_LIMIT   jobs a user may queue on lrd_all_serial (default: the QOS's
 #                  MaxSubmitPU from sacctmgr, 10 if unreadable); past
 #                  it the packaging runs on one GPU of boost_usr_prod
@@ -126,7 +128,10 @@ serial=$(squeue --me -h -p lrd_all_serial -o %i 2>/dev/null | wc -l)
 limit=${SERIAL_LIMIT:-$(sacctmgr -n -P show qos lrd_all_serial format=MaxSubmitPU 2>/dev/null | head -1)}
 case "$limit" in ""|*[!0-9]*) limit=10 ;; esac
 PKG_WHERE=(-p lrd_all_serial -c 4 --mem=30G)
-if [ -z "${PACKAGED:-}" ] && [ $((serial + 1)) -gt "$limit" ]; then
+if [ -n "${PKG_SBATCH:-}" ]; then
+    # a model too large for the serial QOS's 30.8 GB (a 30B is 61 GB in bf16)
+    read -r -a PKG_WHERE <<< "$PKG_SBATCH"
+elif [ -z "${PACKAGED:-}" ] && [ $((serial + 1)) -gt "$limit" ]; then
     PKG_WHERE=(-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G)
     echo "[round] $NAME: $serial jobs queued on lrd_all_serial ($limit a user)," \
          "the packaging goes to one GPU of boost_usr_prod" >&2

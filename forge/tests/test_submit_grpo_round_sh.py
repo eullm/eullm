@@ -127,6 +127,19 @@ def test_the_serial_limit_is_read_from_the_qos(tmp_path):
     assert "-p lrd_all_serial" in pkg and "boost_usr_prod" not in pkg
 
 
+def test_pkg_sbatch_puts_a_large_model_s_packaging_where_it_fits(tmp_path):
+    # a 30B is 61 GB in bf16, more than the serial QOS's 30.8 GB
+    env, log = _setup(tmp_path, queued="555")
+    env = {**env, "AFTER": "555", "NO_CDS": "1",
+           "PKG_SBATCH": "-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G"}
+    r = _run(env, "q30-x", str(Path(env["WORK"]) / "start"), "0", "750")
+    assert r.returncode == 0, r.stderr
+    lines = log.read_text(encoding="utf-8").splitlines()
+    pkg = next(ln for ln in lines if "eullm-package-q30-x" in ln)
+    assert "-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G" in pkg
+    assert not any("eullm-cds-exam" in ln for ln in lines)
+
+
 def test_links_zero_packages_and_examines_a_chain_already_queued(tmp_path):
     env, log = _setup(tmp_path, queued="555")
     r = _run({**env, "AFTER": "555"}, "jg-x", str(Path(env["WORK"]) / "start"), "0", "750")
