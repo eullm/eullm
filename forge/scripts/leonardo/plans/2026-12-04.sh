@@ -17,6 +17,8 @@
 #    book on two GPUs; no case-law exam, which reads the bf16 weights on one
 #    GPU
 # 3  the 30B's k11: the same corpus for 5 epochs, as k11 for the 8B and the 4B
+# 4  three variants of the 30B's knowledge side by side: rank 64, lr 2e-4,
+#    seed 1 (nine GPUs; the 8B's settings are not known to suit a MoE)
 #
 # Idempotent: run again, it queues only what is missing.
 cd "$WORK/eullm" || exit 1
@@ -44,6 +46,17 @@ fi
 KN_SBATCH="--gres=gpu:3 --cpus-per-task=24 --mem=340G" \
 KN_EXAM_SBATCH="--gres=gpu:2 --cpus-per-task=16 --mem=240G" \
     knowledge k11-q30 "$M" 50 "$D10" "--epochs 5 --lr 1e-4 --lora-rank 16" | sed "s/^/k11-q30: last link /"
+
+# 4. tre varianti della conoscenza sul 30B, in parallelo: il primo modello di
+#    questa taglia, le impostazioni dell'8B non sono dette giuste per un MoE
+#    (rango 64, lr 2e-4, secondo seme: la varianza fra semi era grande quanto
+#    quella fra corpora sull'8B)
+for v in "r64:--epochs 3 --lr 1e-4 --lora-rank 64" "lr2:--epochs 3 --lr 2e-4 --lora-rank 16" \
+         "s1:--epochs 3 --lr 1e-4 --lora-rank 16 --seed 1"; do
+    KN_SBATCH="--gres=gpu:3 --cpus-per-task=24 --mem=340G" \
+    KN_EXAM_SBATCH="--gres=gpu:2 --cpus-per-task=16 --mem=240G" \
+        knowledge "k10-q30-${v%%:*}" "$M" 30 "$D10" "${v#*:}" | sed "s/^/k10-q30-${v%%:*}: last link /"
+done
 
 sleep 20; lanes_status | sed -n 4p
 squeue --me -h -o "%j" | sed "s/-[0-9]*$//" | sort | uniq -c
