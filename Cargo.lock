@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "eullm-engine"
-version = "0.10.20"
+version = "0.10.30"
 dependencies = [
  "anstyle-query",
  "assert_cmd",
