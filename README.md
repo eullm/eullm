@@ -23,7 +23,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue" alt="License" />
   <img src="https://img.shields.io/badge/EU%20AI%20Act-Designed%20for%20compliance-gold" alt="EU AI Act" />
-  <img src="https://img.shields.io/badge/Engine-v0.9.0-2ea44f" alt="Engine status" />
+  <img src="https://img.shields.io/badge/Engine-v0.9.1-2ea44f" alt="Engine status" />
   <img src="https://img.shields.io/badge/Forge%20%2B%20Hub-Early%20development-orange" alt="Forge/Hub status" />
   <a href="https://github.com/eullm/eullm/actions/workflows/ci.yml"><img src="https://github.com/eullm/eullm/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://doi.org/10.5281/zenodo.20412979"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.20412979.svg" alt="DOI" /></a>
@@ -92,7 +92,7 @@ which to use, with startup scripts to copy.
 
 | | |
 |---|---|
-| 🚀 **It starts with one command** | One binary and `eullm run`: the chat UI and the Ollama and OpenAI APIs on port 11434 come up together, so Open WebUI, LangChain, n8n and any OpenAI client work unchanged. Your LM Studio or Hugging Face folders run as they are (`EULLM_MODEL_LIBRARIES`). |
+| 🚀 **It starts with one command** | One binary and `eullm run`: the chat UI and the Ollama, OpenAI and Anthropic APIs on port 11434 come up together, so Open WebUI, LangChain, n8n, any OpenAI client and [Claude Code](docs/engine-guide.md#claude-code-and-anthropics-api-v1messages-new-in-01020) work unchanged. Your LM Studio or Hugging Face folders run as they are (`EULLM_MODEL_LIBRARIES`). |
 | 🌍 **From the edge to HPC** | The same engine on a Raspberry Pi, a 35B MoE at 10.8 tokens/s on an ARM board's CPU alone, Qwen3-8B at 1,065 tokens/s across 16 requests on a desktop RTX 5070 Ti, and the EuroHPC supercomputers Leonardo, LUMI and JUPITER: CUDA, ROCm, Vulkan, Metal and CPU builds. [Where it runs](#runs-everywhere-from-an-arm-board-to-a-supercomputer) |
 | ⚡ **A decision mode: `/v1/systemone`** | The model gives the probability of every option and generates nothing: 64 questions about a page in 0.66 s on one RTX 5070 Ti, the same answer bit for bit, and every decision in the local audit trail. [Decisions in milliseconds](#decisions-in-milliseconds-all-local) |
 
@@ -160,7 +160,7 @@ Details, and who tested what:
 | 👥 **A long prompt never freezes the others** | With two slots, an 8,000-token prompt is read in 1.5 s while another answer keeps streaming; its longest pause is 108 ms. |
 | 📈 **Sixteen users, one GPU** | Continuous batching: Qwen3-8B writes 1,065 tokens/s across 16 concurrent requests on one desktop RTX 5070 Ti, 8× one request alone, and 1,434 on one GH200 (EuroHPC JUPITER). |
 | 🧠 **Several models, one server** | Chat models, an embedder and a decision model stay loaded side by side, each sized to the VRAM the others leave. |
-| 🖥️ **A chat and a live monitor, built in** | Open `http://localhost:11435/`: a chat with its history kept in your browser, each answer's speed and the model's reasoning, every sampling setting, a **Model hub** to find, download and manage models, and a Monitor with every request, GPU load, VRAM, temperature and power as they happen. Nothing to install, nothing sent anywhere. |
+| 🖥️ **A chat and a live monitor, built in** | Open `http://localhost:11435/`: a chat with its history kept in your browser, each answer's speed and the model's reasoning, every sampling setting, a **Model hub** to find, download and manage models, and a Monitor with every request, GPU load, VRAM, temperature and power as they happen, and their history minute by minute (30 days by default) with the peaks. Nothing to install, nothing sent anywhere. |
 | 📂 **Your model folders, used as they are** | Point `EULLM_MODEL_LIBRARIES` at LM Studio's folder or a Hugging Face cache: every GGUF in it, at any depth, runs by name, and nothing in it is moved or changed. |
 | 🔌 **A drop-in for Ollama and OpenAI** | The same API on port 11434: Open WebUI, LangChain, n8n and any OpenAI client work unchanged. |
 | 🔒 **Nothing leaves your machine** | No telemetry, no external API. Every answer and every decision goes to a local audit trail: model, tokens, timing, never the text. |
@@ -221,7 +221,7 @@ and [the roadmap](docs/roadmap.md) says what is ready and what is next. **Want o
 
 | | Status |
 |---|---|
-| **Engine**: inference, Ollama and OpenAI APIs, continuous batching, quantized KV cache, audit trail, chat UI; llama.cpp 1.0 | ✅ Ready, v0.9.0 |
+| **Engine**: inference, Ollama and OpenAI APIs, continuous batching, quantized KV cache, audit trail, chat UI; llama.cpp 1.0 | ✅ Ready, v0.9.1 |
 | **Chat UI**: Monitor (requests, GPU, CPU, memory), Parameters panel; on `eullm serve` too | ✅ Since v0.8.5 |
 | **Chat UI**: sidebar with the chats kept in the browser, Model hub (models on this machine, Hugging Face downloads), About | ✅ New in v0.8.6 |
 | **Model libraries** (`EULLM_MODEL_LIBRARIES`): other programs' model folders, read only | ✅ Since v0.8.0 |
@@ -235,6 +235,33 @@ and [the roadmap](docs/roadmap.md) says what is ready and what is next. **Want o
 
 The engine works today, on its own, with any GGUF model: you do not need to
 wait for Forge or the Hub.
+
+## EuLLM and EuLLM Pro
+
+The engine is complete on its own, and stays free software. **EuLLM Pro** is
+the same engine with what an organisation adds once many people use one
+server:
+
+| | EuLLM Engine (this repository) | EuLLM Pro |
+|---|---|---|
+| Inference, Ollama and OpenAI APIs, continuous batching, the models, the chat, Model hub and Monitor | ✅ | ✅ the same engine |
+| Who may use the server | API keys from one shared list (`EULLM_API_KEYS`) and the networks admitted without one | a login for each person: local accounts, LDAP or Active Directory, single sign-on with OpenID Connect |
+| Who changes the models | whoever holds the one admin key (`EULLM_ADMIN_KEY`) | administrators by account; roles for administrators, auditors and users |
+| Which models a person may use | one list for everyone (`EULLM_ALLOWED_MODELS`) | a list for each group, filled by hand or from the directory |
+| Chats | kept in each browser | on the server, for each person, the same from any computer |
+| Records | an audit trail on the machine, one line per answer, naming the key used | also a request log for each person, exported as a file chained with SHA-256 and signed with Ed25519 |
+| AI Act | – | a register of the AI systems, rules of use each person accepts, a draft notice for workers |
+| Prepared assistants | each person's own system prompt | assistants for groups: a model, instructions and reference documents |
+| Budgets and alerts | the Monitor and `/metrics` | monthly tokens for each group; alerts by webhook or email |
+| Licence | AGPL-3.0-or-later, free | commercial |
+
+In the released binaries and Docker images, the chat's administrator menu
+lists the Pro pages, each saying what it does, with a link to
+[eullm.eu/pro](https://www.eullm.eu/pro); none of them pretends to work.
+`EULLM_NO_PRO_HINTS=1` turns them off; a build from source does not show them
+unless `EULLM_NO_PRO_HINTS=0` ([details](docs/engine.md#eullm-and-eullm-pro)).
+What the open engine does never moves to Pro: see
+[CONTRIBUTING.md](CONTRIBUTING.md#the-open-engine-and-eullm-pro).
 
 ## Documentation
 

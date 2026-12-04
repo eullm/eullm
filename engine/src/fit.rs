@@ -922,6 +922,34 @@ pub fn model_file_bytes(path: &Path) -> u64 {
         .sum()
 }
 
+/// What the GPUs hold of a MoE model whose experts `--cpu-moe` (all) or
+/// `--n-cpu-moe N` (the first N layers') keep in RAM: the weights outside
+/// the experts, and the experts of the other layers. `None` for a dense
+/// model or an unreadable layout, where the file is what is sized.
+///
+/// Sizing the whole file instead put whole layers in RAM besides the
+/// experts the flags asked for: Inkling 2 Mini UD-Q4_K_M with
+/// `--n-cpu-moe 7` on an RTX 5070 Ti wrote 35.5 tokens/s against
+/// llama-server's 42.8 with the same flag, and Qwen3.8-Flash-Next IQ2_XS
+/// with `--cpu-moe` was sized as 63 GiB and loaded with 10 of 48 layers on
+/// the GPU (27-11-2026).
+pub fn gpu_bytes_with_experts_in_ram(path: &Path, cpu_moe: bool, n_cpu_moe: u32) -> Option<u64> {
+    if !cpu_moe && n_cpu_moe == 0 {
+        return None;
+    }
+    let info = read_gguf_info(path)?;
+    let layout = read_model_moe_layout(path, info.n_layers)?;
+    Some(gpu_bytes_of(&layout, cpu_moe, n_cpu_moe))
+}
+
+/// [`gpu_bytes_with_experts_in_ram`] on a layout read already; for a dense
+/// layout, what is outside the experts is all of it.
+pub fn gpu_bytes_of(layout: &MoeLayout, cpu_moe: bool, n_cpu_moe: u32) -> u64 {
+    let in_ram = if cpu_moe { layout.expert_bytes_per_layer.len() } else { n_cpu_moe as usize };
+    let experts_on_gpu: u64 = layout.expert_bytes_per_layer.iter().skip(in_ram).sum();
+    layout.non_expert_bytes + experts_on_gpu
+}
+
 /// [`read_gguf_moe_layout`] over every part of a model: each part's header
 /// describes the tensors in that part, so the layout is their sum. `None`
 /// if any part cannot be read, as for one file.
@@ -986,6 +1014,59 @@ pub fn read_gguf_moe_layout(path: &Path, file_size: u64, n_layers: u32) -> Optio
     None
 }
 
+/// The GPUs llama.cpp places a model on, in its order: ggml's devices of
+/// type GPU, less any whose `device_id` (its PCI address) a device before it
+/// already has. A build with two backends lists one card under both: CUDA and
+/// Vulkan each see an NVIDIA card, and llama.cpp loads on the first only
+/// ("skipping device … with the same id", `llama_model_load`), where a sum
+/// over every device would size against its VRAM twice.
+pub(crate) fn gpu_devices() -> Vec<llama_cpp_sys_2::ggml_backend_dev_t> {
+    use llama_cpp_sys_2::{
+        GGML_BACKEND_DEVICE_TYPE_GPU, ggml_backend_dev_count, ggml_backend_dev_get,
+        ggml_backend_dev_get_props, ggml_backend_dev_props, ggml_backend_dev_type,
+    };
+
+    let mut devices = Vec::new();
+    let mut ids = Vec::new();
+    // SAFETY: the registry is a process-global initialised by the ggml
+    // backends when they load; every index below the count is valid, the
+    // properties are written into a struct we own, and `device_id` is a C
+    // string the device owns for the life of the process.
+    unsafe {
+        for i in 0..ggml_backend_dev_count() {
+            let dev = ggml_backend_dev_get(i);
+            if dev.is_null() || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU {
+                continue;
+            }
+            let mut props: ggml_backend_dev_props = std::mem::zeroed();
+            ggml_backend_dev_get_props(dev, &raw mut props);
+            ids.push((!props.device_id.is_null()).then(|| {
+                std::ffi::CStr::from_ptr(props.device_id)
+                    .to_string_lossy()
+                    .into_owned()
+            }));
+            devices.push(dev);
+        }
+    }
+    first_of_each_device(&ids)
+        .into_iter()
+        .map(|i| devices[i])
+        .collect()
+}
+
+/// The indices of `ids` llama.cpp keeps: each device unless one before it
+/// has the same id. A device without an id is always kept, as llama.cpp
+/// keeps it.
+pub(crate) fn first_of_each_device(ids: &[Option<String>]) -> Vec<usize> {
+    (0..ids.len())
+        .filter(|&i| {
+            ids[i]
+                .as_ref()
+                .is_none_or(|id| !ids[..i].iter().any(|other| other.as_ref() == Some(id)))
+        })
+        .collect()
+}
+
 /// Free VRAM in bytes, as reported by the active GPU backend.
 ///
 /// `(free, total)` in bytes, or `None` when there is no GPU or nothing can be
@@ -1004,35 +1085,18 @@ pub fn read_gguf_moe_layout(path: &Path, file_size: u64, n_layers: u32) -> Optio
 /// card was told "no GPU detected" and judged every model against system RAM
 /// alone. Reported from the field.
 ///
-/// Multiple GPUs are summed, because that is what a layer split can use.
+/// Multiple GPUs are summed, because that is what a layer split can use;
+/// each card once, as llama.cpp uses it (see [`gpu_devices`]).
 ///
 /// Returns `None` before `llama_backend_init` has run: the device registry is
 /// empty until then, and reporting zero VRAM would read as "a GPU with no
 /// memory" rather than "not asked yet".
 pub fn vram_bytes() -> Option<(u64, u64)> {
-    use llama_cpp_sys_2::{
-        GGML_BACKEND_DEVICE_TYPE_GPU, ggml_backend_dev_count, ggml_backend_dev_get,
-        ggml_backend_dev_memory, ggml_backend_dev_type,
-    };
-
     let mut free_total: u64 = 0;
     let mut total_total: u64 = 0;
-    // SAFETY: the registry is a process-global initialised by the ggml
-    // backends when they load. `ggml_backend_dev_get` is valid for any index
-    // below the count, and `ggml_backend_dev_memory` writes two usize
-    // out-params through pointers we own. Nothing here mutates backend state.
-    unsafe {
-        for i in 0..ggml_backend_dev_count() {
-            let dev = ggml_backend_dev_get(i);
-            if dev.is_null() || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU {
-                continue;
-            }
-            let mut free: usize = 0;
-            let mut total: usize = 0;
-            ggml_backend_dev_memory(dev, &mut free as *mut usize, &mut total as *mut usize);
-            free_total += free as u64;
-            total_total += total as u64;
-        }
+    for (free, total) in device_vram() {
+        free_total += free;
+        total_total += total;
     }
 
     // A device that reports nothing is a device we cannot size against, and
@@ -1047,26 +1111,19 @@ pub fn vram_bytes() -> Option<(u64, u64)> {
 /// the devices a model is split across: what [`vram_bytes`] sums. Empty
 /// before `llama_backend_init`, or without a GPU.
 pub fn device_vram() -> Vec<(u64, u64)> {
-    use llama_cpp_sys_2::{
-        GGML_BACKEND_DEVICE_TYPE_GPU, ggml_backend_dev_count, ggml_backend_dev_get,
-        ggml_backend_dev_memory, ggml_backend_dev_type,
-    };
-
-    let mut devices = Vec::new();
-    // SAFETY: as in `vram_bytes`.
-    unsafe {
-        for i in 0..ggml_backend_dev_count() {
-            let dev = ggml_backend_dev_get(i);
-            if dev.is_null() || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU {
-                continue;
-            }
+    gpu_devices()
+        .into_iter()
+        .map(|dev| {
             let mut free: usize = 0;
             let mut total: usize = 0;
-            ggml_backend_dev_memory(dev, &mut free as *mut usize, &mut total as *mut usize);
-            devices.push((free as u64, total as u64));
-        }
-    }
-    devices
+            // SAFETY: a device of the registry (`gpu_devices`); the call
+            // writes two out-params we own and mutates no backend state.
+            unsafe {
+                llama_cpp_sys_2::ggml_backend_dev_memory(dev, &raw mut free, &raw mut total);
+            }
+            (free as u64, total as u64)
+        })
+        .collect()
 }
 
 /// Where the layers of a MoE model go across several GPUs when the experts of
@@ -2585,58 +2642,120 @@ pub fn read_in_whole_on_gpu(
     ))
 }
 
-/// Whether llama.cpp's expert cache can run on this machine: one GPU of
-/// ggml's CUDA backend (see [`moe_cache_support_on`]). `Err` says why not,
-/// for the log.
+/// Whether llama.cpp's expert cache can run on this machine: the first GPU
+/// of ggml's CUDA backend (see [`moe_cache_support_on`]). `Err` says why
+/// not, for the log.
 pub fn moe_cache_support() -> Result<(), String> {
     moe_cache_support_on(&gpu_names())
 }
 
-/// The names ggml gives its GPUs (`CUDA0`, `ROCm0`, ...), in its order.
-fn gpu_names() -> Vec<String> {
-    use llama_cpp_sys_2::{
-        GGML_BACKEND_DEVICE_TYPE_GPU, ggml_backend_dev_count, ggml_backend_dev_get,
-        ggml_backend_dev_name, ggml_backend_dev_type,
-    };
-
-    let mut gpus = Vec::new();
-    // SAFETY: the same registry walk as `vram_bytes`; `ggml_backend_dev_name`
-    // returns a NUL-terminated string owned by the backend.
-    unsafe {
-        for i in 0..ggml_backend_dev_count() {
-            let dev = ggml_backend_dev_get(i);
-            if dev.is_null() || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU {
-                continue;
-            }
-            let name = ggml_backend_dev_name(dev);
-            gpus.push(if name.is_null() {
-                String::new()
-            } else {
-                std::ffi::CStr::from_ptr(name)
-                    .to_string_lossy()
-                    .into_owned()
-            });
-        }
-    }
-    gpus
+/// Whether the prefetch (`--moe-prefetch`, patches 0003 and 0004) can run:
+/// where the expert cache can, on one GPU, the only one or the first alone
+/// ([`moe_cache_on_first_gpu_alone_on`]). Its copy stream would have to
+/// follow each layer to its GPU, and with several the patch turns it off.
+pub fn moe_prefetch_support() -> bool {
+    let gpus = gpu_names();
+    moe_cache_support_on(&gpus).is_ok()
+        && (gpus.len() == 1 || moe_cache_on_first_gpu_alone_on(&gpus))
 }
 
-/// [`moe_cache_support`] for the GPUs ggml lists, by name. The cache
-/// refuses more than one device. What it runs on is ggml's CUDA backend
-/// (pinned host memory, a second stream for the prefetch, patches 0001 to
-/// 0004), which ggml also builds for HIP: its GPUs are `CUDA0` built with
-/// CUDA and `ROCm0` built for AMD's. ROCm is allowed since 14-10-2026, to be
-/// measured on LUMI's MI250X; other backends are refused.
+/// [`moe_cache_on_first_gpu_alone_on`] for the GPUs ggml lists.
+pub fn moe_cache_on_first_gpu_alone() -> bool {
+    moe_cache_on_first_gpu_alone_on(&gpu_names())
+}
+
+/// Whether a MoE model with an expert cache goes to the first GPU alone:
+/// the first is CUDA or ROCm and another is not (Vulkan, say). The cache
+/// keeps a MoE layer's cost low on the first GPU, and a layer on Vulkan
+/// costs more than the cache saves: on an RTX 5070 Ti beside a Radeon RX
+/// 6700 XT, Qwen3.8-Flash-Next IQ2_XS wrote 35.3 tokens/s with 10 of its 48
+/// layers whole on the Radeon, against 76.2 on the 5070 Ti alone
+/// (27-11-2026). Vulkan's per-operation time showed why: at least 9 µs for
+/// an operation that does almost nothing (`ADD`, `FILL`), dozens of them in
+/// a layer, and the product with a layer's experts 144 µs, ten times what
+/// reading them at the card's speed takes; on a dense model the reading is
+/// most of the time, and there the second card pays. Several GPUs of the
+/// CUDA backend share the model, the first caching
+/// (`inference::measured_fit`): not measured yet.
+pub fn moe_cache_on_first_gpu_alone_on(gpus: &[String]) -> bool {
+    let cuda = |name: &String| name.starts_with("CUDA") || name.starts_with("ROCm");
+    gpus.len() > 1 && cuda(&gpus[0]) && !gpus[1..].iter().all(cuda)
+}
+
+/// What the load log says when a MoE model goes to the first GPU alone.
+pub const FIRST_GPU_ALONE_LINE: &str = "MoE model with an expert cache: loading on the first GPU \
+     alone, the expert cache there; a GPU of another backend beside it computes a MoE layer more \
+     slowly than the cache saves (a dense model uses every GPU)";
+
+/// The free and total VRAM an expert cache is sized against: the first
+/// GPU's where the cache goes to it alone, `None` otherwise (every GPU's,
+/// as the caller has it).
+fn moe_cache_vram() -> Option<(u64, u64)> {
+    if moe_cache_on_first_gpu_alone() {
+        device_vram()
+            .first()
+            .copied()
+            .filter(|&(_, total)| total > 0)
+    } else {
+        None
+    }
+}
+
+/// The first GPU's index in ggml's device registry, what
+/// `LlamaModelParams::with_devices` takes, to load on it alone.
+pub fn first_gpu_registry_index() -> Option<usize> {
+    let first = *gpu_devices().first()?;
+    // SAFETY: indices below the registry's count; `ggml_backend_dev_get`
+    // returns a device the registry owns.
+    let count = unsafe { llama_cpp_sys_2::ggml_backend_dev_count() };
+    (0..count).find(|&i| unsafe { llama_cpp_sys_2::ggml_backend_dev_get(i) } == first)
+}
+
+/// The names ggml gives its GPUs (`CUDA0`, `ROCm0`, ...), in its order.
+fn gpu_names() -> Vec<String> {
+    gpu_devices()
+        .into_iter()
+        .map(|dev| {
+            // SAFETY: a device of the registry (`gpu_devices`);
+            // `ggml_backend_dev_name` returns a NUL-terminated string owned by
+            // the backend.
+            let name = unsafe { llama_cpp_sys_2::ggml_backend_dev_name(dev) };
+            if name.is_null() {
+                String::new()
+            } else {
+                unsafe { std::ffi::CStr::from_ptr(name) }
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        })
+        .collect()
+}
+
+/// [`moe_cache_support`] for the GPUs ggml lists, by name, in its order.
+/// What the cache runs on is ggml's CUDA backend (pinned host memory, patches
+/// 0001 and 0002), which ggml also builds for HIP: its GPUs are `CUDA0` built
+/// with CUDA and `ROCm0` built for AMD's. ROCm is allowed since 14-10-2026,
+/// to be measured on LUMI's MI250X; other backends are refused.
+///
+/// With several GPUs it is the first that counts. llama.cpp's cache caches
+/// the experts in RAM of each layer on the GPU the layer is assigned to
+/// (b12767's `llama-moe-cache.cpp`), and the layers whose experts stay in
+/// RAM are the first, which go to the first GPU; the others hold whole
+/// layers (`inference::measured_fit`). Until 0.10.10 several GPUs turned the
+/// cache off, a rule of the llama.cpp before, whose cache took one device:
+/// on an RTX 5070 Ti beside a Radeon RX 6700 XT, Qwen3.8-Flash-Next IQ2_XS
+/// then wrote 23.6 tokens/s with the experts of 28 layers in RAM, against
+/// 74.4 on the 5070 Ti alone with the cache (27-11-2026).
 pub fn moe_cache_support_on(gpus: &[String]) -> Result<(), String> {
     match gpus {
         [] => Err("no GPU".to_string()),
-        [name] if name.starts_with("CUDA") || name.starts_with("ROCm") => Ok(()),
-        [name] => Err(format!(
-            "{name} is not a GPU of the CUDA backend (CUDA or ROCm), the only one it runs on"
+        [first, ..] if first.starts_with("CUDA") || first.starts_with("ROCm") => Ok(()),
+        [first] => Err(format!(
+            "{first} is not a GPU of the CUDA backend (CUDA or ROCm), the only one it runs on"
         )),
-        _ => Err(format!(
-            "{} GPUs, and llama.cpp's cache works with one",
-            gpus.len()
+        [first, ..] => Err(format!(
+            "the first GPU, {first}, which holds the layers whose experts are in RAM, is not \
+             one of the CUDA backend (CUDA or ROCm), the only one it runs on"
         )),
     }
 }
@@ -2797,6 +2916,7 @@ pub fn run_fit(
     reserve_bytes: u64,
     vram_reserve: u64,
     kv: KvLayout,
+    gpu_bytes: Option<u64>,
 ) -> FitOutcome {
     run_fit_impl(
         model_path,
@@ -2808,6 +2928,7 @@ pub fn run_fit(
         reserve_bytes,
         vram_reserve,
         kv,
+        gpu_bytes,
         /* allow_prompt */ true,
         /* announce */ true,
     )
@@ -2830,6 +2951,7 @@ pub fn run_fit_headless(
     reserve_bytes: u64,
     vram_reserve: u64,
     kv: KvLayout,
+    gpu_bytes: Option<u64>,
 ) -> FitOutcome {
     run_fit_impl(
         model_path,
@@ -2841,6 +2963,7 @@ pub fn run_fit_headless(
         reserve_bytes,
         vram_reserve,
         kv,
+        gpu_bytes,
         /* allow_prompt */ false,
         /* announce */ false,
     )
@@ -2869,13 +2992,16 @@ fn run_fit_impl(
     reserve_bytes: u64,
     vram_reserve: u64,
     kv: KvLayout,
+    // What the GPU holds of the model when `--cpu-moe`/`--n-cpu-moe` keep
+    // experts in RAM ([`gpu_bytes_with_experts_in_ram`]); `None`: the file.
+    gpu_bytes: Option<u64>,
     allow_prompt: bool,
     announce: bool,
 ) -> FitOutcome {
     let vram = vram_bytes().map(|(free, total)| (free.saturating_sub(reserve_bytes), total));
     let free_vram = vram.map(|(free, _)| free);
     let info = read_gguf_info(model_path).map(|info| info.with_kv_layout(kv));
-    let file_size = model_file_bytes(model_path);
+    let file_size = gpu_bytes.unwrap_or_else(|| model_file_bytes(model_path));
 
     let decision = compute_fit(
         vram,
@@ -3065,7 +3191,9 @@ pub fn run_moe_cache(
         (Some(i), size) if size > 0 => read_model_moe_layout(model_path, i.n_layers),
         _ => None,
     };
-    let vram = vram_bytes().map(|(free, total)| (free.saturating_sub(reserve_bytes), total));
+    let vram = moe_cache_vram()
+        .or_else(vram_bytes)
+        .map(|(free, total)| (free.saturating_sub(reserve_bytes), total));
     plan_moe_cache(
         request,
         vram,
@@ -3249,7 +3377,8 @@ pub fn place_mmproj(
 /// model is. `reserve_bytes` is every other reservation already in force (a
 /// launch-time embedding companion), taken out of free VRAM before the
 /// projector is weighed against it; `mmproj_bytes` comes from
-/// [`mmproj_footprint_bytes`].
+/// [`mmproj_footprint_bytes`]; `kv` is how the load lays its KV cache out.
+#[allow(clippy::too_many_arguments)]
 pub fn decide_mmproj_placement(
     model_path: &Path,
     mmproj_bytes: u64,
@@ -3258,11 +3387,17 @@ pub fn decide_mmproj_placement(
     kv_bytes_per_elem_v: f64,
     reserve_bytes: u64,
     vram_reserve: u64,
+    kv: KvLayout,
 ) -> MmprojPlacement {
     if mmproj_bytes == 0 {
         return MmprojPlacement::FollowText;
     }
-    let info = read_gguf_info(model_path);
+    // Laid out as the load lays its KV cache out, as every other sizer here
+    // reads the model: without it a sliding-window layer was charged the
+    // whole context, and Gemma 4 E4B at 256k tokens weighed more than 15 GiB of
+    // KV cache instead of 4, so its projector went to RAM beside 5.4 GiB of
+    // free VRAM and images were encoded on the CPU (24-11-2026).
+    let info = read_gguf_info(model_path).map(|info| info.with_kv_layout(kv));
     let file_size = model_file_bytes(model_path);
     let layout = match (&info, file_size) {
         (Some(i), size) if size > 0 => read_model_moe_layout(model_path, i.n_layers),
@@ -3367,6 +3502,9 @@ pub struct OffloadPlan {
     /// Whether the load may grow the cache into the VRAM left over (see
     /// [`MoeCacheGrow`]).
     pub moe_cache_grow: Option<MoeCacheGrow>,
+    /// The VRAM the plan kept free beside the text model: the reserve it was
+    /// given and a projector going to the GPU.
+    pub kept_bytes: u64,
 }
 
 /// Size one load: where the projector goes, then MoE expert offload, then
@@ -3409,11 +3547,18 @@ pub fn plan_offload(
         forced => MmprojPlacement::from_flag(forced),
     };
     let vram = without(reserve_bytes.saturating_add(mmproj.reserve(mmproj_bytes)));
+    // The first GPU's alone where the cache goes to it alone.
+    let cache_vram = moe_cache_vram()
+        .map(|(free, total)| {
+            let reserved = reserve_bytes.saturating_add(mmproj.reserve(mmproj_bytes));
+            (free.saturating_sub(reserved), total)
+        })
+        .or(vram);
 
     let cache = flags.moe_cache.and_then(|request| {
         plan_moe_cache(
             request,
-            vram,
+            cache_vram,
             info,
             layout,
             ctx_size,
@@ -3447,6 +3592,7 @@ pub fn plan_offload(
             n_ubatch: cache.n_ubatch,
             moe_prefetch_bytes: cache.prefetch_bytes,
             moe_cache_grow: cache.grow,
+            kept_bytes: reserve_bytes.saturating_add(mmproj.reserve(mmproj_bytes)),
         };
     }
 
@@ -3486,10 +3632,18 @@ pub fn plan_offload(
             OffloadBasis::MoeAllExpertsAndPartial { gpu_layers },
         ),
         _ => {
+            // The experts `--cpu-moe`/`--n-cpu-moe` keep in RAM are not the
+            // GPU's to hold (see `gpu_bytes_with_experts_in_ram`).
+            let sized = match layout {
+                Some(layout) if flags.cpu_moe || flags.n_cpu_moe > 0 => {
+                    gpu_bytes_of(layout, flags.cpu_moe, flags.n_cpu_moe)
+                }
+                _ => file_size,
+            };
             let decision = compute_fit(
                 vram,
                 info,
-                file_size,
+                sized,
                 ctx_size,
                 kv_bytes_per_elem_k,
                 kv_bytes_per_elem_v,
@@ -3533,6 +3687,7 @@ pub fn plan_offload(
         n_ubatch: moe_n_ubatch,
         moe_prefetch_bytes: 0,
         moe_cache_grow: None,
+        kept_bytes: reserve_bytes.saturating_add(mmproj.reserve(mmproj_bytes)),
     }
 }
 
@@ -3657,17 +3812,42 @@ pub(crate) fn context_reserve_bytes(
 }
 
 #[cfg(test)]
+mod gpu_device_tests {
+    use super::first_of_each_device;
+
+    #[test]
+    fn a_card_two_backends_list_is_counted_once() {
+        let id = |s: &str| Some(s.to_string());
+        // CUDA0 and Vulkan0 are the same RTX 5070 Ti, Vulkan1 the Radeon.
+        let ids = [id("0000:01:00.0"), id("0000:01:00.0"), id("0000:05:00.0")];
+        assert_eq!(first_of_each_device(&ids), [0, 2]);
+        // A device without an id is kept, as llama.cpp keeps it.
+        assert_eq!(first_of_each_device(&[None, None, id("a")]), [0, 1, 2]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_expert_cache_runs_on_one_gpu_of_the_cuda_backend_built_for_cuda_or_rocm() {
+    fn the_expert_cache_runs_where_the_first_gpu_is_of_the_cuda_backend() {
         let gpus = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         assert!(moe_cache_support_on(&gpus(&["CUDA0"])).is_ok());
         assert!(moe_cache_support_on(&gpus(&["ROCm0"])).is_ok());
         assert!(moe_cache_support_on(&gpus(&["Vulkan0"])).unwrap_err().contains("Vulkan0"));
         assert_eq!(moe_cache_support_on(&gpus(&[])).unwrap_err(), "no GPU");
-        assert!(moe_cache_support_on(&gpus(&["ROCm0", "ROCm1"])).unwrap_err().starts_with("2 GPUs"));
+        assert!(moe_cache_support_on(&gpus(&["ROCm0", "ROCm1"])).is_ok());
+        assert!(moe_cache_support_on(&gpus(&["CUDA0", "Vulkan0"])).is_ok());
+        assert!(moe_cache_support_on(&gpus(&["Vulkan0", "CUDA0"])).unwrap_err().contains("Vulkan0"));
+        // Beside a GPU of another backend the first goes alone; beside one of
+        // the CUDA backend the two share the model.
+        assert!(!moe_cache_on_first_gpu_alone_on(&gpus(&["CUDA0"])));
+        let alone = |names: &[&str]| moe_cache_on_first_gpu_alone_on(&gpus(names));
+        assert!(alone(&["CUDA0", "Vulkan0"]));
+        assert!(alone(&["ROCm0", "CUDA0", "Vulkan0"]));
+        assert!(!alone(&["CUDA0", "CUDA1"]));
+        assert!(!alone(&["Vulkan0", "CUDA0"]));
     }
 
     /// Build a minimal valid GGUF header with a single `<arch>.block_count`
@@ -4560,7 +4740,20 @@ mod plan_offload_tests {
                 cpu_moe = true;
                 gl
             }
-            _ => match compute_fit(less(reserve), info, file_size, ctx, F16.0, F16.1, DEFAULT_VRAM_RESERVE_BYTES) {
+            // Since 27-11-2026 the experts `--cpu-moe`/`--n-cpu-moe` keep in
+            // RAM are left out of what is sized for the GPU.
+            _ => match compute_fit(
+                less(reserve),
+                info,
+                match layout {
+                    Some(l) if cpu_moe || n_cpu_moe > 0 => gpu_bytes_of(l, cpu_moe, n_cpu_moe),
+                    _ => file_size,
+                },
+                ctx,
+                F16.0,
+                F16.1,
+                DEFAULT_VRAM_RESERVE_BYTES,
+            ) {
                 FitDecision::FitsFully => -1,
                 FitDecision::Partial { layers, .. } => layers,
                 FitDecision::Unknown { .. } => flags.gpu_layers,
@@ -4652,6 +4845,50 @@ mod plan_offload_tests {
             }
         }
         assert!(cases > 10_000, "{cases}");
+    }
+
+    /// `--cpu-moe`/`--n-cpu-moe` given by hand: what those flags keep in RAM
+    /// is not sized for the GPU. Sizing the whole file put whole layers in
+    /// RAM besides the experts (Inkling 2 Mini with `--n-cpu-moe 7`,
+    /// Qwen3.8-Flash-Next with `--cpu-moe` at 10 of 48 layers, 27-11-2026).
+    #[test]
+    fn experts_kept_in_ram_by_the_flags_are_not_sized_for_the_gpu() {
+        let (info, layout, file_size) = moe();
+        assert_eq!(gpu_bytes_of(&layout, true, 0), 2 * GIB);
+        assert_eq!(gpu_bytes_of(&layout, false, 8), 2 * GIB + 40 * 400 * MIB);
+        assert_eq!(gpu_bytes_of(&layout, false, 0), file_size);
+
+        // 20.75 GiB of file on a card with 12 GiB free: whole with every
+        // expert in RAM, and with those of 30 layers.
+        let plan = |cpu_moe, n_cpu_moe| {
+            plan_offload(
+                Some((12 * GIB, 16 * GIB)),
+                Some(&info),
+                Some(&layout),
+                file_size,
+                4096,
+                F16.0,
+                F16.1,
+                0,
+                0,
+                OffloadFlags {
+                    cpu_moe,
+                    n_cpu_moe,
+                    ..flags()
+                },
+            )
+        };
+        let all = plan(true, 0);
+        assert_eq!(all.basis, OffloadBasis::Dense(FitDecision::FitsFully));
+        assert_eq!(all.gpu_layers, -1);
+        let thirty = plan(false, 30);
+        assert_eq!(thirty.basis, OffloadBasis::Dense(FitDecision::FitsFully));
+        assert_eq!(thirty.gpu_layers, -1);
+        // Too few in RAM for the rest to fit: layers go to RAM as before.
+        assert!(matches!(
+            plan(false, 2).basis,
+            OffloadBasis::Dense(FitDecision::Partial { .. })
+        ));
     }
 
     #[test]
@@ -4759,8 +4996,8 @@ mod plan_offload_tests {
     }
 
     /// The cache is on by itself only where nothing else says where the
-    /// experts go, and on one GPU of the CUDA backend; what the user asked
-    /// for is kept, `off` aside, which is no cache at all.
+    /// experts go, and where the first GPU is of the CUDA backend; what the
+    /// user asked for is kept, `off` aside, which is no cache at all.
     #[test]
     fn the_expert_cache_comes_on_by_itself_only_where_nothing_places_the_experts() {
         let cuda = vec!["CUDA0".to_string()];
@@ -4781,15 +5018,19 @@ mod plan_offload_tests {
         assert_eq!(on(None, true, false, 20, 0, &cuda), None);
         assert_eq!(on(None, true, false, 0, 2, &cuda), None);
         // Otherwise the default, which the planner keeps to where the cache
-        // gains, on one GPU of the CUDA backend, CUDA or ROCm; not on two
-        // GPUs, on none or on another backend.
+        // gains, where the first GPU is of the CUDA backend, CUDA or ROCm,
+        // another beside it or not; not on none or on another backend.
         assert_eq!(on(None, true, false, 0, 0, &cuda), Some(MoeCache::Default));
         assert_eq!(
             on(None, true, false, 0, 0, &["ROCm0".to_string()]),
             Some(MoeCache::Default)
         );
         assert_eq!(
-            on(None, true, false, 0, 0, &["CUDA0".into(), "CUDA1".into()]),
+            on(None, true, false, 0, 0, &["CUDA0".into(), "Vulkan0".into()]),
+            Some(MoeCache::Default)
+        );
+        assert_eq!(
+            on(None, true, false, 0, 0, &["Vulkan0".into(), "CUDA0".into()]),
             None
         );
         assert_eq!(on(None, true, false, 0, 0, &["Vulkan0".to_string()]), None);

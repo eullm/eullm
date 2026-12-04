@@ -276,8 +276,11 @@ impl StepTimes {
     }
 
     /// Log the window and start the next, once it is `STEPS_EVERY` long. A
-    /// window in which the scheduler only waited is not logged.
-    fn log_if_due(&mut self) {
+    /// window in which the scheduler only waited is not logged. `graphs` says
+    /// what llama.cpp counted of its compute graphs since the load: one built
+    /// again at every token costs its build and its CUDA graph's capture,
+    /// which a reused one does not.
+    fn log_if_due(&mut self, graphs: impl FnOnce() -> String) {
         if !self.on {
             return;
         }
@@ -286,7 +289,12 @@ impl StepTimes {
             return;
         }
         if self.steps > 0 || self.prefill_tokens > 0 {
-            tracing::debug!(target: STEPS_TARGET, "steps: {}", self.summary(wall));
+            tracing::debug!(
+                target: STEPS_TARGET,
+                "steps: {}{}",
+                self.summary(wall),
+                graphs()
+            );
         }
         *self = Self::new(true);
     }
@@ -486,6 +494,24 @@ type StateCheckpoints = Vec<Vec<StateCheckpoint>>;
 
 /// How many checkpoints a slot keeps: the two its last prompt left.
 const STATE_CHECKPOINTS_PER_SLOT: usize = 2;
+
+/// Says that a micro-batch above the default did not fit and that prompts
+/// are read the default's tokens at a time instead, in the log and in the
+/// Monitor's history.
+fn warn_micro_batch_fallback(n_ubatch: u32, e: &impl std::fmt::Display) {
+    tracing::warn!(
+        "A micro-batch of {n_ubatch} tokens did not fit ({e}; the out-of-memory error above is \
+         that attempt, not a failed load). Reading prompts {} tokens at a time instead",
+        super::DEFAULT_N_UBATCH
+    );
+    crate::monitor::history::event(
+        "warning",
+        format!(
+            "Micro-batch {n_ubatch} → {}: its compute buffer did not fit ({e})",
+            super::DEFAULT_N_UBATCH
+        ),
+    );
+}
 
 /// How many tokens before a prompt's end its recurrent state is kept: 4, the
 /// header of an answer a chat template may write again otherwise (Qwen3's
@@ -858,6 +884,21 @@ pub struct ModelReadyInfo {
     /// the micro-batch to an image's (see `run_scheduler_loop`).
     pub n_batch: Option<u32>,
     pub n_ubatch: Option<u32>,
+    /// The key and value cache types the context was built with, when they
+    /// differ from the ones asked for (the F16 retry after a quantized cache
+    /// would not allocate): the summary shows these.
+    pub kv_fallback: Option<(super::KvCacheType, super::KvCacheType)>,
+    /// The layers whose experts the load kept in RAM, when the measure
+    /// before it settled on a different number than the plan's
+    /// (`measured_fit`): the banner shows this one.
+    pub n_cpu_moe: Option<u32>,
+    /// The expert cache the context was built with, in bytes, when it has
+    /// one: the plan's, grown into the VRAM left over or measured beside a
+    /// split across GPUs; the banner shows this one.
+    pub moe_cache_bytes: Option<u64>,
+    /// Every layer's experts in RAM, as the measure loaded them, when it
+    /// measured (`measured_fit`).
+    pub cpu_moe: Option<bool>,
 }
 
 /// The batch scheduler. Owns the llama.cpp backend, model, and context.
@@ -1008,8 +1049,10 @@ fn ctx_oom_hint(requested_tokens: u32) -> String {
     };
 
     format!(
-        "  Requested context: {requested_tokens} tokens — KV cache likely exceeds available VRAM.\
-        \n  Try a smaller context: {smaller}{kv_tip}"
+        "  Requested context: {requested_tokens} tokens — the KV cache, or the compute buffer \
+         llama.cpp reports above, does not fit in the VRAM left.\
+        \n  Try a smaller context: {smaller}{kv_tip}\
+        \n  On a MoE model, more experts on the CPU leave more VRAM: --n-cpu-moe N with a larger N."
     )
 }
 
@@ -1580,6 +1623,59 @@ fn admit_media(
     begin_generation(model, ctx, seq, -1, idle_slots, checkpoints, sched_config)
 }
 
+/// Whether a context whose micro-batch is `ubatch` tokens fits in the VRAM
+/// free now, the model already loaded, with `--vram-reserve` left: what the
+/// micro-batch raised to an image's (above, in `run_scheduler_loop`) costs is
+/// counted before it is tried, the KV cache of the sliding-window layers
+/// (each slot's window holds a micro-batch beside it, `fit::SlidingWindow`)
+/// and the larger compute buffer. Tried blind, a micro-batch that does not
+/// fit made llama.cpp log an out-of-memory ERROR before the context fell back
+/// and loaded, which read as a failed load: Gemma 4 31B with 16 slots on an
+/// A100 asked 28,800 MiB for the window layers (Leonardo, 20-11-2026). Says
+/// why when it does not fit. Without a GPU, or not knowing the free VRAM, it
+/// is tried, and the fall-back still catches it.
+fn larger_ubatch_fits(config: &InferenceConfig, slots: usize, ubatch: u32) -> bool {
+    if config.gpu_layers == 0 {
+        return true;
+    }
+    let Some((free, _)) = crate::fit::vram_bytes() else {
+        return true;
+    };
+    let info = crate::fit::read_gguf_info(&config.model_path).map(|info| {
+        info.with_kv_layout(crate::fit::KvLayout::new(slots, ubatch, config.kv_unified))
+    });
+    let needed = crate::fit::kv_cache_bytes(
+        info.as_ref(),
+        config.context_size,
+        cache_type_bytes_per_elem(&config.cache_type_k),
+        cache_type_bytes_per_elem(&config.cache_type_v),
+    )
+    .saturating_add(crate::fit::ubatch_reserve_bytes(ubatch))
+    .saturating_add(config.vram_reserve);
+    if needed <= free {
+        return true;
+    }
+    tracing::warn!(
+        "Projector: a micro-batch of {ubatch} tokens, the most an image takes, needs about {} \
+         MiB for the context and {} MiB are free: reading prompts {} at a time instead, with \
+         images scaled down to fit. Fewer --batch-size slots or a smaller --ctx-size leave room \
+         for images at full size",
+        needed >> 20,
+        free >> 20,
+        config.text_ubatch(),
+    );
+    crate::monitor::history::event(
+        "warning",
+        format!(
+            "Images scaled down: a micro-batch of {ubatch} tokens needs about {} MiB, {} MiB \
+             free",
+            needed >> 20,
+            free >> 20
+        ),
+    );
+    false
+}
+
 /// A projector reloaded with the tokens of an image capped at `n_ubatch`,
 /// when its attention over an image is not causal and its largest image
 /// takes more than one micro-batch holds (see `super::image_token_ceiling`):
@@ -1995,62 +2091,74 @@ fn run_scheduler_loop(
     // for more did on Intel Macs.
     let gpu_layers = super::check_gpu_support(config.gpu_layers);
 
-    let model_params = if gpu_layers >= 0 {
-        LlamaModelParams::default().with_n_gpu_layers(gpu_layers as u32)
-    } else {
-        LlamaModelParams::default().with_n_gpu_layers(1000)
-    };
-    // MTP layers are skipped at load unless asked for (`--mtp`).
-    let model_params = model_params.with_load_mtp(config.mtp > 0);
-    // `--no-mmap`: experts kept in RAM go to the backend's pinned host buffer.
-    // Only when asked: llama.cpp's default load mode (auto) maps the file
-    // unless a device cannot use mapped memory, and is left to decide.
-    let model_params = if config.no_mmap {
-        model_params.with_use_mmap(false)
-    } else {
-        model_params
-    };
+    // `--fit` with the experts of some layers in RAM: the split checked
+    // against what llama.cpp measures for this load, before it is made.
+    let mut config = config;
+    let mut measured = None;
+    if config.measured_fit.is_some() {
+        let ctx_size =
+            NonZeroU32::new(config.context_size).unwrap_or(NonZeroU32::new(4096).unwrap());
+        let n_seq_max = sched_config.max_batch_size as u32;
+        // As below, before the MTP head is known: one row per slot, and the
+        // drafts `--mtp` asks for.
+        let n_outputs_max = n_seq_max.max(config.mtp + 1);
+        if let Some(m) =
+            super::measured_fit::run(&config, gpu_layers, ctx_size, n_seq_max, n_outputs_max)
+        {
+            config.cpu_moe = m.cpu_moe;
+            config.n_cpu_moe = m.n_cpu_moe;
+            config.n_ubatch = m.n_ubatch;
+            config.op_offload = m.op_offload;
+            if !m.op_offload {
+                config.moe_prefetch_slots = 0;
+            }
+            // An expert cache on the first of several GPUs: the size measured,
+            // not grown later against every GPU's free memory together, and
+            // no prefetch, which runs on one GPU only.
+            if let Some(bytes) = m.moe_cache_bytes {
+                config.moe_cache_bytes = bytes;
+                config.moe_cache_grow = None;
+                config.moe_prefetch_slots = 0;
+            }
+            if let Some(tensor_split) = &m.tensor_split {
+                config.gpu_split = crate::gpu_split::GpuSplit {
+                    mode: crate::gpu_split::SplitMode::default(),
+                    tensor_split: tensor_split.clone(),
+                };
+            }
+            measured = Some(m);
+        }
+    }
+
     // `--split-mode`, `--tensor-split`: llama.cpp's defaults unless given.
     if !config.gpu_split.is_default() {
         tracing::info!("Split across the GPUs: {}", config.gpu_split.describe());
     }
-    let model_params = match config.gpu_split.apply(model_params) {
-        Ok(params) => params,
-        Err(msg) => {
-            let _ = ready_tx.send(Err(msg.clone()));
-            return Err(msg.into());
-        }
-    };
-    let mut model_params = pin!(model_params);
-    // Patterns passed to `add_cpu_buft_override` are stored as raw pointers
-    // (not copied) inside `model_params`, so they must outlive the
-    // `load_from_file` call below — keep them bound in this local.
-    let n_cpu_moe_patterns: Vec<std::ffi::CString> = (0..config.n_cpu_moe)
-        .map(|i| {
-            std::ffi::CString::new(format!(r"blk\.{i}\.ffn_(up|down|gate|gate_up)_(ch|)exps"))
-                .expect("pattern has no interior NUL")
-        })
-        .collect();
     if config.cpu_moe {
         tracing::info!("--cpu-moe: keeping MoE expert tensors on CPU RAM");
-        model_params.as_mut().add_cpu_moe_override();
     } else if config.n_cpu_moe > 0 {
         tracing::info!(
             "--n-cpu-moe {}: keeping MoE expert tensors on CPU RAM for the first {} layers",
             config.n_cpu_moe,
             config.n_cpu_moe
         );
-        for pattern in &n_cpu_moe_patterns {
-            model_params.as_mut().add_cpu_buft_override(pattern);
-        }
     }
 
     tracing::info!("Loading model: {}", config.model_path.display());
     let ahead = crate::readahead::start(&config.model_path, config.load_threads);
-    let model = LlamaModel::load_from_file(&backend, &config.model_path, &model_params);
+    let model = super::with_text_model_params(&config, gpu_layers, |params| {
+        LlamaModel::load_from_file(&backend, &config.model_path, params)
+    });
     if let Some(ahead) = ahead {
         ahead.finish();
     }
+    let model = match model {
+        Ok(model) => model,
+        Err(msg) => {
+            let _ = ready_tx.send(Err(msg.clone()));
+            return Err(msg.into());
+        }
+    };
     let model = match model {
         Ok(m) => m,
         Err(e) => {
@@ -2179,7 +2287,6 @@ fn run_scheduler_loop(
         tracing::warn!("--mtp: a model loaded with its projector does not draft");
         mtp_draft = 0;
     }
-    let mut config = config;
     // An image is decoded whole, in one micro-batch: with a projector, the
     // context's is at least what the sequential engine sizes one by
     // (`multimodal_batch_size`: 512, or EULLM_IMAGE_MAX_TOKENS).
@@ -2215,7 +2322,8 @@ fn run_scheduler_loop(
         .and_then(super::image_token_ceiling)
         .filter(|&ceiling| {
             ceiling > config.text_ubatch() && ceiling <= super::MAX_MEDIA_TOKENS_PER_CHUNK
-        });
+        })
+        .filter(|&ceiling| larger_ubatch_fits(&config, sched_config.max_batch_size, ceiling));
     #[cfg(not(feature = "multimodal"))]
     let image_ubatch: Option<u32> = None;
     if let Some(ceiling) = image_ubatch {
@@ -2254,6 +2362,29 @@ fn run_scheduler_loop(
     // cap the reserve at n_outputs_max_per_seq=1 per sequence, while our
     // host-side sampling path fell into the n_batch-sized default. The true
     // ceiling here is one output per concurrent slot.
+    // `--moe-cache auto` measures the cache beside the context this scheduler
+    // really makes, so the micro-batch is settled first: a larger one whose
+    // compute buffer does not fit beside the planned cache goes back to the
+    // default here, before the measure, and not after it (below), when the
+    // cache was already sized beside a context with the smaller buffer the
+    // plan expected. Without flash attention the 2,048-token micro-batch of
+    // Qwen3.8-Flash-Next at 65,536 tokens wanted 13,395 MiB; the cache was
+    // measured with it, could not be, stayed as planned beside the 3,391 MiB
+    // of the default's buffer, and the first long prompt aborted the server
+    // (28-11-2026).
+    if config.moe_cache_grow.is_some()
+        && config.moe_cache_bytes > 0
+        && config.n_ubatch > super::DEFAULT_N_UBATCH
+        && image_ubatch.is_none()
+    {
+        let params = super::build_ctx_params(&config, ctx_size)
+            .with_n_seq_max(sched_config.max_batch_size as u32)
+            .with_n_outputs_max(n_outputs_max);
+        if let Err(e) = model.new_context(&backend, params) {
+            warn_micro_batch_fallback(config.n_ubatch, &e);
+            config.n_ubatch = super::DEFAULT_N_UBATCH;
+        }
+    }
     // `--moe-cache auto`: the VRAM the plan left over goes to the cache, measured
     // with the context this scheduler really makes.
     config.moe_cache_bytes = super::grow_moe_cache(&backend, model, &config, |c| {
@@ -2270,9 +2401,14 @@ fn run_scheduler_loop(
     let first = match (model.new_context(&backend, ctx_params), image_ubatch) {
         (Err(e), Some(ceiling)) => {
             tracing::warn!(
-                "Projector: no room for a micro-batch of {ceiling} tokens ({e}); reading \
-                 prompts {} at a time, and scaling images down to fit",
+                "Projector: a micro-batch of {ceiling} tokens did not fit after all ({e}; the \
+                 out-of-memory error above is that attempt, not a failed load). Reading \
+                 prompts {} at a time instead, with images scaled down to fit",
                 text_batches.1
+            );
+            crate::monitor::history::event(
+                "warning",
+                format!("Images scaled down: a micro-batch of {ceiling} tokens did not fit ({e})"),
             );
             (config.n_batch, config.n_ubatch) = text_batches;
             let params = super::build_ctx_params(&config, ctx_size)
@@ -2282,6 +2418,24 @@ fn run_scheduler_loop(
         }
         (result, _) => result,
     };
+    // A micro-batch above the default whose compute buffer did not fit: the
+    // default's, which takes a fraction of it, before giving up. The larger
+    // one is a speed-up EuLLM asks for itself (experts in RAM read 2048
+    // prompt tokens at a time), sized by a reserve measured on other
+    // models; Inkling 2 Mini at 16,000 tokens wanted 7,042 MiB for it on a
+    // 16 GB RTX 5070 Ti and the load failed (24-11-2026).
+    let first = match first {
+        Err(e) if config.n_ubatch > super::DEFAULT_N_UBATCH => {
+            warn_micro_batch_fallback(config.n_ubatch, &e);
+            config.n_ubatch = super::DEFAULT_N_UBATCH;
+            let params = super::build_ctx_params(&config, ctx_size)
+                .with_n_seq_max(sched_config.max_batch_size as u32)
+                .with_n_outputs_max(n_outputs_max);
+            model.new_context(&backend, params)
+        }
+        other => other,
+    };
+    let mut kv_fallback = None;
     let mut ctx = match first {
         Ok(c) => c,
         Err(e) => {
@@ -2307,7 +2461,14 @@ fn run_scheduler_loop(
                     .with_n_outputs_max(n_outputs_max);
 
                     match model.new_context(&backend, ctx_params) {
-                        Ok(c) => c,
+                        Ok(c) => {
+                            // From here on, what the context holds: the
+                            // memory estimate and the summary read these.
+                            config.cache_type_k = super::KvCacheType::F16;
+                            config.cache_type_v = super::KvCacheType::F16;
+                            kv_fallback = Some((super::KvCacheType::F16, super::KvCacheType::F16));
+                            c
+                        }
                         Err(e2) => {
                             let msg = format!(
                                 "Context allocation failed (likely out of VRAM): {e2}\n{hint}"
@@ -2414,6 +2575,22 @@ fn run_scheduler_loop(
     // checkpoint is what makes the cut possible (`prefill_setup`).
     let n_swa = model.n_swa();
     let keeps_states = model.is_hybrid() || model.is_recurrent() || n_swa > 0;
+    // The window a reused slot is checked against (`window_reaches_back`),
+    // on a model whose window alone can lose what the next token sees. On a
+    // hybrid model the memory's first position is not the window's: llama.cpp
+    // answers the later of the window's and the recurrent state's, which is
+    // the last token read (`llama_memory_hybrid_iswa::seq_pos_min`), so every
+    // reuse failed the check and Inkling 2 read the whole conversation again
+    // at every turn (24-11-2026). There the recurrent state decides how far a
+    // slot can be cut back: not at all (`clear_kv_cache_seq` refuses) or a
+    // few tokens with `--mtp`, which the window's spare micro-batch holds,
+    // or to a checkpoint, which keeps the window with it (`PARTIAL_ONLY`
+    // writes the sliding-window cache).
+    let window_check = if model.is_hybrid() || model.is_recurrent() {
+        0
+    } else {
+        n_swa
+    };
     let mut states: StateCheckpoints = (0..sched_config.max_batch_size)
         .map(|_| Vec::new())
         .collect();
@@ -2474,6 +2651,10 @@ fn run_scheduler_loop(
 
     kv_info.n_batch = Some(ctx.n_batch());
     kv_info.n_ubatch = Some(ctx.n_ubatch());
+    kv_info.kv_fallback = kv_fallback;
+    kv_info.n_cpu_moe = measured.as_ref().map(|m| m.n_cpu_moe);
+    kv_info.cpu_moe = measured.as_ref().map(|m| m.cpu_moe);
+    kv_info.moe_cache_bytes = (config.moe_cache_bytes > 0).then_some(config.moe_cache_bytes);
 
     // Signal that the model is loaded and ready.
     let _ = ready_tx.send(Ok((kv_info, Arc::downgrade(&model_owner))));
@@ -2484,7 +2665,18 @@ fn run_scheduler_loop(
     loop {
         #[cfg(test)]
         drop(gate.lock().unwrap_or_else(|e| e.into_inner()));
-        times.log_if_due();
+        times.log_if_due(|| {
+            let t = ctx.timings();
+            let (same, diff) = t.n_reallocs();
+            format!(
+                " | llama.cpp since the load: {} tokens written, graphs reused {}, allocated {} \
+                 ({} of them resized)",
+                t.n_eval(),
+                t.n_reused(),
+                same + diff,
+                diff
+            )
+        });
 
         // ── 0. Check shutdown flag ────────────────────────────────────
         if shutdown.load(Ordering::SeqCst) {
@@ -2697,7 +2889,7 @@ fn run_scheduler_loop(
                             per_seq_ctx,
                             &tokens,
                             effective_reuse_len,
-                            n_swa,
+                            window_check,
                             None,
                         );
                         if setup.is_err()
@@ -2719,7 +2911,7 @@ fn run_scheduler_loop(
                                 per_seq_ctx,
                                 &tokens,
                                 effective_reuse_len,
-                                n_swa,
+                                window_check,
                                 None,
                             );
                         }
@@ -2741,7 +2933,7 @@ fn run_scheduler_loop(
                                 per_seq_ctx,
                                 &tokens,
                                 effective_reuse_len,
-                                n_swa,
+                                window_check,
                                 None,
                             );
                         }
@@ -2776,7 +2968,7 @@ fn run_scheduler_loop(
                         per_seq_ctx,
                         &tokens,
                         effective_reuse_len,
-                        n_swa,
+                        window_check,
                         mtp_state.as_mut(),
                         keep_states.then_some(&mut *slot_states),
                     );
@@ -2800,7 +2992,7 @@ fn run_scheduler_loop(
                             per_seq_ctx,
                             &tokens,
                             effective_reuse_len,
-                            n_swa,
+                            window_check,
                             mtp_state.as_mut(),
                             Some(&mut *slot_states),
                         );
@@ -2818,7 +3010,7 @@ fn run_scheduler_loop(
                             per_seq_ctx,
                             &tokens,
                             effective_reuse_len,
-                            n_swa,
+                            window_check,
                             mtp_state.as_mut(),
                             keep_states.then_some(&mut *slot_states),
                         );
@@ -3593,7 +3785,8 @@ fn prefill_setup(
     let max_output = effective_ctx - n_tokens;
     let effective_max_tokens = request.max_tokens.min(max_output);
 
-    if effective_max_tokens < request.max_tokens {
+    // `u32::MAX` is "no limit": the context is the limit, nothing was cut.
+    if effective_max_tokens < request.max_tokens && request.max_tokens != u32::MAX {
         tracing::warn!(
             "num_predict capped: requested={}, effective={} (context={}, prompt_tokens={})",
             request.max_tokens,
@@ -4186,7 +4379,7 @@ mod tests {
         let mut times = StepTimes::new(false);
         assert!(times.start().is_none());
         let since = times.since;
-        times.log_if_due();
+        times.log_if_due(String::new);
         assert_eq!(times.since, since);
         assert!(StepTimes::new(true).start().is_some());
     }

@@ -78,16 +78,9 @@ pub struct ModelBanner {
 /// A compile-time fact, so it is the same for every model and does not belong
 /// in `ModelBanner`.
 pub fn gpu_backend_name() -> &'static str {
-    if cfg!(feature = "cuda") {
-        "CUDA"
-    } else if cfg!(feature = "rocm") {
-        "ROCm"
-    } else if cfg!(feature = "vulkan") {
-        "Vulkan"
-    } else if cfg!(feature = "metal") {
-        "Metal"
-    } else {
-        "none (CPU only!)"
+    match crate::inference::backend_label() {
+        "CPU" => "none (CPU only!)",
+        gpu => gpu,
     }
 }
 
@@ -213,12 +206,14 @@ impl ModelBanner {
                 self.n_ctx_train
             );
         }
+        // On: llama.cpp's AUTO, used where the backend supports it. Off:
+        // --no-flash-attn, which is not detected but asked for.
         println!(
-            "  Flash attn:    {} (auto-detect)",
+            "  Flash attn:    {}",
             if self.flash_attn {
-                "enabled"
+                "auto (used where the backend supports it)"
             } else {
-                "disabled"
+                "off (--no-flash-attn)"
             }
         );
         let k_name = inference::cache_type_display(&self.cache_type_k);

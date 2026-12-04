@@ -1,3 +1,10 @@
+//! The EuLLM engine: the `eullm` binary's whole program, and a library for
+//! programs that build their own binary around it (see [`extensions`]).
+//!
+//! This file is the library's root, not the binary's: `src/bin/eullm.rs`
+//! calls [`main`]. It kept its name so that the history of the command line,
+//! which lives here, did not move.
+
 mod api;
 mod audit;
 mod banner;
@@ -19,6 +26,18 @@ mod settings;
 mod tools;
 mod ui;
 mod update;
+
+pub mod extensions;
+
+/// Run the engine with what `registry` adds, the command line and all else
+/// as `eullm` itself: what an embedding program's `main` calls instead of
+/// [`main`]. See [`extensions`].
+pub fn run_with_extensions(registry: extensions::ExtensionRegistry) {
+    if !extensions::install(registry) {
+        eprintln!("eullm: extensions were installed twice; keeping the first");
+    }
+    main();
+}
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,13 +64,14 @@ const DEFAULT_PIDFILE: &str = "eullm.pid";
 //   eullm 0.5.8 (CUDA)
 //   eullm 0.5.8 (Metal)
 //   eullm 0.5.8 (CPU)
-// Only one branch matches per build because feature flags are mutually
-// exclusive (set by the release matrix).
+// Only one branch matches per build: the release matrix builds one backend
+// each, and a local build may add Vulkan to CUDA or ROCm for a second card
+// of another vendor.
 // The git commit this binary was built from (see build.rs) — the crate
 // version alone doesn't say which commit on an unreleased branch a build
 // came from, and "did you actually rebuild with the fix" was costing real
 // back-and-forth during hands-on debugging on real hardware.
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "vulkan")))]
 const VERSION_STRING: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (CUDA) [",
@@ -65,17 +85,33 @@ const VERSION_STRING: &str = concat!(
     env!("EULLM_GIT_HASH"),
     "]"
 );
-#[cfg(feature = "rocm")]
+#[cfg(all(feature = "rocm", not(feature = "vulkan")))]
 const VERSION_STRING: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (ROCm) [",
     env!("EULLM_GIT_HASH"),
     "]"
 );
-#[cfg(feature = "vulkan")]
+#[cfg(all(feature = "vulkan", not(feature = "cuda"), not(feature = "rocm")))]
 const VERSION_STRING: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (Vulkan) [",
+    env!("EULLM_GIT_HASH"),
+    "]"
+);
+// Two backends in one build: an NVIDIA or AMD card on its own backend and
+// another vendor's on Vulkan, each card used once (`fit::gpu_devices`).
+#[cfg(all(feature = "cuda", feature = "vulkan"))]
+const VERSION_STRING: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (CUDA+Vulkan) [",
+    env!("EULLM_GIT_HASH"),
+    "]"
+);
+#[cfg(all(feature = "rocm", feature = "vulkan"))]
+const VERSION_STRING: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (ROCm+Vulkan) [",
     env!("EULLM_GIT_HASH"),
     "]"
 );
@@ -141,6 +177,16 @@ file in the folder eullm starts from (the startup log says which was used):
   EULLM_API_KEYS_FILE            the same, one key per line of a file
   EULLM_ALLOWED_ORIGINS          web pages on other hosts that may call the API
   EULLM_AUDIT_DIR                where the audit trail goes [~/.eullm/audit]
+  EULLM_METRICS_DIR              where the Monitor's history goes, a file a
+                                 day; off keeps it in memory [~/.eullm/metrics]
+  EULLM_METRICS_RETENTION_DAYS   days of history kept, 1 to 366 [30]
+  EULLM_ADMIN_KEY                only whoever has it (X-Admin-Key) downloads,
+                                 deletes and unloads models and administers
+                                 the Monitor's history
+  EULLM_ALLOWED_MODELS           the only models a request may name,
+                                 comma-separated [any in the folder]
+  EULLM_METRICS_TOKEN            serves /metrics (Prometheus) to whoever sends
+                                 it as a bearer token
   EULLM_WEB_ALLOWED_DOMAINS      --web fetches from these domains only
   EULLM_WEB_ALLOW_HTTP=1         --web fetches http pages too, not only https
   EULLM_WEB_ALLOW_PRIVATE_HOSTS=1  --web fetches from private addresses too
@@ -150,6 +196,10 @@ file in the folder eullm starts from (the startup log says which was used):
   EULLM_DOWNLOAD_CONNECTIONS     connections per download, 1 to 16 [8]
   EULLM_IMAGE_MAX_TOKENS         most tokens an image is read as (finer detail)
   EULLM_IMAGE_MIN_TOKENS         fewest tokens an image is read as
+  EULLM_NO_PRO_HINTS=1           the chat's admin menu does not point to
+                                 EuLLM Pro; 0 shows it [shown in released
+                                 binaries and Docker images, not in a build
+                                 from source]
   HF_TOKEN                       a Hugging Face token, for gated models
   RUST_LOG                       what the log shows [eullm=info]"
     };
@@ -451,17 +501,16 @@ struct RuntimeOpts {
     /// Keys' KV cache: f16, q8_0, q4_0, q4_1, q5_0, q5_1, f32
     ///
     /// q8_0 takes half the memory of f16 for a very small quality cost: room
-    /// for a longer --ctx-size. A four-bit key cache (q4_0, q4_1) with flash
-    /// attention on produces nonsense, so it is raised to q8_0 and the log
-    /// says so; Gemma 4 models always use f16.
+    /// for a longer --ctx-size. Key caches that produce nonsense are raised to
+    /// q8_0 and the log says so: four-bit keys, q4_0 and q4_1.
     #[arg(long, value_name = "TYPE", default_value = "f16", help_heading = HELP_GPU)]
     cache_type_k: String,
 
     /// Values' KV cache, the same types as for keys
     ///
     /// Values tolerate quantization better than keys: q4_0 values with q8_0
-    /// keys is a reasonable trade at long context. Gemma 4 models always use
-    /// f16.
+    /// keys is a reasonable trade at long context. A quantized value cache
+    /// needs flash attention: with --no-flash-attn it is f16.
     #[arg(long, value_name = "TYPE", default_value = "f16", help_heading = HELP_GPU)]
     cache_type_v: String,
 
@@ -1229,8 +1278,9 @@ enum Commands {
     },
 }
 
+/// The `eullm` command line: what `src/bin/eullm.rs` runs.
 #[tokio::main]
-async fn main() {
+pub async fn main() {
     // Check --daemon BEFORE initializing tracing/tokio internals.
     // The daemon spawns a child process, so must happen early.
     {
@@ -1267,20 +1317,28 @@ async fn main() {
         logs
     };
 
-    logs.with_env_filter(
-        // Module paths are rooted at the [[bin]] name ("eullm" in
-        // Cargo.toml), not the package name ("eullm-engine") - there's
-        // no separate lib.rs, so every tracing::info!/warn! call site
-        // resolves its target under "eullm::...". "eullm_engine=info"
-        // never matched anything, silently disabling all engine
-        // logging (KV-reuse diagnostics, context/scheduler startup
-        // info, etc.) unless RUST_LOG was set explicitly.
-        tracing_subscriber::EnvFilter::try_new(inference::log_filter(
-            crate::settings::var("RUST_LOG").as_deref(),
-        ))
-        .unwrap_or_else(|_| inference::log_filter(None).into()),
-    )
-    .init();
+    let logs = logs
+        .with_env_filter(
+            // Module paths are rooted at the [[bin]] name ("eullm" in
+            // Cargo.toml), not the package name ("eullm-engine") - there's
+            // no separate lib.rs, so every tracing::info!/warn! call site
+            // resolves its target under "eullm::...". "eullm_engine=info"
+            // never matched anything, silently disabling all engine
+            // logging (KV-reuse diagnostics, context/scheduler startup
+            // info, etc.) unless RUST_LOG was set explicitly.
+            tracing_subscriber::EnvFilter::try_new(inference::log_filter(
+                crate::settings::var("RUST_LOG").as_deref(),
+            ))
+            .unwrap_or_else(|_| inference::log_filter(None).into()),
+        )
+        .with_filter_reloading();
+    let reload = logs.reload_handle();
+    let _ = LOG_FILTER.set(Box::new(move |filter: &str| {
+        if let Ok(filter) = tracing_subscriber::EnvFilter::try_new(filter) {
+            let _ = reload.reload(filter);
+        }
+    }));
+    logs.init();
 
     // Install signal handler for SIGABRT — llama.cpp calls abort() on
     // GGML_ASSERT failures, which kills the process with no diagnostic info.
@@ -1467,28 +1525,18 @@ async fn main() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             });
-            // Gemma 4 requires f16 KV cache (mixed SWA architecture) — see
-            // `inference::correct_kv_cache_for_model` for the rationale. The
-            // same correction also applies inside `load_generation_model` so it can't
-            // be bypassed by swapping models after startup.
-            let (corrected_k, corrected_v, corrected) =
-                inference::correct_kv_cache_for_model(&model, ctk, ctv);
-            if corrected {
-                eprintln!(
-                    "[EULLM] Gemma 4 detected with non-f16 KV cache ({cache_type_k}/{cache_type_v})."
-                );
-                eprintln!("[EULLM] Mixed SWA architecture (D=512/256) requires f16 KV cache.");
-                eprintln!("[EULLM] Auto-correcting to f16/f16.");
-                ctk = corrected_k;
-                ctv = corrected_v;
-            }
-            // After the Gemma correction, so this sees what will actually be
-            // used rather than what was typed.
-            let (fa_k, fa_corrected) =
-                inference::correct_kv_cache_for_flash_attn(ctk, !no_flash_attn);
+            // So that this sees what will actually be used rather than what
+            // was typed.
+            let (fa_k, fa_corrected) = inference::correct_kv_cache_k(ctk);
             if fa_corrected {
-                inference::report_flash_attn_kv_correction(ctk);
+                inference::report_kv_cache_k_correction(ctk, !no_flash_attn);
                 ctk = fa_k;
+            }
+            let (no_fa_v, no_fa_corrected) =
+                inference::correct_kv_cache_v_for_no_flash_attn(ctv, !no_flash_attn);
+            if no_fa_corrected {
+                inference::report_no_flash_attn_kv_correction(ctv);
+                ctv = no_fa_v;
             }
             if cpu_moe && n_cpu_moe > 0 {
                 eprintln!("Error: --cpu-moe and --n-cpu-moe are mutually exclusive.");
@@ -1661,12 +1709,19 @@ async fn main() {
                 std::process::exit(1);
             });
             let (ctk, _) = {
-                let (k, corrected) =
-                    inference::correct_kv_cache_for_flash_attn(ctk, !no_flash_attn);
+                let (k, corrected) = inference::correct_kv_cache_k(ctk);
                 if corrected {
-                    inference::report_flash_attn_kv_correction(ctk);
+                    inference::report_kv_cache_k_correction(ctk, !no_flash_attn);
                 }
                 (k, corrected)
+            };
+            let ctv = {
+                let (v, corrected) =
+                    inference::correct_kv_cache_v_for_no_flash_attn(ctv, !no_flash_attn);
+                if corrected {
+                    inference::report_no_flash_attn_kv_correction(ctv);
+                }
+                v
             };
             let ui_port_opt = if no_ui { None } else { Some(ui_port) };
             cmd_serve(
@@ -3157,6 +3212,13 @@ async fn cmd_run(
     // The slots of `--moe-prefetch` the launch model gets, once it is known
     // whether its experts are in RAM and pinned.
     let mut moe_prefetch_slots: u32 = 0;
+    // Set where `--fit` keeps the experts of some layers in RAM: the load
+    // checks that split against what llama.cpp measures (see
+    // `inference::measured_fit`).
+    let mut measured_fit: Option<inference::measured_fit::MeasuredFit> = None;
+    // A MoE model with an expert cache, beside a GPU of another backend: the
+    // first GPU alone (`fit::moe_cache_on_first_gpu_alone`).
+    let mut first_gpu_only = false;
     // `--n-batch`, `--n-ubatch` and `--no-mmap` as given, for the API server,
     // which sizes every model it loads from them; the launch model's own may
     // change below with an expert cache (`fit::MOE_CACHE_N_UBATCH`,
@@ -3195,6 +3257,8 @@ async fn cmd_run(
     let mut n_ctx_train: u32 = 0;
     let mut kv_k_mib: f64 = 0.0;
     let mut kv_v_mib: f64 = 0.0;
+    // The cache types the context was built with, when not those asked for.
+    let mut kv_fallback = None;
 
     let resolved_threads = threads.unwrap_or_else(inference::default_thread_count);
 
@@ -3208,6 +3272,12 @@ async fn cmd_run(
         eprintln!("Error initializing llama.cpp backend: {e}");
         std::process::exit(1);
     });
+    // A build with Vulkan starts without it (patch 0017): say so where it
+    // costs a card or the GPU itself (see `inference::vulkan_check`).
+    if let Err(lines) = inference::vulkan_check::check(gpu_layers) {
+        inference::vulkan_check::print_box("ERROR: this EuLLM cannot reach the GPU", &lines);
+        std::process::exit(1);
+    }
 
     // --embedding-model: load the companion embedding model now, before the
     // generation model's own --fit sizing runs below, and reserve its VRAM
@@ -3511,6 +3581,7 @@ async fn cmd_run(
                     kv_bpe_v,
                     companion_reserve_bytes.saturating_add(fit::ubatch_reserve_bytes(n_ubatch)),
                     vram_reserve,
+                    kv_layout,
                 );
             }
             // The MTP head's context, built once the model has loaded (see
@@ -3561,10 +3632,14 @@ async fn cmd_run(
                     cpu_moe,
                     n_cpu_moe,
                     n_ubatch_flag.is_none(),
-                    // The cache runs on one CUDA or ROCm GPU, which is all the
-                    // prefetch needs besides pinned experts.
+                    // The prefetch runs where the cache does, on one GPU
+                    // only, and needs pinned experts besides.
                     fit::MoePrefetch {
-                        slots: moe_prefetch,
+                        slots: if fit::moe_prefetch_support() {
+                            moe_prefetch
+                        } else {
+                            0
+                        },
                         no_mmap,
                         keep_mapped: mmap,
                         ram_total: fit::system_ram_bytes(),
@@ -3595,7 +3670,26 @@ async fn cmd_run(
                 gpu_layers = -1;
                 moe_cache_bytes = cache.bytes;
                 moe_cache_grow = cache.grow;
-                if let Some(larger) = cache.n_ubatch {
+                // Several GPUs of the CUDA backend: the first caches, the
+                // others hold whole layers, as llama.cpp measures them to fit
+                // (`inference::measured_fit`). Beside one of another
+                // backend, the first alone.
+                if gpu_split.is_default() && fit::moe_cache_on_first_gpu_alone() {
+                    first_gpu_only = true;
+                    println!("[EULLM] {}.", fit::FIRST_GPU_ALONE_LINE);
+                } else if gpu_split.is_default() && fit::device_vram().len() > 1 {
+                    measured_fit = Some(inference::measured_fit::MeasuredFit {
+                        keep_bytes: companion_reserve_bytes
+                            .saturating_add(mmproj_placement.reserve(mmproj_bytes))
+                            .saturating_add(mtp_reserve),
+                        ubatch_raised: false,
+                    });
+                }
+                // Not without flash attention: its compute buffer grows with the micro-batch
+                // times the context, and at 2,048 tokens beside 65,536 of context on
+                // Qwen3.8-Flash-Next it wanted 13,395 MiB; the load tried, logged the
+                // out-of-memory errors, and fell back to the default anyway (28-11-2026).
+                if let Some(larger) = cache.n_ubatch.filter(|_| flash_attn) {
                     n_ubatch = larger;
                     n_batch = inference::batch_for_ubatch(n_batch, larger);
                     println!(
@@ -3634,6 +3728,10 @@ async fn cmd_run(
                         host_bytes: 0,
                     }
                 };
+                // With `--cpu-moe`/`--n-cpu-moe` the experts those flags keep
+                // in RAM are not the GPU's to hold: only the rest is sized
+                // (`fit::gpu_bytes_with_experts_in_ram`).
+                let gpu_bytes = fit::gpu_bytes_with_experts_in_ram(&gguf_path, cpu_moe, n_cpu_moe);
                 match moe_plan.decision {
                     fit::MoeFitDecision::Proceed { n_cpu_moe: computed } if computed > 0 => {
                         println!(
@@ -3642,7 +3740,18 @@ async fn cmd_run(
                         );
                         n_cpu_moe = computed;
                         gpu_layers = -1;
-                        if let Some(larger) = moe_plan.n_ubatch {
+                        // Weighed by the load against what llama.cpp measures,
+                        // the compute buffer included, which the plan could
+                        // only estimate. What stays free beside the model is
+                        // what the plan kept for the rest.
+                        measured_fit = Some(inference::measured_fit::MeasuredFit {
+                            keep_bytes: companion_reserve_bytes
+                                .saturating_add(mmproj_placement.reserve(mmproj_bytes))
+                                .saturating_add(mtp_reserve),
+                            ubatch_raised: moe_plan.n_ubatch.is_some() && flash_attn,
+                        });
+                        // Not without flash attention, as above.
+                        if let Some(larger) = moe_plan.n_ubatch.filter(|_| flash_attn) {
                             n_ubatch = larger;
                             n_batch = inference::batch_for_ubatch(n_batch, larger);
                             println!(
@@ -3714,6 +3823,7 @@ async fn cmd_run(
                             sizing_reserve,
                             vram_reserve,
                             kv_layout,
+                            gpu_bytes,
                         )
                     } else {
                         fit::run_fit_headless(
@@ -3726,9 +3836,23 @@ async fn cmd_run(
                             sizing_reserve,
                             vram_reserve,
                             kv_layout,
+                            gpu_bytes,
                         )
                     } {
-                        fit::FitOutcome::Proceed(n) => gpu_layers = n,
+                        fit::FitOutcome::Proceed(n) => {
+                            gpu_layers = n;
+                            // Whole on several GPUs, split by nobody: the load
+                            // measures each card's speed and fills the fastest
+                            // first (`inference::measured_fit`).
+                            if n < 0 && gpu_split.is_default() && fit::device_vram().len() > 1 {
+                                measured_fit = Some(inference::measured_fit::MeasuredFit {
+                                    keep_bytes: companion_reserve_bytes
+                                        .saturating_add(mmproj_placement.reserve(mmproj_bytes))
+                                        .saturating_add(mtp_reserve),
+                                    ubatch_raised: false,
+                                });
+                            }
+                        }
                         fit::FitOutcome::Abort => {
                             // Clean return: don't load, don't bind a port. If we
                             // were invoked from the picker flow, the user lands
@@ -3819,12 +3943,13 @@ async fn cmd_run(
         }
 
         // The prefetch's slots, where experts are kept in RAM and pinned, on
-        // the one CUDA or ROCm GPU it runs on (the expert cache's own condition).
-        moe_prefetch_slots = if fit::moe_cache_support().is_ok() {
-            fit::prefetch_slots(moe_prefetch, no_mmap, cpu_moe, n_cpu_moe)
-        } else {
-            0
-        };
+        // the one CUDA or ROCm GPU it runs on.
+        moe_prefetch_slots =
+            if fit::moe_prefetch_support() && (fit::device_vram().len() <= 1 || first_gpu_only) {
+                fit::prefetch_slots(moe_prefetch, no_mmap, cpu_moe, n_cpu_moe)
+            } else {
+                0
+            };
         if moe_prefetch_slots > 0 {
             println!(
                 "[EULLM] --moe-prefetch: the experts in RAM of a long prompt are copied to the \
@@ -3858,6 +3983,9 @@ async fn cmd_run(
             load_threads,
             kv_unified,
             gpu_split: gpu_split.clone(),
+            measured_fit,
+            op_offload: true,
+            first_gpu_only,
         };
 
         // A model with a projector runs on the scheduler too, which reads a
@@ -3880,15 +4008,19 @@ async fn cmd_run(
                     n_ctx_train = model_info.n_ctx_train;
                     kv_k_mib = model_info.kv_k_mib;
                     kv_v_mib = model_info.kv_v_mib;
+                    kv_fallback = model_info.kv_fallback;
                     // What the context was built with, for the banner.
                     n_batch = model_info.n_batch.unwrap_or(n_batch);
                     n_ubatch = model_info.n_ubatch.unwrap_or(n_ubatch);
+                    n_cpu_moe = model_info.n_cpu_moe.unwrap_or(n_cpu_moe);
+                    cpu_moe = model_info.cpu_moe.unwrap_or(cpu_moe);
+                    moe_cache_bytes = model_info.moe_cache_bytes.unwrap_or(moe_cache_bytes);
                     scheduler = Some(handle);
                     println!("Model loaded (continuous batching, max_batch_size={batch_size}).");
                 }
                 Err(e) => {
                     eprintln!("Error starting scheduler: {e}");
-                    std::process::exit(1);
+                    exit_now(1);
                 }
             }
         } else {
@@ -3912,7 +4044,7 @@ async fn cmd_run(
                 }
                 Err(e) => {
                     eprintln!("Error loading model: {e}");
-                    std::process::exit(1);
+                    exit_now(1);
                 }
             }
         }
@@ -3964,8 +4096,8 @@ async fn cmd_run(
             ctx_size,
             n_ctx_train,
             flash_attn,
-            cache_type_k,
-            cache_type_v,
+            cache_type_k: kv_fallback.map_or(cache_type_k, |(k, _)| k),
+            cache_type_v: kv_fallback.map_or(cache_type_v, |(_, v)| v),
             kv_k_mib,
             kv_v_mib,
             web,
@@ -4222,6 +4354,12 @@ async fn cmd_serve(
         eprintln!("Error initializing llama.cpp backend: {e}");
         std::process::exit(1);
     });
+    // A build with Vulkan starts without it (patch 0017): say so where it
+    // costs a card or the GPU itself (see `inference::vulkan_check`).
+    if let Err(lines) = inference::vulkan_check::check(gpu_layers) {
+        inference::vulkan_check::print_box("ERROR: this EuLLM cannot reach the GPU", &lines);
+        std::process::exit(1);
+    }
 
     // --embedding-model: load the companion embedding model now. There is no
     // generation model loaded yet to size against, so the reservation only
@@ -4622,6 +4760,57 @@ fn build_cli_prompt(
     )
 }
 
+/// How the model writes its answer, as llama.cpp knows its family, for the
+/// terminal to read it as the API does (`api::thinking::AnswerReader`).
+fn cli_answer_format(
+    backend: &ChatBackend,
+    pairs: &[(&str, &str)],
+    think_arg: bool,
+) -> Option<inference::AnswerFormat> {
+    let messages: Vec<serde_json::Value> = pairs
+        .iter()
+        .map(|(role, content)| serde_json::json!({ "role": role, "content": content }))
+        .collect();
+    let messages_json = serde_json::to_string(&messages).ok()?;
+    let template = match backend {
+        ChatBackend::Sequential(engine) => {
+            engine.apply_oai_chat_template(&messages_json, None, None, think_arg)
+        }
+        ChatBackend::Batched(scheduler) => {
+            scheduler.apply_oai_chat_template(&messages_json, None, None, think_arg)
+        }
+    };
+    template?.answer_format()
+}
+
+/// Replaces the log filter while the process runs (see `quiet_logs_for_chat`).
+type SetLogFilter = Box<dyn Fn(&str) + Send + Sync>;
+static LOG_FILTER: std::sync::OnceLock<SetLogFilter> = std::sync::OnceLock::new();
+
+/// The terminal chat writes its answers where the log writes its lines, and
+/// every request logged how its prompt was read between the question and the
+/// answer. Once the chat is in use, only warnings and errors are shown, unless
+/// `RUST_LOG` asks for more. The lines of the startup stay: they are written
+/// before the first question.
+fn quiet_logs_for_chat() {
+    if crate::settings::var("RUST_LOG").is_some_and(|v| !v.trim().is_empty()) {
+        return;
+    }
+    if let Some(set) = LOG_FILTER.get() {
+        set("eullm=warn,llama-cpp-2=error");
+    }
+}
+
+/// Whether a line typed in the terminal chat ends it: the commands, and
+/// `exit` or `quit` typed on their own, which nobody means as a question and
+/// which went to the model until 0.9.60.
+fn ends_chat(input: &str) -> bool {
+    matches!(
+        input.trim().to_ascii_lowercase().as_str(),
+        "/bye" | "/exit" | "/quit" | "/q" | "exit" | "quit"
+    )
+}
+
 async fn interactive_chat(
     backend: ChatBackend,
     model_name: &str,
@@ -4714,9 +4903,10 @@ async fn interactive_chat(
         // Commands are recalled too: /temp 0.2 is exactly the kind of line
         // someone types, adjusts, and types again.
         reader.remember(&input);
+        quiet_logs_for_chat();
 
         // Commands
-        if input == "/bye" || input == "/exit" || input == "/quit" || input == "/q" {
+        if ends_chat(&input) {
             println!("Bye!");
             return;
         } else if input == "/clear" {
@@ -4725,7 +4915,7 @@ async fn interactive_chat(
             continue;
         } else if input == "/help" {
             println!("Commands:");
-            println!("  /bye, /q          Exit the chat (Ctrl+D does the same)");
+            println!("  /bye, /q, exit    Exit the chat (Ctrl+D does the same)");
             println!("  /clear            Clear conversation history");
             println!(
                 "  /think            Enable reasoning (current: {})",
@@ -4923,6 +5113,20 @@ async fn interactive_chat(
             continue;
         }
 
+        // The answer read as the API reads it: the reasoning apart from the
+        // answer, whatever markers the model writes them with. Inkling 2 Mini
+        // printed its block markers here (23-11-2026).
+        let answer_format = {
+            let pairs: Vec<(&str, &str)> = history
+                .iter()
+                .map(|m| (m.role, m.content.as_str()))
+                .collect();
+            cli_answer_format(&backend, &pairs, think_arg)
+        };
+        let mut reader = crate::api::thinking::AnswerReader::new(answer_format, &response_prefix);
+        let mut answer_text = String::new();
+        let mut printer = ReasoningPrinter::new();
+
         let request = inference::GenerateRequest {
             prompt,
             max_tokens: max_tokens.min(max_reply_tokens),
@@ -4942,7 +5146,9 @@ async fn interactive_chat(
         while let Some(event) = rx.recv().await {
             match event {
                 inference::StreamEvent::Token(piece) => {
-                    print!("{piece}");
+                    for part in reader.push(&piece) {
+                        printer.print(&part, &mut answer_text);
+                    }
                     let _ = std::io::stdout().flush();
                     response_text.push_str(&piece);
                 }
@@ -4953,6 +5159,15 @@ async fn interactive_chat(
                     stop_reason,
                     ..
                 } => {
+                    for part in std::mem::replace(
+                        &mut reader,
+                        crate::api::thinking::AnswerReader::plain(),
+                    )
+                    .finish()
+                    {
+                        printer.print(&part, &mut answer_text);
+                    }
+                    printer.end();
                     // Strip any trailing stop sequence that was printed as part of the stream.
                     // Use trim_end() before matching: some models append \n after the
                     // stop token (e.g. Gemma's <end_of_turn>\n), which would break
@@ -5026,7 +5241,19 @@ async fn interactive_chat(
         // (see `ChatTemplate::build_prompt`'s doc comment).
         if !response_text.is_empty() {
             let content = if think_arg {
-                crate::chat_template::strip_reasoning_blocks(&response_text)
+                // The answer as read, without its reasoning; a stop sequence
+                // the fallback templates print is not part of it.
+                let mut answer = answer_text.trim().to_string();
+                for stop in template.stop_sequences() {
+                    if let Some(rest) = answer.strip_suffix(stop.as_str()) {
+                        answer = rest.trim_end().to_string();
+                    }
+                }
+                if answer.is_empty() {
+                    crate::chat_template::strip_reasoning_blocks(&response_text)
+                } else {
+                    answer
+                }
             } else {
                 format!("{}{response_text}", template.think_suppression_prefix())
             };
@@ -5036,6 +5263,73 @@ async fn interactive_chat(
             });
         }
     }
+}
+
+/// Prints an answer read by `AnswerReader` in the terminal: the reasoning
+/// dimmed when the output is a terminal, a blank line, then the answer,
+/// which it also keeps.
+struct ReasoningPrinter {
+    in_reasoning: bool,
+    styled: bool,
+}
+
+impl ReasoningPrinter {
+    fn new() -> Self {
+        use std::io::IsTerminal;
+        Self {
+            in_reasoning: false,
+            styled: std::io::stdout().is_terminal(),
+        }
+    }
+
+    fn print(&mut self, part: &crate::api::thinking::Part, answer: &mut String) {
+        use crate::api::thinking::Part;
+        match part {
+            Part::Thinking(text) => {
+                if !self.in_reasoning {
+                    self.in_reasoning = true;
+                    if self.styled {
+                        print!("\x1b[2m");
+                    }
+                }
+                print!("{text}");
+            }
+            Part::Content(text) => {
+                if self.in_reasoning {
+                    self.end();
+                    println!("\n");
+                }
+                print!("{text}");
+                answer.push_str(text);
+            }
+        }
+    }
+
+    /// Leave the reasoning's style, if the answer is still in it.
+    fn end(&mut self) {
+        if std::mem::take(&mut self.in_reasoning) && self.styled {
+            print!("\x1b[0m");
+        }
+    }
+}
+
+/// Exit at once after a model failed to load, without the C and C++
+/// destructors: llama.cpp's CUDA backend frees the pinned host memory of
+/// the experts in RAM from one of them, after the CUDA driver has shut down,
+/// and aborts there ("CUDA error: driver shutting down", then an attempt to
+/// attach gdb), hiding the error that was the reason to exit (24-11-2026).
+/// What is open goes back to the system as the process ends.
+fn exit_now(code: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    #[cfg(unix)]
+    // SAFETY: `_exit` ends the process; nothing runs after it.
+    unsafe {
+        libc::_exit(code)
+    }
+    #[cfg(not(unix))]
+    std::process::exit(code)
 }
 
 /// Spawn a new copy of this process without --daemon, then exit.
@@ -5451,6 +5745,21 @@ async fn run_multimodal_oneshot(engine: Arc<InferenceEngine>, image_path: PathBu
         }
     }
     let _ = join.await;
+}
+
+#[cfg(test)]
+mod chat_exit_tests {
+    use super::ends_chat;
+
+    #[test]
+    fn exit_typed_without_a_slash_ends_the_chat() {
+        for line in ["/bye", "/q", "/exit", "/quit", "exit", "Exit", " quit ", "QUIT"] {
+            assert!(ends_chat(line), "{line:?}");
+        }
+        for line in ["exit the loop", "how do I quit vim?", "bye", "/clear", "exit."] {
+            assert!(!ends_chat(line), "{line:?}");
+        }
+    }
 }
 
 #[cfg(test)]

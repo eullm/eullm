@@ -6,7 +6,9 @@ on:
       - "engine-v*"
       - "EuLLM-v*"
   # Manual dispatch runs only build-arm-cix-p1, build-vulkan, build-rocm and
-  # build-windows-vulkan, so any of them can be iterated on from the Actions
+  # build-windows-vulkan (and, asked for by name, build-cuda,
+  # build-windows-cuda, and `gate`: build-linux-cpu with the answer check
+  # that guards every release), so any of them can be iterated on from the Actions
   # tab without a real tag, without paying for the rest of the release matrix
   # (Windows CUDA alone is a ~50 min cold build), and without ever creating a
   # GitHub Release (the `release` job only runs on an actual tag push).
@@ -25,8 +27,11 @@ on:
         default: all
         options:
           - all
+          - gate
+          - cuda
           - rocm
           - vulkan
+          - windows-cuda
           - windows-vulkan
           - windows-rocm
           - arm-cix-p1
@@ -167,6 +172,9 @@ jobs:
           set -euo pipefail
           want="${TAG#EuLLM-v}"
           want="${want#engine-v}"
+          # A release candidate (EuLLM-v0.10.20-rc1) carries the version it
+          # is a candidate for: the suffix is the tag's, not the crate's.
+          want="${want%%-*}"
           # Anchored: a dependency's version is `foo = { version = "…" }` or
           # `foo = "…"`, never a line starting with `version`.
           have=$(grep -m1 '^version = ' engine/Cargo.toml | cut -d'"' -f2)
@@ -346,7 +354,9 @@ jobs:
   # untouched; a separate job mirroring build-cuda's proven container
   # recipe is simpler than that gets right the first time.
   build-linux-cpu:
-    if: ${{ github.event_name == 'push' }}
+    # Also asked for by `job: gate`, to run the answer check on a commit
+    # before it is tagged.
+    if: ${{ github.event_name == 'push' || inputs.job == 'gate' }}
     runs-on: ubuntu-22.04
     container:
       image: rockylinux:8
@@ -783,7 +793,7 @@ jobs:
           path: ${{ matrix.artifact }}
 
   build-cuda:
-    if: ${{ github.event_name == 'push' }}
+    if: ${{ github.event_name == 'push' || inputs.job == 'cuda' }}
     strategy:
       # One architecture set failing must not cancel the other — they are
       # separate downloads. `release` below already tolerates any of these
@@ -816,10 +826,19 @@ jobs:
           # reverse) — so the same binary now also covers RHEL/CentOS/Rocky/
           # Alma/Oracle Linux 8+, not just current Ubuntu/Fedora/Arch/Windows.
           # This is the same principle Python's manylinux images use.
+          #
+          # Vulkan too (0.10.0): an AMD or Intel Arc card beside the NVIDIA
+          # one computes its own layers, the faster card filled first
+          # (`inference::measured_fit`); QwQ-32B on an RTX 5070 Ti and a
+          # Radeon RX 6700 XT went from 4.6 to 20.5 tokens/s (24-11-2026).
+          # The loader is opened at run time (patch 0017), so the binary
+          # still starts where no Vulkan is installed.
           - cuda: "13.1.2"
             artifact: eullm-linux-x64-cuda-13.1
             cuda_tag: "13.1.2-devel-rockylinux8"
             cuda_archs: "86;89;120"
+            features: "cuda,vulkan,multimodal"
+            vulkan: true
           # Data-center NVIDIA: A100 (sm_80) and H100 (sm_90). Separate
           # artifact rather than folding into the consumer one above, same
           # reasoning as CPU/Vulkan/CUDA already being separate downloads:
@@ -855,10 +874,14 @@ jobs:
           # margin for sites more conservative than this one. sm_80/sm_90
           # have both been supported since CUDA 12.0, so nothing is lost on
           # the architecture side.
+          #
+          # CUDA only: A100/H100 nodes do not mix vendors.
           - cuda: "12.4.1"
             artifact: eullm-linux-x64-cuda-12.4-datacenter
             cuda_tag: "12.4.1-devel-rockylinux8"
             cuda_archs: "80;90"
+            features: "cuda,multimodal"
+            vulkan: false
 
     runs-on: ubuntu-22.04
     container:
@@ -894,6 +917,53 @@ jobs:
         run: |
           dnf install -y gcc-toolset-13 cmake make pkgconf-pkg-config openssl-devel clang-devel curl
           echo "/opt/rh/gcc-toolset-13/root/usr/bin" >> $GITHUB_PATH
+
+      # Vulkan's build tools, for the build that carries Vulkan beside CUDA.
+      # Rocky 8 packages the Vulkan headers and loader (AppStream), but not
+      # glslc, and EPEL 8's SPIR-V headers are from 2021, older than
+      # ggml-vulkan's shaders need (checked 24-11-2026). Both come from
+      # shaderc's own release, which pins the glslang, SPIRV-Tools and
+      # SPIRV-Headers it is built with: glslc built here (about 3 minutes on
+      # 8 cores), the headers installed, and the two kept in a cache keyed by
+      # the release. The loader is only for CMake's FindVulkan: the binary
+      # opens it at run time (patch 0017). A newer glslc changes which shaders
+      # ggml-vulkan generates: bump the target cache's `p1` marker with it, or
+      # a restored target/ keeps the old shader list and fails to compile.
+      - name: Vulkan headers and loader (Vulkan beside CUDA)
+        if: ${{ matrix.vulkan }}
+        run: dnf install -y vulkan-headers vulkan-loader-devel python39
+
+      - name: Cache glslc and the SPIR-V headers (shaderc v2026.4)
+        if: ${{ matrix.vulkan }}
+        id: shaderc-cache
+        uses: actions/cache@v5
+        with:
+          path: /opt/shaderc
+          key: shaderc-v2026.4-rockylinux8-gcc13
+
+      - name: Build glslc and the SPIR-V headers (shaderc v2026.4)
+        if: ${{ matrix.vulkan && steps.shaderc-cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -eu
+          git clone --depth 1 --branch v2026.4 https://github.com/google/shaderc.git /tmp/shaderc
+          cd /tmp/shaderc
+          python3.9 utils/git-sync-deps
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+            -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON -DENABLE_GLSLANG_BINARIES=OFF
+          cmake --build build --target glslc_exe -j"$(nproc)"
+          mkdir -p /opt/shaderc/bin
+          cp build/glslc/glslc /opt/shaderc/bin/
+          cmake -S third_party/spirv-headers -B spirv-headers-build \
+            -DCMAKE_INSTALL_PREFIX=/opt/shaderc -DSPIRV_HEADERS_ENABLE_TESTS=OFF
+          cmake --install spirv-headers-build
+
+      - name: Put glslc and the SPIR-V headers on the build's paths
+        if: ${{ matrix.vulkan }}
+        run: |
+          echo "/opt/shaderc/bin" >> $GITHUB_PATH
+          echo "CMAKE_PREFIX_PATH=/opt/shaderc" >> $GITHUB_ENV
+          /opt/shaderc/bin/glslc --version
 
       - name: Install Rust toolchain
         run: |
@@ -1027,7 +1097,7 @@ jobs:
             fi
           done
 
-      - name: Build engine with CUDA + multimodal (mtmd)
+      - name: Build engine with CUDA + multimodal (mtmd), and Vulkan where the matrix says
         run: |
           . "$HOME/.cargo/env"
           export PATH="/usr/local/cuda/bin:$PATH"
@@ -1069,7 +1139,7 @@ jobs:
           # `cargo rustc -p <pkg> --bin <name> -- <flags>` applies extra
           # rustc flags only to that final crate's own compile+link, which
           # is what scopes it correctly.
-          cargo rustc --release --features "cuda,multimodal" -p eullm-engine --bin eullm -- -C link-arg=-no-pie
+          cargo rustc --release --features "${{ matrix.features }}" -p eullm-engine --bin eullm -- -C link-arg=-no-pie
         env:
           CUDA_PATH: /usr/local/cuda
           CUDACXX: /usr/local/cuda/bin/nvcc
@@ -1110,6 +1180,23 @@ jobs:
           # Printed so the effect of the nvprune step is visible in the log
           # without downloading the release asset to measure it.
           ls -l ${{ matrix.artifact }}
+
+      # The build with Vulkan must carry the backend and must not need the
+      # loader to start (patch 0017): a CUDA container has none.
+      - name: Check the Vulkan backend is in, and libvulkan is not needed to start
+        if: ${{ matrix.vulkan }}
+        run: |
+          if ! strings ${{ matrix.artifact }} | grep -q ggml_vk_; then
+            echo "::error::no ggml_vk_* symbols: the Vulkan backend was not compiled in"
+            exit 1
+          fi
+          if readelf -d ${{ matrix.artifact }} | grep NEEDED | grep -qi vulkan; then
+            echo "::error::the binary links libvulkan: it would not start where no Vulkan is installed"
+            readelf -d ${{ matrix.artifact }} | grep NEEDED
+            exit 1
+          fi
+          echo "Vulkan backend present, libvulkan opened at run time:"
+          readelf -d ${{ matrix.artifact }} | grep NEEDED
 
       - name: Upload artifact
         uses: actions/upload-artifact@v6
@@ -1485,13 +1572,25 @@ jobs:
           name: eullm-windows-x64-zip
           path: eullm-windows-x64.zip
 
+  # Vulkan beside CUDA since 0.10.10, as eullm-linux-x64-cuda-13.1 since
+  # 0.10.0: an AMD or Intel Arc card next to the NVIDIA one computes its own
+  # layers, the faster card filled first. vulkan-1.dll is opened at run time
+  # (patch 0017), so the exe starts on a machine without it. `job:
+  # windows-cuda` dispatches it on its own; `all` leaves it out, as it leaves
+  # out the Linux CUDA builds, for its ~50 minutes cold.
   build-windows-cuda:
-    if: ${{ github.event_name == 'push' }}
+    if: ${{ github.event_name == 'push' || inputs.job == 'windows-cuda' }}
     runs-on: windows-2022
     env:
       # The asset this build is published as, baked into the binary (engine/
       # build.rs): `eullm update` downloads the same one again.
       EULLM_RELEASE_ASSET: eullm-windows-x64-cuda-13.1.zip
+      # The Vulkan SDK build-windows-vulkan installs: its glslc compiles
+      # ggml-vulkan's shaders.
+      VULKAN_VERSION: "1.4.363.1"
+      # A short target directory and no --target, for the path length of
+      # ggml-vulkan's shader generator (see build-windows-vulkan).
+      CARGO_TARGET_DIR: D:\t
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1632,6 +1731,21 @@ jobs:
           }
           Write-Host "CUDA headers present under $inc"
 
+      # Installed as build-windows-vulkan installs it, which explains why.
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'vulkansdk.exe'
+          curl.exe -fsSL --retry 3 -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed with exit code $LASTEXITCODE" }
+          $p = Start-Process -FilePath $installer -ArgumentList '--accept-licenses', '--default-answer', '--confirm-command', 'install' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed with exit code $($p.ExitCode)" }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_VERSION"
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw "no glslc.exe in $sdk\Bin after the install" }
+          "VULKAN_SDK=$sdk" | Add-Content -Path $env:GITHUB_ENV
+          "$sdk\Bin" | Add-Content -Path $env:GITHUB_PATH
+          & "$sdk\Bin\glslc.exe" --version
+
       # MSVC env (vcvarsall) must be ACTIVE for Ninja to find cl.exe / nvcc.
       # Plain `runs-on: windows-2022` does NOT activate it — that's only set up
       # for MSBuild. We invoke vcvars64.bat directly (via vswhere to find the
@@ -1669,7 +1783,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         continue-on-error: true
         with:
-          key: x86_64-pc-windows-msvc-cuda-13.1
+          # -vulkan: the target directory moved to CARGO_TARGET_DIR with
+          # Vulkan, and a cache of the old layout would only be dead weight.
+          key: x86_64-pc-windows-msvc-cuda-13.1-vulkan
+          # CARGO_TARGET_DIR, as a path from the workspace (D:\a\eullm\eullm).
+          workspaces: ". -> ../../../t"
 
       # sccache now uses S3 backend (see workflow-level env block)
 
@@ -1703,9 +1821,18 @@ jobs:
               Write-Host "::warning::sccache S3 backend (${env:SCCACHE_ENDPOINT}) unreachable — building WITHOUT cache (slower, but the build will not fail)."
           }
 
-      - name: Build engine with CUDA + multimodal (mtmd)
+      - name: Build engine with CUDA + Vulkan + multimodal (mtmd)
         shell: pwsh
-        run: cargo build --release --target x86_64-pc-windows-msvc --features "cuda,multimodal" -p eullm-engine
+        run: |
+          # cl.exe for the shader generator's CMake project, which otherwise
+          # finds LLVM's clang first on PATH (see build-windows-vulkan).
+          $cl = Join-Path $env:VCToolsInstallDir 'bin\HostX64\x64\cl.exe'
+          if (-not (Test-Path $cl)) { throw "cl.exe not found at $cl" }
+          $env:CC = $cl
+          $env:CXX = $cl
+          # No --target: the host is x86_64-pc-windows-msvc already, and the
+          # triple would add its own folder to every path (CARGO_TARGET_DIR).
+          cargo build --release --features "cuda,vulkan,multimodal" -p eullm-engine
         env:
           CUDA_PATH: ${{ steps.cuda-toolkit.outputs.CUDA_PATH }}
           # Ampere (RTX 3000) + Ada (RTX 4000) + Blackwell (RTX 5000).
@@ -1741,7 +1868,27 @@ jobs:
           # eullm.exe from the same folder — no CUDA Toolkit install needed.
           $bundle = "eullm-windows-x64-cuda-13.1"
           New-Item -ItemType Directory -Path $bundle -Force | Out-Null
-          Copy-Item "target\x86_64-pc-windows-msvc\release\eullm.exe" -Destination "$bundle\eullm.exe"
+          Copy-Item "$env:CARGO_TARGET_DIR\release\eullm.exe" -Destination "$bundle\eullm.exe"
+
+          # Vulkan is inside, and nothing of it is needed to start: not the
+          # loader (opened at run time, patch 0017), not the SDK's DLLs, which
+          # exist on this runner only. A machine with an NVIDIA card alone,
+          # or without Vulkan, must start this exe as it started 0.10.0's.
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$bundle\eullm.exe"))
+          if (-not $text.Contains('ggml_vulkan: ')) {
+            Write-Host "::error::eullm.exe has no ggml_vulkan strings: the Vulkan backend was not compiled in"
+            exit 1
+          }
+          $deps = & dumpbin /dependents "$bundle\eullm.exe" | Out-String
+          $head = ($deps -split 'Image has the following delay load dependencies')[0]
+          $vk = [regex]::Matches($head, '(?im)^\s+((?:vulkan|shaderc|spirv|glslang)[\w-]*\.dll)\s*$') |
+                ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+          if ($vk) {
+            Write-Host $deps
+            Write-Host "::error::eullm.exe imports Vulkan DLLs it must not need to start: $($vk -join ', ')"
+            exit 1
+          }
+          Write-Host "Vulkan backend present, no Vulkan DLL imported"
 
           # Search the whole toolkit tree for the three DLLs, rather than
           # assuming they sit directly under \bin. That assumption held for
@@ -1838,7 +1985,12 @@ jobs:
             'Microsoft Corporation, distributed unmodified as Visual Studio'
             'Distributable Code:'
             ''
-          ) + ($msvcDlls | ForEach-Object { "  $_" }) |
+          ) + ($msvcDlls | ForEach-Object { "  $_" }) + @(
+            ''
+            'vulkan-1.dll, through which eullm.exe reaches a GPU of another'
+            'vendor, is not in this archive: it is installed with the graphics'
+            'driver.'
+          ) |
             Set-Content -Path "$bundle\THIRD-PARTY-NOTICES.txt" -Encoding utf8
 
           Compress-Archive -Path "$bundle\*" -DestinationPath "$bundle.zip" -Force
@@ -1875,10 +2027,11 @@ jobs:
       # The asset this build is published as, baked into the binary (engine/
       # build.rs): `eullm update` downloads the same one again.
       EULLM_RELEASE_ASSET: eullm-windows-x64-vulkan.zip
-      # The newest SDK on 7 October 2026 (vulkan.lunarg.com/sdk/latest.json).
-      # Its installer carries glslc, which ggml-vulkan compiles its shaders
-      # with, and the SPIRV-Headers CMake package ggml-vulkan asks for.
-      VULKAN_VERSION: "1.4.363.0"
+      # The newest SDK on 25 November 2026 (vulkan.lunarg.com/sdk/latest.json),
+      # the same as build-windows-cuda's. Its installer carries glslc, which
+      # ggml-vulkan compiles its shaders with, and the SPIRV-Headers CMake
+      # package ggml-vulkan asks for.
+      VULKAN_VERSION: "1.4.363.1"
       # A short target directory, and no --target below, for path length.
       # ggml-vulkan configures its shader generator as a CMake project of its
       # own, deep inside llama.cpp's build tree, and CMake's compiler checks
@@ -2446,6 +2599,55 @@ jobs:
           name: eullm-windows-x64-store-msix
           path: eullm-windows-x64-store.msix
 
+  # ── The answers are checked before anything is published ──────────────
+  #
+  # The Linux CPU binary of the release loads qwen3-0.6b and answers three
+  # questions with known answers at temperature 0, under each KV cache
+  # setting in tools/answer_check.py (the default, q8_0 and q4_0 values,
+  # four-bit keys with and without flash attention). An answer passes when it
+  # holds the expected word and the model stopped on its own. If one fails,
+  # `release` does not run and nothing is published.
+  #
+  # Added after 0.9.50, 0.9.60 and 0.10.0 went out writing gibberish with
+  # `--cache-type-k q4_0 --no-flash-attn` (issue #140): the workflow built
+  # the binaries and published them without running one, and the unit tests
+  # cannot see a fault that needs a model loaded. This check, run on 0.10.0,
+  # fails that setting; on 0.10.10 every setting passes (25-11-2026).
+  #
+  # CPU only: GitHub's runners have no GPU, so Metal, CUDA, ROCm and Vulkan
+  # are still covered by testers, on a release candidate (EuLLM-vX.Y.Z-rc1:
+  # a pre-release, never `latest`, no Store package) when a release touches
+  # inference. `job: gate` runs this and build-linux-cpu on any branch, to
+  # check a commit before it is tagged.
+  answer-check:
+    name: Answers checked on the Linux CPU binary
+    needs: build-linux-cpu
+    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.job == 'gate') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      # Not uploaded again: `release` publishes every artifact of the run.
+      - name: Download the Linux CPU binary
+        uses: actions/download-artifact@v8
+        with:
+          name: eullm-linux-x64
+          path: bin
+
+      # The model, about 500 MB, pulled once and kept: the check must not
+      # depend on Hugging Face being up at release time more than once.
+      - name: Model cache
+        uses: actions/cache@v6
+        with:
+          path: models
+          key: answer-check-qwen3-0.6b-v1
+
+      - name: Check the answers under each KV cache setting
+        run: |
+          chmod +x bin/eullm-linux-x64
+          python3 tools/answer_check.py --binary bin/eullm-linux-x64 --models-dir models --pull
+
   release:
     needs:
       - require_green_ci
@@ -2462,22 +2664,26 @@ jobs:
       - build-windows-vulkan
       - build-windows-rocm
       - build-windows-msix
+      - answer-check
     # Run as long as at least one upstream job built something. We never
     # want a single failing build to nuke a release after CI on the others.
     # Also never run on a manual workflow_dispatch (that's only for testing
     # build-arm-cix-p1 in isolation, and there's no real tag to attach a
     # release to on that trigger).
     #
-    # `require_green_ci` is the one upstream job that is NOT covered by that
-    # graceful degradation: `!cancelled()` deliberately lets this job run even
-    # when needs failed or were skipped, so without naming its result
-    # explicitly a failed gate would skip the builds and then publish a release
-    # with nothing but the source archives attached.
+    # `require_green_ci`, `require_version_match` and `answer-check` are the
+    # upstream jobs NOT covered by that graceful degradation: `!cancelled()`
+    # deliberately lets this job run even when needs failed or were skipped,
+    # so without naming their results explicitly a failed gate would skip the
+    # builds and then publish a release with nothing but the source archives
+    # attached. A release whose answers were not checked, because the check
+    # failed or the Linux CPU build it runs on did, is not published.
     if: >-
       ${{ !cancelled()
           && github.event_name == 'push'
           && needs.require_green_ci.result == 'success'
-          && needs.require_version_match.result == 'success' }}
+          && needs.require_version_match.result == 'success'
+          && needs.answer-check.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -2683,13 +2889,13 @@ jobs:
 
             </details>
 
-            ### This release: llama.cpp 1.0, and several requests at once answered faster
+            ### This release: vision models in batches, and Gemma in a third of the memory
 
-            **llama.cpp moves to its first major release, 1.0.** On NVIDIA GPUs from Ampere on, products of a few tokens at once have a kernel of their own, so several requests answered together write faster: on an H100, Qwen3.6-27B writes 44% faster with four requests, 35% with sixteen and 13% with thirty-two; on an RTX 5070 Ti, Qwen3-14B 6% faster with four and 10% with eight. One request at a time, and AMD GPUs, run as fast as on 0.8.9.
+            **A model with a projector answers several requests at once.** Gemma 4, Gemma 3, Qwen-VL and the other vision models were served one request at a time, text requests included; they now run in batches like any other model, and a request with images reads them into its own slot while the others go on. On an RTX 5070 Ti, Gemma 4 12B writes 291 tokens/s with four requests against 93 with one. `--no-mmproj` loads such a model for text alone.
 
-            **`--mtp` keeps its drafts.** The new kernel checks drafts with numbers other than those of one token, and Qwen3.5-9B kept fewer of them (61% instead of 68%), so EuLLM turns it off where MTP drafts: the drafts and speed of 0.8.9 stay. `GGML_CUDA_MMQ_FEW=0` turns it off everywhere, `GGML_CUDA_MMQ_FEW=1` keeps it with `--mtp`.
+            **Gemma's context takes much less memory.** Its sliding-window layers keep only their window, as llama-server has them: Gemma 4 31B at `-c 49152` with 8 slots needed 38 GB for them and now 9.6 GB, and sizing counts Gemma 4's KV as it really is.
 
-            Nothing changes in how EuLLM is used. Everything else is 0.8.9.
+            **`/v1/chat/completions` returns the reasoning in `reasoning_content`** and honours `chat_template_kwargs.enable_thinking` and `reasoning_effort`; the repeat penalty is off there and in the chat, as on llama-server. The chat stops following the answer at the first turn of the wheel upward.
 
             ### What changed
 

@@ -26,6 +26,74 @@ What you get on top of the Ollama-compatible API:
 
 [→ Engine scaling](benchmarks.md) · [→ Why EULLM](why-eullm.md) · [→ Changelog](../CHANGELOG.md)
 
+### Claude Code and Anthropic's API (`/v1/messages`, new in 0.10.20)
+
+EuLLM answers Anthropic's Messages API as well, at `/v1/messages` on the
+same port, so Claude Code and the Anthropic SDKs can run on a local model.
+Claude Code reads where to send its requests from the environment:
+
+```bash
+eullm serve --default-model qwen3.8-27b-ud-q4_k_m -c 65536
+```
+
+```bash
+ANTHROPIC_BASE_URL=http://localhost:11434 \
+ANTHROPIC_AUTH_TOKEN=local \
+ANTHROPIC_MODEL=qwen3.8-27b-ud-q4_k_m \
+ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3.8-27b-ud-q4_k_m \
+CLAUDE_CODE_MAX_CONTEXT_TOKENS=65536 \
+CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192 \
+claude
+```
+
+`ANTHROPIC_AUTH_TOKEN` goes out as `Authorization: Bearer`: one of
+`EULLM_API_KEYS` where the server has keys, anything otherwise (it keeps
+Claude Code from asking for a login). `ANTHROPIC_DEFAULT_HAIKU_MODEL` is the
+model Claude Code uses for its background work; without it, it asks for a
+Claude model the server does not have. `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is
+the server's `-c`: Claude Code does not know a model by a name of ours,
+assumes a window of its own (200,000 tokens in 2.1.310, with a warning that
+the model "isn't recognized") and would not compact the conversation before
+the server refuses it. `CLAUDE_CODE_MAX_OUTPUT_TOKENS` keeps the room an
+answer may take (32,000 by default for a model it does not know) from
+crowding out the conversation.
+
+A request is answered by `/v1/chat/completions`: the model's chat template,
+its tool calls, `"model": "auto"` and the audit trail are the same.
+Thinking runs when the request asks for it (`thinking`), as on Anthropic's
+API. A streamed answer goes out as the model writes it (since 0.10.30;
+0.10.20 generated it whole first): the reasoning and the text piece by
+piece, each tool call whole once the output is parsed, as on
+`/v1/chat/completions`, which streams the same way when a request carries
+tools. The stream opens at once and sends a `ping` every 10 seconds, since
+Claude Code gives up on one that stays silent while a long prompt is read.
+Images and documents in a message are replaced by a
+note saying they were not read, and `stop_sequences` is not applied. The
+`system` messages Claude Code puts among the turns join the system prompt
+before the first turn and the user's turn after it, since many chat
+templates take a system message at the start only.
+`/v1/messages/count_tokens` is not there: Claude Code estimates without it.
+
+Claude Code asks a lot of a model. Its instructions and tool definitions
+are tens of thousands of tokens on every request, so give the server a
+large context (`-c 65536` or more) and a model that calls tools well; a
+small model will lose its way. Anthropic does not support Claude Code on
+models other than Claude.
+
+Auto mode, where a classifier approves Claude Code's actions, is not one to
+rely on here. Its new version is checked by Anthropic's servers inside the
+requests to a Claude model, which a local model has none of, and Claude Code
+2.1.332 says so with a notice about `localhost:11434`; for now it falls back
+to its own classifier requests (`CLAUDE_CODE_AUTO_MODE_SERVER=0` hides the
+notice), and a later release drops that fallback, after which checked
+actions are asked about or denied. Those classifier requests come to EuLLM
+too, a prompt of their own of about 31,000 tokens before each checked
+action, and with one slot each of them and the conversation's next request
+read their whole prompt again instead of reusing the cache: 30-45 seconds
+each on Qwen3.8-27B, against 5 when the conversation alone reuses it
+(27-11-2026). Use the default mode, where you approve, or the one that
+accepts file edits.
+
 ## Decisions without generation
 
 ### Decisions without generation (`/v1/systemone`, new in v0.7.20)
@@ -101,8 +169,20 @@ curl -s http://localhost:11434/api/chat -H 'Content-Type: application/json' -d '
 }'
 ```
 
-Leave `think` out and the reasoning comes back in the answer, tags included,
-so a UI can render it as a collapsible section.
+Leave `think` out and the reasoning comes back in the answer, between
+`<think>` and `</think>`, so a UI can render it as a collapsible section. The
+tags are `<think>` whatever markers the model writes (Gemma 4's thought
+channel, Inkling's blocks).
+
+**Each answer is read in its model's own format.** Where the reasoning ends
+and the answer begins, and which markers are neither, differs from family to
+family. llama.cpp knows each family's format, and reads every answer with it
+(llama-server's parser), from the template in the model's GGUF; what it
+leaves in the answer, and the answers of a model whose GGUF has no template,
+EuLLM's own reading takes apart (`<think>`, Gemma 4's channel, Inkling's
+blocks). A new model family is then read correctly once llama.cpp knows it,
+which an engine update brings. The terminal chat (`eullm run`) reads its
+answers the same way, and prints the reasoning dimmed before the answer.
 
 **`"think": true` returns the reasoning apart, as Ollama does (new in v0.7.30).** On `/api/chat`
 the reasoning goes to `message.thinking` and `message.content` holds only the
@@ -563,6 +643,27 @@ keeps fewer layers' experts on the GPU to make room. On that model the
 prompt was read at 822 tokens/s instead of 256, and the answer written at
 19.4 tokens/s instead of 21.5, with the experts of 8 layers on the card
 instead of 11. An `--n-cpu-moe` set by hand is not adjusted.
+
+That reserve is an estimate from one model, and a wider one asks more: Inkling
+2 Mini at 16,000 tokens wanted 7 GiB of compute buffer at 2048 tokens a pass
+and 1.8 GiB at 512, where 1.4 GiB and 320 MiB had been kept, and the load
+failed. Since 0.9.60, on one GPU, the load checks the split before it is made:
+llama.cpp builds the model and its context without allocating anything or
+reading the weights (`common_fit_measure`, a fraction of a second) and says
+what the GPU would hold, and the experts of whole layers move to RAM until
+that fits beside `--vram-reserve` and what else was kept free, or back to the
+GPU where a whole layer's worth is left over. A model that reads its weights
+more than once a pass (Inkling 2's loop) keeps on the GPU the copies of the
+experts in RAM until their last read, so a layer sent to RAM comes back as
+compute buffer (0.53 GiB each on Inkling 2 Mini at 512 tokens): where a step
+frees less than half of what it moved, the walk stops, and where nothing fits
+the split that takes least, with the fewest layers in RAM, is loaded. Where the engine chose 2048
+tokens a pass by itself (no `--n-ubatch`), it goes back to 512 when 2048
+would send more than an eighth of the layers' experts to RAM: reading long
+prompts faster is not worth writing every token slower. The log says what was
+measured and what changed, and the banner shows the split that was loaded.
+Several GPUs, an expert cache (`--moe-cache`, which measures itself) and a
+split given by hand are left as planned.
 
 The batch a decode call takes, `--n-batch`, is raised to match when it is
 smaller. A dense model, or an MoE that fits whole on the GPU, copies nothing
@@ -1273,7 +1374,7 @@ Key features:
 - **OpenAI-compatible API** — works with Open WebUI, LangChain, n8n, any standard client
 - **Transparent web browsing** (`--web`) — put a URL in any message and the engine fetches the page, strips HTML, selects relevant content, and injects it into the prompt before inference. No function calling, no orchestrator, no model changes required — works with any GGUF model regardless of whether it supports tool use.
 - **Built-in audit trail** for every answer and decision: who, when, which model, how many tokens, never the text
-- **Quantized KV cache** — standard llama.cpp Q4_0/Q5_0/Q5_1/Q8_0 KV types reduce memory ~2-4× at some quality cost (`--cache-type-k q8_0 --cache-type-v q4_0`). Keep the **key** cache at q8_0. A 4-bit key cache combined with flash attention (on by default) produces incoherent output — not gracefully degraded text, actual word salad — reproduced on Metal, x86 CPU and ARM CPU during [#140](https://github.com/eullm/eullm/issues/140). The engine now raises the key cache to q8_0 for you and says so; if you genuinely need 4-bit keys, pass `--no-flash-attn` as well, which is the combination that works. We also tested the experimental TurboQuant approach (see [Research](research.md))
+- **Quantized KV cache** — standard llama.cpp Q4_0/Q5_0/Q5_1/Q8_0 KV types reduce memory ~2-4× at some quality cost (`--cache-type-k q8_0 --cache-type-v q4_0`). Keep the **key** cache at q8_0. A 4-bit key cache combined with flash attention (on by default) produces incoherent output — not gracefully degraded text, actual word salad — reproduced on Metal, x86 CPU and ARM CPU during [#140](https://github.com/eullm/eullm/issues/140). The engine raises the key cache to q8_0 for you and says so. Without flash attention (`--no-flash-attn`) q4_0 keys are just as broken, and since 0.10.10 are raised too; q4_1 keys there ran one answer in 18 to the token limit over 5,390 runs on qwen3-0.6b, and since 0.10.30 are raised as well. q5_0 is the smallest key cache that has held. Without flash attention the value cache is f16, since llama.cpp quantizes values only with flash attention. We also tested the experimental TurboQuant approach (see [Research](research.md))
 - **Daemon mode** (`--daemon`) — detaches into the background with PID file + log file, freeing the terminal; `kill $(cat /tmp/eullm.pid)` stops it gracefully. See [Run it as a daemon](#run-it-as-a-daemon-background-service)
 - **Browser access** — pages served from this machine can call the API out of the box; `EULLM_ALLOWED_ORIGINS` opens it to others (Open WebUI on another host)
 - **Cross-platform binaries** — Linux x64 and ARM64, Windows x64, macOS Apple Silicon and Intel: [platforms](platforms.md) lists every build and who tested it
@@ -1478,8 +1579,97 @@ No patching C++ projects. No hunting for CUDA versions. Feature flags at build t
 | `vulkan` | Cross-platform | `cargo build --release --features vulkan` |
 | `metal` | Apple Silicon | `cargo build --release --features metal` |
 | *(none)* | CPU only | `cargo build --release` |
+| `cuda,vulkan` | An NVIDIA card and another vendor's | `cargo build --release --features cuda,vulkan` |
 
 All GPU backends are compiled natively via llama.cpp — no wrappers, no Docker, no Python.
+
+#### Two cards of different vendors (`cuda,vulkan`)
+
+A machine with an NVIDIA card and an AMD or Intel one can use both for the
+same model: the NVIDIA card on CUDA, the other on Vulkan, each computing the
+layers it holds. Vulkan sees the NVIDIA card too; llama.cpp loads on it once,
+through the backend listed first (CUDA), and EuLLM sizes against each card
+once (since 0.9.60; before, a build with both backends counted the NVIDIA
+card's memory twice and did not compile). `--fit` sums the two cards' free
+memory. Where the model fits whole on the two, the load measures how fast
+each card reads its memory (a product over a 512 MiB matrix, a few
+milliseconds) and gives the fastest as many layers as llama.cpp measures to
+fit there, compute buffer included, and the other the rest: llama.cpp's own
+split, by free memory, gives the slower card as large a share as its memory,
+and every token waits on it. The log names each card's speed and the layers
+it got. `--tensor-split` sets the split by hand, and is then left as given.
+Measured on an RTX 5070 Ti (839-844 GB/s) and a Radeon RX 6700 XT (337-353
+GB/s, on PCIe 3.0 x2) on 24-11-2026:
+
+| Model | 5070 Ti alone | Both cards |
+|---|---|---|
+| QwQ-32B Q4_K_M (dense, 18.5 GiB), `-c 4096` | 4.6 tokens/s, 45 of 64 layers on the GPU, the rest on the CPU | 20.5 tokens/s, 48 layers on the 5070 Ti, 17 and the output layer on the Radeon |
+| Inkling 2 Mini UD-Q4_K_M (MoE), `-c 16000` | 36-44 tokens/s in the terminal chat, the experts of 6 layers in RAM | 34-35.6 tokens/s in the browser chat, 20 layers on the 5070 Ti, 4 on the Radeon; prompts read at up to 915 tokens/s |
+
+A dense model that does not fit on the fast card is where the second card
+pays: what would run on the CPU runs on a GPU. A MoE model loses little
+with its experts in RAM, where the CPU reads only the experts a token
+uses, and gains little from the second card.
+
+Inkling 2's loop needed a change to llama.cpp for this (patch `0016`): the
+layers its later passes repeat were split by index, so their weights all
+stayed on the first card. Only between the layers of the two cards does
+anything cross between them, a few MB for each micro-batch, so a slot on the
+chipset's slower lanes is enough.
+
+A MoE model with the expert cache goes to the NVIDIA card alone, cache and
+prefetch on it, and the other card is left idle (from the release after
+0.10.10; a dense model still uses both). The cache keeps a MoE layer cheap
+on the CUDA card, and on Vulkan the same layer costs more than the cache
+saves. Qwen3.8-Flash-Next IQ2_XS at `-c 40960` (`bench/prefetch_check.sh`,
+27-11-2026):
+
+| Where | Prompt read | Answer written |
+|---|---|---|
+| Both cards, no cache (up to 0.10.10) | 884 tokens/s | 23.6 tokens/s |
+| Both cards, the cache on the 5070 Ti, 10 layers whole on the Radeon | 788 | 35.3 |
+| The 5070 Ti alone, cache and prefetch (the default now) | 1,795 | 74.4 |
+
+Vulkan's per-operation timing (`GGML_VK_PERF_LOGGER=1`) showed why: an
+operation that does almost nothing (`ADD`, `FILL`) takes at least 9 µs on
+the Radeon, a layer of this model has dozens, and the product with a
+layer's experts took 144 µs, ten times what reading them at the card's
+speed would. A dense layer reads hundreds of MB a token, and there the
+card's speed is what counts. The log says "loading on the first GPU alone".
+With two cards of the CUDA backend (CUDA or ROCm), the first caches and the
+other holds the last layers whole, as many as llama.cpp measures to fit
+there ("Measured placement across the GPUs with the expert cache"): not
+measured yet. `--tensor-split` given by hand keeps both cards.
+
+Since 0.10.0 the Linux CUDA binary of the releases (`eullm-linux-x64-cuda-13.1`)
+carries Vulkan too, so nothing has to be built. On an RTX 5070 Ti beside a
+Radeon RX 6700 XT, Qwen3.8-27B UD-Q4_K_M writes 29.6 tokens/s at
+`-c 32768` with 0.10.20, against 22.0 with 0.10.10 (400 tokens, the same
+script and machine, 27-11-2026), and 51.6 at `-c 4096`. The context decides
+it: its KV cache stays beside its layers, and the more of the 5070 Ti it
+takes, the more of the weights go to the Radeon, which reads them two and a
+half times more slowly (9.4 GB on it at `-c 32768`). `--cache-type-k q8_0
+--cache-type-v q8_0` halves the cache and leaves the 5070 Ti more layers.
+It opens the Vulkan library when it starts instead of needing it to
+start, so it still runs in a CUDA container or on a server without Vulkan;
+where that leaves an AMD or Intel Arc card idle, a box on the terminal and a
+banner at the top of the chat say so, with the command that installs Vulkan.
+Since 0.10.10 the Windows CUDA ZIP (`eullm-windows-x64-cuda-13.1.zip`) carries
+Vulkan too, the same way; on Windows the Vulkan library comes with the
+graphics driver of every vendor, so there is nothing to install. The
+datacenter build (A100/H100) stays CUDA only.
+
+To build it yourself on Debian or Ubuntu, Vulkan's build needs its headers,
+the shader compiler and the SPIR-V headers besides CUDA's toolkit:
+
+```bash
+sudo apt install libvulkan-dev glslc spirv-headers
+cargo build --release --features cuda,vulkan
+```
+
+`eullm -V` then says `(CUDA+Vulkan)`, and the load log names both cards
+(`CUDA0`, `Vulkan1`). ROCm and Vulkan go together the same way
+(`rocm,vulkan`).
 
 ### Development setup
 

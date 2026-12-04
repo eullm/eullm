@@ -10,9 +10,11 @@
 
 pub mod decision;
 pub mod embedding;
+pub mod measured_fit;
 pub(crate) mod output;
 pub(crate) mod sampling;
 pub mod scheduler;
+pub mod vulkan_check;
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -167,16 +169,7 @@ pub fn check_gpu_support(gpu_layers: i32) -> i32 {
     }
 
     if has_gpu {
-        let backend_name = if cfg!(feature = "cuda") {
-            "CUDA"
-        } else if cfg!(feature = "rocm") {
-            "ROCm"
-        } else if cfg!(feature = "vulkan") {
-            "Vulkan"
-        } else {
-            "Metal"
-        };
-        tracing::info!("GPU backend: {backend_name}");
+        tracing::info!("GPU backend: {}", backend_label());
     }
 
     gpu_layers
@@ -198,7 +191,11 @@ pub fn check_gpu_support(gpu_layers: i32) -> i32 {
 /// wall.
 /// The GPU backend this binary was built with, as `eullm -V` names it.
 pub const fn backend_label() -> &'static str {
-    if cfg!(feature = "cuda") {
+    if cfg!(all(feature = "cuda", feature = "vulkan")) {
+        "CUDA+Vulkan"
+    } else if cfg!(all(feature = "rocm", feature = "vulkan")) {
+        "ROCm+Vulkan"
+    } else if cfg!(feature = "cuda") {
         "CUDA"
     } else if cfg!(feature = "rocm") {
         "ROCm"
@@ -386,7 +383,20 @@ fn media_token_costs(
 ///
 /// Returns `None` when there is no GPU device at all (a CPU-only run has no
 /// VRAM margin to check) rather than bogus figures.
-fn gpu_memory() -> Option<(u64, u64)> {
+fn gpu_memory(first_gpu_only: bool) -> Option<(u64, u64)> {
+    // Each discrete card once, as llama.cpp loads on it (`fit::gpu_devices`);
+    // the first alone where the load is on it alone.
+    let mut gpus = crate::fit::device_vram();
+    if first_gpu_only {
+        gpus.truncate(1);
+    }
+    if !gpus.is_empty() {
+        let (free, total) = gpus
+            .iter()
+            .fold((0u64, 0u64), |(f, t), (free, total)| (f + free, t + total));
+        return (total > 0).then_some((free, total));
+    }
+    // Only integrated GPUs: llama.cpp uses those when there is nothing else.
     let (mut free_sum, mut total_sum) = (0u64, 0u64);
     let device_count = unsafe { llama_cpp_sys_2::ggml_backend_dev_count() };
     for i in 0..device_count {
@@ -395,9 +405,7 @@ fn gpu_memory() -> Option<(u64, u64)> {
             continue;
         }
         let device_type = unsafe { llama_cpp_sys_2::ggml_backend_dev_type(device) };
-        if device_type != llama_cpp_sys_2::GGML_BACKEND_DEVICE_TYPE_GPU
-            && device_type != llama_cpp_sys_2::GGML_BACKEND_DEVICE_TYPE_IGPU
-        {
+        if device_type != llama_cpp_sys_2::GGML_BACKEND_DEVICE_TYPE_IGPU {
             continue;
         }
         let (mut free, mut total) = (0usize, 0usize);
@@ -514,11 +522,6 @@ pub(crate) fn grow_moe_cache(
     config: &InferenceConfig,
     params_for: impl Fn(&InferenceConfig) -> LlamaContextParams,
 ) -> u64 {
-    // Granularity of the cache, as in `fit::plan_moe_cache`.
-    const STEP: u64 = 256 << 20;
-    // Left free beyond that for what the first request makes.
-    const MARGIN: u64 = 256 << 20;
-
     let planned = config.moe_cache_bytes;
     let Some(grow) = config.moe_cache_grow else {
         return planned;
@@ -526,54 +529,174 @@ pub(crate) fn grow_moe_cache(
     if planned == 0 || config.mtp > 0 || config.mtp_model.is_some() {
         return planned;
     }
-    let measure = |bytes: u64| -> Option<(u64, u64)> {
+    let measure = |bytes: u64| -> Option<u64> {
         let mut probe = config.clone();
         probe.moe_cache_bytes = bytes;
         let ctx = model.new_context(backend, params_for(&probe)).ok()?;
-        let memory = gpu_memory();
+        let memory = gpu_memory(config.first_gpu_only);
         drop(ctx);
-        memory
+        memory.map(|(free, _)| free)
     };
     // Never less than the reserve the whole load is sized to leave. Without
     // prefetch slots nothing is made after this context, and that reserve
     // (plus the margin) is all that is kept.
-    let kept = grow_kept_bytes(grow.keep_bytes, config.vram_reserve);
-    let Some((free, _)) = measure(planned) else {
-        let fits = |bytes: u64| {
-            measure(bytes).is_some_and(|(free_after, _)| free_after >= kept.saturating_sub(MARGIN))
-        };
-        return match largest_fitting(crate::fit::MOE_CACHE_MIN_BYTES, planned, STEP, fits) {
-            Some(smaller) => {
-                tracing::warn!(
-                    "--moe-cache auto: no context fits beside the planned {:.2} GiB cache, the \
-                     cache goes down to {:.2} GiB",
-                    (planned as f64) / f64::from(1u32 << 30),
-                    (smaller as f64) / f64::from(1u32 << 30),
-                );
-                smaller
+    let kept = grow_kept_bytes(grow.keep_bytes, config.vram_reserve)
+        + attention_scratch_bytes(
+            config.flash_attn,
+            model.n_head(),
+            config.n_ubatch,
+            config.context_size,
+        );
+    sized_moe_cache(planned, grow.max_bytes, kept, measure)
+}
+
+/// What attention without flash attention takes from llama.cpp's CUDA pool
+/// as a prompt is read, outside the compute buffer the context reserves:
+/// the scores of a micro-batch against the whole context, converted to f16
+/// for cuBLAS (`ggml_cuda_mul_mat_batched_cublas`), `n_head` × `n_ubatch` ×
+/// `n_ctx` × 2 bytes. Nothing with flash attention, which reads the scores
+/// a tile at a time. With --no-flash-attn, Qwen3.8-Flash-Next at 65,536
+/// tokens left 1,993 MiB free beside a 5.25 GiB expert cache, the prefetch
+/// took 1 GiB of it, and a 47,714-token prompt ran CUDA out of memory
+/// growing the pool (28-11-2026).
+fn attention_scratch_bytes(flash_attn: bool, n_head: u32, n_ubatch: u32, n_ctx: u32) -> u64 {
+    if flash_attn {
+        0
+    } else {
+        u64::from(n_head) * u64::from(n_ubatch) * u64::from(n_ctx) * 2
+    }
+}
+
+/// The size `grow_moe_cache` loads with, given `measure`, the VRAM free
+/// beside a context made with a cache of so many bytes (`None`: the context
+/// cannot be made). The cache grows into what is free beyond `kept`; it
+/// shrinks to the largest size that leaves `kept` (less a margin) free when
+/// the planned one does not, whether the context fails or is made with too
+/// little left beside it.
+///
+/// Until 0.10.30 only a context that failed made it shrink. Without flash
+/// attention a context of 65,536 tokens on Qwen3.8-Flash-Next was made with
+/// the 7 GiB cache planned for flash attention and a compute buffer four
+/// times the planned one (3,391 MiB), 203 MiB were left free, and the first
+/// long prompt ran CUDA out of memory and aborted the server (28-11-2026).
+fn sized_moe_cache(
+    planned: u64,
+    max_bytes: u64,
+    kept: u64,
+    measure: impl Fn(u64) -> Option<u64>,
+) -> u64 {
+    // Granularity of the cache, as in `fit::plan_moe_cache`.
+    const STEP: u64 = 256 << 20;
+    // Left free beyond that for what the first request makes.
+    const MARGIN: u64 = 256 << 20;
+    let floor = kept.saturating_sub(MARGIN);
+    let gib = |bytes: u64| (bytes as f64) / f64::from(1u32 << 30);
+    match measure(planned) {
+        Some(free) if free >= floor => {
+            let extra = free.saturating_sub(kept) / STEP * STEP;
+            let target = (planned + extra).min(max_bytes / STEP * STEP);
+            if target <= planned {
+                return planned;
             }
-            // Not even the smallest cache: the load fails as it would have,
-            // with the context's own error.
-            None => planned,
-        };
-    };
-    let extra = free.saturating_sub(kept) / STEP * STEP;
-    let target = (planned + extra).min(grow.max_bytes / STEP * STEP);
-    if target <= planned {
-        return planned;
-    }
-    match measure(target) {
-        Some((free_after, _)) if free_after >= kept.saturating_sub(MARGIN) => {
-            tracing::info!(
-                "--moe-cache auto: {:.2} GiB of VRAM were left over after the plan, the cache goes from {:.2} to {:.2} GiB",
-                (free as f64) / f64::from(1u32 << 30),
-                (planned as f64) / f64::from(1u32 << 30),
-                (target as f64) / f64::from(1u32 << 30),
-            );
-            target
+            match measure(target) {
+                Some(free_after) if free_after >= floor => {
+                    tracing::info!(
+                        "--moe-cache auto: {:.2} GiB of VRAM were left over after the plan, the \
+                         cache goes from {:.2} to {:.2} GiB",
+                        gib(free),
+                        gib(planned),
+                        gib(target),
+                    );
+                    target
+                }
+                _ => planned,
+            }
         }
-        _ => planned,
+        measured => {
+            let fits = |bytes: u64| measure(bytes).is_some_and(|free| free >= floor);
+            match largest_fitting(crate::fit::MOE_CACHE_MIN_BYTES, planned, STEP, fits) {
+                Some(smaller) => {
+                    match measured {
+                        Some(free) => tracing::warn!(
+                            "--moe-cache auto: the planned {:.2} GiB cache leaves {:.2} GiB of \
+                             VRAM beside the context, less than the {:.2} GiB kept free, the \
+                             cache goes down to {:.2} GiB",
+                            gib(planned),
+                            gib(free),
+                            gib(kept),
+                            gib(smaller),
+                        ),
+                        None => tracing::warn!(
+                            "--moe-cache auto: no context fits beside the planned {:.2} GiB \
+                             cache, the cache goes down to {:.2} GiB",
+                            gib(planned),
+                            gib(smaller),
+                        ),
+                    }
+                    smaller
+                }
+                // Not even the smallest: the load goes on as it would have,
+                // and fails, when it does, with the context's own error.
+                None => planned,
+            }
+        }
     }
+}
+
+/// The parameters the scheduler loads the text model of `config` with, given
+/// to `f`: `gpu_layers` (`check_gpu_support`'s) on the GPU, the MTP layers
+/// where `--mtp` drafts, the file mapping, the split across GPUs and the
+/// experts kept in RAM. `measured_fit` measures with the same ones, so the
+/// measure and the load cannot place the model differently. Err: a
+/// `--tensor-split` llama.cpp refuses.
+pub(crate) fn with_text_model_params<R>(
+    config: &InferenceConfig,
+    gpu_layers: i32,
+    f: impl FnOnce(&LlamaModelParams) -> R,
+) -> Result<R, String> {
+    let model_params = if gpu_layers >= 0 {
+        LlamaModelParams::default().with_n_gpu_layers(gpu_layers as u32)
+    } else {
+        LlamaModelParams::default().with_n_gpu_layers(1000)
+    };
+    // MTP layers are skipped at load unless asked for (`--mtp`).
+    let model_params = model_params.with_load_mtp(config.mtp > 0);
+    // `--no-mmap`: experts kept in RAM go to the backend's pinned host buffer.
+    // Only when asked: llama.cpp's default load mode (auto) maps the file
+    // unless a device cannot use mapped memory, and is left to decide.
+    let model_params = if config.no_mmap {
+        model_params.with_use_mmap(false)
+    } else {
+        model_params
+    };
+    // The first GPU alone (`InferenceConfig::first_gpu_only`).
+    let model_params = if config.first_gpu_only {
+        let first = crate::fit::first_gpu_registry_index()
+            .ok_or_else(|| "no GPU to load on alone".to_string())?;
+        model_params
+            .with_devices(&[first])
+            .map_err(|e| format!("loading on the first GPU alone: {e}"))?
+    } else {
+        model_params
+    };
+    let mut model_params = pin!(config.gpu_split.apply(model_params)?);
+    // Patterns passed to `add_cpu_buft_override` are stored as raw pointers
+    // (not copied) inside `model_params`, so they must outlive `f`: kept
+    // bound in this local.
+    let n_cpu_moe_patterns: Vec<std::ffi::CString> = (0..config.n_cpu_moe)
+        .map(|i| {
+            std::ffi::CString::new(format!(r"blk\.{i}\.ffn_(up|down|gate|gate_up)_(ch|)exps"))
+                .expect("pattern has no interior NUL")
+        })
+        .collect();
+    if config.cpu_moe {
+        model_params.as_mut().add_cpu_moe_override();
+    } else {
+        for pattern in &n_cpu_moe_patterns {
+            model_params.as_mut().add_cpu_buft_override(pattern);
+        }
+    }
+    Ok(f(&model_params))
 }
 
 /// Build context params with flash attention, n_batch, and KV cache types applied.
@@ -631,7 +754,8 @@ pub(crate) fn build_ctx_params_with_cache(
         // only while its window still holds what precedes it: the scheduler
         // checks (`prefill_setup`) and keeps checkpoints of the window to go
         // back to (`StateCheckpoint`).
-        .with_swa_full(false);
+        .with_swa_full(false)
+        .with_op_offload(config.op_offload);
 
     if config.moe_cache_bytes > 0 {
         params = params.with_moe_cache_size(config.moe_cache_bytes as usize);
@@ -816,6 +940,19 @@ pub struct InferenceConfig {
     /// `--split-mode`, `--tensor-split`: how the model goes
     /// across several GPUs (see `crate::gpu_split`).
     pub gpu_split: crate::gpu_split::GpuSplit,
+    /// Set where `--fit` kept the experts of some layers in RAM: the
+    /// scheduler measures the load with llama.cpp before it loads and
+    /// settles the split on what it measures (see `measured_fit`).
+    pub measured_fit: Option<measured_fit::MeasuredFit>,
+    /// llama.cpp's `op_offload`: a large batch's operations on weights in
+    /// RAM run on the GPU, on copies of those weights in its compute buffer.
+    /// On by default; off only where `measured_fit` finds that those copies
+    /// are what keeps the model from fitting (see `measured_fit::run`).
+    pub op_offload: bool,
+    /// Load on the first GPU alone, the others left idle: a MoE model with an
+    /// expert cache where another GPU is not of the CUDA backend
+    /// (`fit::moe_cache_on_first_gpu_alone`).
+    pub first_gpu_only: bool,
 }
 
 impl Default for InferenceConfig {
@@ -850,6 +987,9 @@ impl Default for InferenceConfig {
             load_threads: crate::readahead::LoadThreads::default(),
             kv_unified: false,
             gpu_split: crate::gpu_split::GpuSplit::default(),
+            measured_fit: None,
+            op_offload: true,
+            first_gpu_only: false,
         }
     }
 }
@@ -1062,65 +1202,113 @@ pub fn is_four_bit(t: KvCacheType) -> bool {
     matches!(t, KvCacheType::Q4_0 | KvCacheType::Q4_1)
 }
 
-/// A four-bit key cache combined with flash attention produces garbage output.
-/// Raise the key cache to q8_0 when both are asked for, and say so.
+/// A key cache that produces garbage output is raised to q8_0, and the log
+/// says so: four-bit keys, q4_0 and q4_1, with flash attention or without.
 ///
 /// # What was actually measured
 ///
 /// Bisected on x86 CPU with qwen3-0.6b at temperature 0, one variable at a
 /// time. `--cache-type-k q4_0` with flash attention on turns "The capital of
-/// France is Paris" into word salad, occasionally in the wrong script. The
-/// same binary, model and prompt with `--no-flash-attn` answers correctly. It
+/// France is Paris" into word salad, occasionally in the wrong script. It
 /// reproduces identically with the batching scheduler and with the sequential
 /// engine, so it is not a scheduler problem, and `--cache-type-v q4_0` with
 /// f16 keys is fine, so it is the *key* cache specifically. External testing on
 /// issue #140 saw the same thing on Metal and on ARM CPU, which rules out one
 /// backend's kernels.
 ///
+/// Without flash attention q4_0 keys are just as broken. This function used
+/// to leave them alone there, on a measurement that had not tested them: with
+/// `--cache-type-v q4_0` as well, llama.cpp refused the context and the
+/// engine retried at f16/f16, so "q4_0 keys without flash attention" ran f16
+/// keys. Once 0.9.50 set the value cache to f16 before loading
+/// ([`correct_kv_cache_v_for_no_flash_attn`]), the q4_0 keys were really
+/// used, and every machine of the tester on issue #140 answered gibberish
+/// that ran to the token limit, several times slower (reported on
+/// github.com, 24-11-2026). Measured again on 25-11-2026 with the 0.10.0 CPU
+/// binary, qwen3-0.6b, temperature 0, no flash attention: q4_0 keys garbage;
+/// q4_1, q5_0, q5_1 and q8_0 keys coherent (q4_1 visibly worse than f16).
+/// With flash attention, q4_1 keys stay raised as before.
+///
+/// q4_1 keys without flash attention were kept on that measurement, one
+/// answer each. The same tester then asked qwen3-0.6b the capital of France
+/// 5,390 times with 0.10.10, every key and value type, flash attention on and
+/// off, temperature 0.0 to 1.0, five times each: the 22 answers that never
+/// ended and ran to the token limit all had q4_1 keys without flash
+/// attention, 22 of those 385 runs, one in 18 (reported on github.com,
+/// 28-11-2026). Since 0.10.30 they are raised as well: q5_0 is the smallest
+/// key cache that has held.
+///
 /// So this is not the gradual quality loss that quantizing a cache normally
-/// buys you. It is a flash-attention path that does not handle four-bit keys
-/// and produces nonsense rather than refusing.
+/// buys you: those paths produce nonsense rather than refusing.
 ///
 /// # Why correct rather than warn
 ///
 /// A warning still leaves the process generating garbage, and the person who
 /// most needs the warning is the one running headless with the output going
-/// into a pipeline. Raising K to q8_0 keeps flash attention — and its
-/// throughput — while still saving most of the memory the operator was after;
-/// silently turning flash attention off instead would halve their speed
-/// invisibly, which is a worse surprise than using slightly more VRAM. Anyone
-/// who genuinely wants four-bit keys can have them by also passing
-/// `--no-flash-attn`, which is the configuration that actually works.
-///
-/// Mirrors `correct_kv_cache_for_model`, which does the same for Gemma 4.
+/// into a pipeline. Raising K to q8_0 keeps flash attention, and its
+/// throughput, while still saving most of the memory the operator was after.
 ///
 /// Returns `(effective_k, corrected)`.
-pub fn correct_kv_cache_for_flash_attn(
-    cache_type_k: KvCacheType,
-    flash_attn: bool,
-) -> (KvCacheType, bool) {
-    if flash_attn && is_four_bit(cache_type_k) {
+pub fn correct_kv_cache_k(cache_type_k: KvCacheType) -> (KvCacheType, bool) {
+    if is_four_bit(cache_type_k) {
         (KvCacheType::Q8_0, true)
     } else {
         (cache_type_k, false)
     }
 }
 
+/// A quantized value cache needs flash attention: llama.cpp refuses to build
+/// the context without it ("quantized V cache requires flash_attn to be
+/// enabled"). The scheduler then retried at F16/F16, so the key cache lost
+/// the quantization it could have kept, an ERROR line came first in the
+/// log, and the startup summary still showed the types asked for (a Jetson
+/// run with `--cache-type-k q4_0 --cache-type-v q4_0 --no-flash-attn`,
+/// reported on github.com, 22-11-2026). With flash attention off, the value
+/// cache is set to f16 before loading, and the key cache stays as asked:
+/// llama.cpp takes a quantized key without flash attention (except the
+/// four-bit ones, which [`correct_kv_cache_k`] raises to q8_0).
+///
+/// Returns `(effective_v, corrected)`.
+pub fn correct_kv_cache_v_for_no_flash_attn(
+    cache_type_v: KvCacheType,
+    flash_attn: bool,
+) -> (KvCacheType, bool) {
+    let unquantized = matches!(
+        cache_type_v,
+        KvCacheType::F16 | KvCacheType::F32 | KvCacheType::BF16 | KvCacheType::Unknown(_)
+    );
+    if !flash_attn && !unquantized {
+        (KvCacheType::F16, true)
+    } else {
+        (cache_type_v, false)
+    }
+}
+
 /// Print the explanation for a correction made by
-/// [`correct_kv_cache_for_flash_attn`].
-pub fn report_flash_attn_kv_correction(requested_k: KvCacheType) {
+/// [`correct_kv_cache_v_for_no_flash_attn`].
+pub fn report_no_flash_attn_kv_correction(requested_v: KvCacheType) {
     eprintln!(
-        "[EULLM] --cache-type-k {} requested with flash attention enabled.",
-        cache_type_name(requested_k)
+        "[EULLM] --cache-type-v {} needs flash attention, which --no-flash-attn turns off: \
+         the value cache is f16.",
+        cache_type_name(requested_v)
     );
-    eprintln!(
-        "[EULLM] That combination produces incoherent output (measured on CPU and Metal), \
-         so the key cache is being raised to q8_0."
-    );
-    eprintln!(
-        "[EULLM] Pass --no-flash-attn as well if you really need 4-bit keys — that path \
-         works, at a throughput cost."
-    );
+}
+
+/// Print the explanation for a correction made by [`correct_kv_cache_k`].
+pub fn report_kv_cache_k_correction(requested_k: KvCacheType, flash_attn: bool) {
+    let name = cache_type_name(requested_k);
+    if flash_attn {
+        eprintln!(
+            "[EULLM] --cache-type-k {name} with flash attention produces incoherent output \
+             (measured on CPU and Metal): the key cache is raised to q8_0."
+        );
+    } else {
+        eprintln!(
+            "[EULLM] --cache-type-k {name} produces incoherent output, with or without flash \
+             attention: the key cache is raised to q8_0. For keys smaller than q8_0, q5_0 and \
+             q5_1 work."
+        );
+    }
 }
 
 /// The CLI spelling of a cache type — the inverse of [`parse_cache_type`].
@@ -1142,33 +1330,6 @@ pub fn cache_type_name(t: KvCacheType) -> &'static str {
             debug_assert!(false, "unhandled KV cache type {other:?}");
             "f16"
         }
-    }
-}
-
-/// Gemma 4's mixed SWA architecture (25 SWA layers at head_dim=256 + 5
-/// global layers at head_dim=512) is incompatible with quantized KV cache in
-/// stock llama.cpp: the SWA bypass to f16 has not yet been merged upstream.
-/// Auto-correct all non-f16 KV to f16/f16 for Gemma 4.
-///
-/// Applied to every model load path (CLI `run`, and `load_generation_model` for both
-/// `run`'s later swaps and any `serve` swap) so the correction can't be
-/// bypassed by the entry point — a request-driven swap on `serve` hits the
-/// same architecture constraint as a CLI launch.
-///
-/// Returns the (possibly corrected) cache types and whether a correction
-/// was applied, so callers can report it through their own log/print path.
-pub fn correct_kv_cache_for_model(
-    model_name: &str,
-    cache_type_k: KvCacheType,
-    cache_type_v: KvCacheType,
-) -> (KvCacheType, KvCacheType, bool) {
-    let model_lower = model_name.to_lowercase();
-    let is_gemma4 = model_lower.contains("gemma-4") || model_lower.contains("gemma4");
-    let needs_correction = cache_type_k != KvCacheType::F16 || cache_type_v != KvCacheType::F16;
-    if is_gemma4 && needs_correction {
-        (KvCacheType::F16, KvCacheType::F16, true)
-    } else {
-        (cache_type_k, cache_type_v, false)
     }
 }
 
@@ -1505,6 +1666,29 @@ pub struct DynamicOaiTemplate {
     parser: Option<llama_cpp_2::model::ChatParser>,
 }
 
+/// How a model writes its answers, as llama.cpp knows it for the model's
+/// family: where the reasoning is, where the answer, which markers are
+/// neither. The parser llama-server reads every answer with, from the same
+/// render of the model's own template ([`DynamicOaiTemplate::answer_format`]).
+/// It makes a new family's answers readable with nothing to change here but
+/// the llama.cpp pin: Inkling 2 (23-11-2026) needed a hand-written case
+/// before it, as Gemma 4 and the `<think>` families did.
+#[derive(Clone)]
+pub struct AnswerFormat {
+    parser: llama_cpp_2::model::ChatParser,
+}
+
+impl AnswerFormat {
+    /// `text` (the answer so far, or whole when `partial` is false) as its
+    /// reasoning and its answer. `None` when the format does not read it.
+    pub fn read(&self, text: &str, partial: bool) -> Option<(String, String)> {
+        let raw = llama_cpp_2::model::chat_parse(text, partial, Some(&self.parser)).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let field = |k: &str| v.get(k).and_then(|c| c.as_str()).unwrap_or("").to_string();
+        Some((field("reasoning_content"), field("content")))
+    }
+}
+
 /// One tool call extracted from a model's output.
 pub struct ParsedToolCall {
     /// Call id, when the output format carries one (most don't).
@@ -1527,6 +1711,12 @@ pub struct ParsedChatMessage {
 }
 
 impl DynamicOaiTemplate {
+    /// The format the answer to this prompt is written in, when the
+    /// template has one.
+    pub fn answer_format(&self) -> Option<AnswerFormat> {
+        self.parser.clone().map(|parser| AnswerFormat { parser })
+    }
+
     /// Parse `text` (the model's complete raw output for one turn) with
     /// llama.cpp's format-aware parser — the same `common_chat_parse`
     /// llama-server uses, so a model that tool-calls correctly there
@@ -1603,12 +1793,79 @@ impl DynamicOaiTemplate {
             })
             .unwrap_or_default();
 
-        Some(ParsedChatMessage {
+        let message = calls_out_of_the_reasoning(ParsedChatMessage {
             content,
             reasoning_content,
             tool_calls,
-        })
+        });
+        Some(calls_from_the_whole_output(message, text))
     }
+}
+
+/// An answer the parser read with no call although the output holds a whole
+/// `<tool_call>` block: the strict parse refused something in it, and its
+/// salvage kept what it read before (the reasoning) and dropped the rest.
+/// The calls are taken from the whole output with
+/// [`extract_native_tool_calls`]; the text and the reasoning stay as the
+/// parser read them. Seen on Qwen3.8-Flash-Next IQ2_XS in OpenCode
+/// (28-11-2026): 80 tokens written, 43 bytes of them read ("Let me continue
+/// reading the file in chunks."), and no call. An output still read short of
+/// what it holds is logged with its sizes; at `debug` the output itself, to
+/// see what the parser did not read.
+fn calls_from_the_whole_output(mut message: ParsedChatMessage, text: &str) -> ParsedChatMessage {
+    if !message.tool_calls.is_empty() {
+        return message;
+    }
+    if text.contains("<tool_call>") {
+        let (_, calls) = extract_native_tool_calls(text);
+        if !calls.is_empty() {
+            tracing::warn!(
+                "{} tool call(s) the template's parser did not read: taken from the whole output",
+                calls.len()
+            );
+            message.tool_calls = calls;
+            return message;
+        }
+    }
+    let read = message.content.len() + message.reasoning_content.as_ref().map_or(0, String::len);
+    if text.len() > read + 64 {
+        tracing::warn!(
+            "the template's parser read {read} of the {} bytes of an answer, and no tool call",
+            text.len()
+        );
+        tracing::debug!("the answer as written: {text:?}");
+    }
+    message
+}
+
+/// An answer with no text and no call whose reasoning holds a whole native
+/// `<tool_call>` block: the model wrote the call without closing its
+/// reasoning first, and the parser, which reads calls after the reasoning
+/// only, took it for thought. The call is taken out of the reasoning with
+/// [`extract_native_tool_calls`] and becomes the answer's. Seen on
+/// Qwen3.8-Flash-Next IQ2_XS in OpenCode (28-11-2026): three turns in a row
+/// whose reasoning ended "Let me read the file" and then nothing, each 50 to
+/// 90 tokens longer than the reasoning shown, about the length of a read
+/// call, and OpenCode stopped there for want of one.
+fn calls_out_of_the_reasoning(mut message: ParsedChatMessage) -> ParsedChatMessage {
+    if !message.tool_calls.is_empty() || !message.content.trim().is_empty() {
+        return message;
+    }
+    let Some(reasoning) = message.reasoning_content.as_deref() else {
+        return message;
+    };
+    let (rest, calls) = extract_native_tool_calls(reasoning);
+    if calls.is_empty() {
+        return message;
+    }
+    tracing::warn!(
+        "{} tool call(s) written inside the reasoning, which the template's parser does not \
+         read there: taken out of it",
+        calls.len()
+    );
+    message.reasoning_content = Some(rest.trim_end().to_string()).filter(|r| !r.is_empty());
+    message.tool_calls = calls;
+    message
 }
 
 /// Last-resort extractor for native-syntax tool calls:
@@ -1634,6 +1891,26 @@ pub(crate) fn extract_native_tool_calls(text: &str) -> (String, Vec<ParsedToolCa
         let block = &rest[start + "<tool_call>".len()..start + end_rel];
 
         let parsed = (|| {
+            // The JSON body other Qwen templates write in the same tags:
+            // `{"name": ..., "arguments": {...}}`.
+            if let Ok(serde_json::Value::Object(call)) =
+                serde_json::from_str::<serde_json::Value>(block.trim())
+            {
+                let name = call.get("name")?.as_str()?.trim().to_string();
+                if name.is_empty() {
+                    return None;
+                }
+                let arguments = match call.get("arguments") {
+                    Some(serde_json::Value::String(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => "{}".to_string(),
+                };
+                return Some(ParsedToolCall {
+                    id: None,
+                    name,
+                    arguments,
+                });
+            }
             let fn_open = block.find("<function=")?;
             let name_start = fn_open + "<function=".len();
             let name_end = name_start + block[name_start..].find('>')?;
@@ -2239,7 +2516,7 @@ impl InferenceEngine {
                 // its memory is still held at this point, so this is asking
                 // "what would be left over if this candidate were kept."
                 Ok(ctx) => {
-                    let memory = gpu_memory();
+                    let memory = gpu_memory(config.first_gpu_only);
                     drop(ctx);
                     match memory {
                         Some((free, _)) if free < min_free => {
@@ -2499,7 +2776,8 @@ impl InferenceEngine {
         let max_tokens = request.max_tokens.min(max_output);
         let n_len = (tokens_prompt + max_tokens) as i32;
 
-        if max_tokens < request.max_tokens {
+        // `u32::MAX` is "no limit": the context is the limit, nothing was cut.
+        if max_tokens < request.max_tokens && request.max_tokens != u32::MAX {
             tracing::warn!(
                 "num_predict capped: requested={}, effective={} (context={}, prompt_tokens={})",
                 request.max_tokens,
@@ -2728,7 +3006,8 @@ impl InferenceEngine {
         let max_tokens = request.max_tokens.min(max_output);
         let n_len = (tokens_prompt + max_tokens) as i32;
 
-        if max_tokens < request.max_tokens {
+        // `u32::MAX` is "no limit": the context is the limit, nothing was cut.
+        if max_tokens < request.max_tokens && request.max_tokens != u32::MAX {
             tracing::warn!(
                 "num_predict capped: requested={}, effective={} (context={}, prompt_tokens={})",
                 request.max_tokens,
@@ -3536,6 +3815,52 @@ mod tests {
         );
     }
 
+    /// Without flash attention the scores of a micro-batch against the whole
+    /// context are kept free beside the cache; with it, nothing.
+    #[test]
+    fn attention_without_flash_attention_keeps_its_scores_free() {
+        assert_eq!(attention_scratch_bytes(true, 32, 512, 65_536), 0);
+        assert_eq!(attention_scratch_bytes(false, 32, 512, 65_536), 2 * GIB);
+    }
+
+    /// The cache grows into what is free beyond what is kept, and shrinks
+    /// when the planned one leaves less, whether the context fails or is made
+    /// with too little beside it.
+    #[test]
+    fn the_cache_grows_into_free_vram_and_shrinks_when_too_little_is_left() {
+        let kept = 2 * GIB;
+        // Each GiB of cache takes a GiB of what is free.
+        let card =
+            |free_without_cache: u64| move |bytes: u64| free_without_cache.checked_sub(bytes);
+        // Room to spare: 4.5 GiB free beside the planned 7 GiB, 2.5 beyond
+        // the 2 kept, and the cache takes them.
+        assert_eq!(
+            sized_moe_cache(7 * GIB, 20 * GIB, kept, card(11 * GIB + GIB / 2)),
+            9 * GIB + GIB / 2
+        );
+        // No more than the most the cache can take.
+        assert_eq!(
+            sized_moe_cache(7 * GIB, 7 * GIB, kept, card(20 * GIB)),
+            7 * GIB
+        );
+        // Flash attention off: the context is made with 203 MiB left. The
+        // cache comes down to where 2 GiB less the margin stay free.
+        let after = sized_moe_cache(7 * GIB, 20 * GIB, kept, card(7 * GIB + 203 * MIB));
+        assert!(after < 7 * GIB, "{after}");
+        assert!(7 * GIB + 203 * MIB - after >= kept - 256 * MIB);
+        // The context cannot be made with the planned cache at all.
+        let fails_above = |bytes: u64| (bytes <= 5 * GIB).then_some(kept);
+        assert_eq!(
+            sized_moe_cache(7 * GIB, 20 * GIB, kept, fails_above),
+            5 * GIB
+        );
+        // Not even the smallest leaves enough: the planned size stays.
+        assert_eq!(
+            sized_moe_cache(7 * GIB, 20 * GIB, kept, |_| Some(0)),
+            7 * GIB
+        );
+    }
+
     /// Sizing, the context probe and the companion check read one number.
     #[test]
     fn a_default_config_keeps_the_default_reserve() {
@@ -3756,28 +4081,52 @@ mod kv_cache_naming_tests {
 }
 
 #[cfg(test)]
-mod flash_attn_kv_correction_tests {
+mod no_flash_attn_v_correction_tests {
     use super::*;
 
     #[test]
-    fn four_bit_keys_are_raised_when_flash_attention_is_on() {
+    fn a_quantized_value_cache_becomes_f16_without_flash_attention() {
+        for v in [KvCacheType::Q4_0, KvCacheType::Q4_1, KvCacheType::Q5_0, KvCacheType::Q5_1, KvCacheType::Q8_0] {
+            assert_eq!(correct_kv_cache_v_for_no_flash_attn(v, false), (KvCacheType::F16, true), "{v:?}");
+            assert_eq!(correct_kv_cache_v_for_no_flash_attn(v, true), (v, false), "{v:?} with flash attention");
+        }
+        for v in [KvCacheType::F16, KvCacheType::F32] {
+            assert_eq!(correct_kv_cache_v_for_no_flash_attn(v, false), (v, false), "{v:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod kv_cache_k_correction_tests {
+    use super::*;
+
+    #[test]
+    fn four_bit_keys_are_raised() {
         for k in [KvCacheType::Q4_0, KvCacheType::Q4_1] {
-            let (out, corrected) = correct_kv_cache_for_flash_attn(k, true);
-            assert!(corrected, "{k:?} with flash attention must be corrected");
+            let (out, corrected) = correct_kv_cache_k(k);
+            assert!(corrected, "{k:?} must be corrected");
             assert_eq!(out, KvCacheType::Q8_0);
         }
     }
 
     #[test]
-    fn four_bit_keys_are_left_alone_without_flash_attention() {
-        // That combination is the one that actually works — measured, not
-        // assumed — so overriding it would be taking away the only way to get
-        // a four-bit key cache at all.
-        for k in [KvCacheType::Q4_0, KvCacheType::Q4_1] {
-            let (out, corrected) = correct_kv_cache_for_flash_attn(k, false);
-            assert!(!corrected);
-            assert_eq!(out, k);
-        }
+    fn q4_0_keys_are_raised_without_flash_attention_too() {
+        // Gibberish on every machine of issue #140 once 0.9.50 stopped
+        // turning them into f16 keys by accident (see correct_kv_cache_k).
+        assert_eq!(
+            correct_kv_cache_k(KvCacheType::Q4_0),
+            (KvCacheType::Q8_0, true)
+        );
+    }
+
+    #[test]
+    fn q4_1_keys_are_raised_without_flash_attention_too() {
+        // One answer in 18 ran to the token limit on issue #140's 5,390 runs
+        // (see correct_kv_cache_k).
+        assert_eq!(
+            correct_kv_cache_k(KvCacheType::Q4_1),
+            (KvCacheType::Q8_0, true)
+        );
     }
 
     #[test]
@@ -3789,21 +4138,17 @@ mod flash_attn_kv_correction_tests {
             KvCacheType::Q5_0,
             KvCacheType::Q5_1,
         ] {
-            for fa in [true, false] {
-                let (out, corrected) = correct_kv_cache_for_flash_attn(k, fa);
-                assert!(!corrected, "{k:?} (flash_attn={fa}) must not be corrected");
-                assert_eq!(out, k);
-            }
+            let (out, corrected) = correct_kv_cache_k(k);
+            assert!(!corrected, "{k:?} must not be corrected");
+            assert_eq!(out, k);
         }
     }
 
     #[test]
     fn the_correction_is_idempotent() {
-        // Applying it to its own output must not keep changing things — the
-        // startup path runs it after the Gemma correction, and a correction
-        // that moves on every pass is a bug waiting for a second caller.
-        let (once, _) = correct_kv_cache_for_flash_attn(KvCacheType::Q4_0, true);
-        let (twice, corrected) = correct_kv_cache_for_flash_attn(once, true);
+        // Applying it to its own output must not keep changing things.
+        let (once, _) = correct_kv_cache_k(KvCacheType::Q4_0);
+        let (twice, corrected) = correct_kv_cache_k(once);
         assert!(!corrected);
         assert_eq!(once, twice);
     }
@@ -4047,6 +4392,87 @@ mod stop_reason_tests {
         assert_eq!(parsed.content, "<think>weigh the options</think>The answer is 4.");
         assert_eq!(parsed.reasoning_content, None);
         assert!(parsed.tool_calls.is_empty());
+    }
+
+    // ── calls_out_of_the_reasoning ──────────────────────────────────────────
+
+    #[test]
+    fn a_call_written_inside_the_reasoning_becomes_the_answer_s() {
+        let message = ParsedChatMessage {
+            content: String::new(),
+            reasoning_content: Some(
+                "Let me read the file.\n<tool_call>\n<function=read>\n<parameter=filePath>\n\
+                 /w/sky1942.py\n</parameter>\n</function>\n</tool_call>"
+                    .into(),
+            ),
+            tool_calls: Vec::new(),
+        };
+        let out = super::calls_out_of_the_reasoning(message);
+        assert_eq!(out.tool_calls.len(), 1);
+        assert_eq!(out.tool_calls[0].name, "read");
+        assert!(out.tool_calls[0].arguments.contains("sky1942.py"));
+        assert_eq!(
+            out.reasoning_content.as_deref(),
+            Some("Let me read the file.")
+        );
+    }
+
+    #[test]
+    fn an_answer_with_text_or_calls_keeps_its_reasoning_as_it_is() {
+        let reasoning = "<tool_call>\n<function=read>\n<parameter=p>\nx\n</parameter>\n\
+                         </function>\n</tool_call>";
+        let with_text = ParsedChatMessage {
+            content: "Here it is.".into(),
+            reasoning_content: Some(reasoning.into()),
+            tool_calls: Vec::new(),
+        };
+        let out = super::calls_out_of_the_reasoning(with_text);
+        assert!(out.tool_calls.is_empty());
+        assert_eq!(out.reasoning_content.as_deref(), Some(reasoning));
+
+        let thought_only = ParsedChatMessage {
+            content: String::new(),
+            reasoning_content: Some("Nothing to call.".into()),
+            tool_calls: Vec::new(),
+        };
+        let out = super::calls_out_of_the_reasoning(thought_only);
+        assert!(out.tool_calls.is_empty());
+        assert_eq!(out.reasoning_content.as_deref(), Some("Nothing to call."));
+    }
+
+    #[test]
+    fn calls_the_parser_dropped_are_taken_from_the_whole_output() {
+        let text = "Let me continue reading the file in chunks.\n</think>\n\n<tool_call>\n\
+                    {\"name\": \"read\", \"arguments\": {\"filePath\": \"/w/sky1942.py\", \"offset\": 120}}\n\
+                    </tool_call>";
+        let read = ParsedChatMessage {
+            content: String::new(),
+            reasoning_content: Some("Let me continue reading the file in chunks.".into()),
+            tool_calls: Vec::new(),
+        };
+        let out = super::calls_from_the_whole_output(read, text);
+        assert_eq!(out.tool_calls.len(), 1);
+        assert_eq!(out.tool_calls[0].name, "read");
+        let arguments: serde_json::Value =
+            serde_json::from_str(&out.tool_calls[0].arguments).unwrap();
+        assert_eq!(arguments["offset"], 120);
+        assert_eq!(
+            out.reasoning_content.as_deref(),
+            Some("Let me continue reading the file in chunks.")
+        );
+        assert!(out.content.is_empty());
+    }
+
+    #[test]
+    fn an_output_without_a_call_block_is_left_as_read() {
+        let read = ParsedChatMessage {
+            content: "Done.".into(),
+            reasoning_content: None,
+            tool_calls: Vec::new(),
+        };
+        let out = super::calls_from_the_whole_output(read, "Done.");
+        assert!(out.tool_calls.is_empty());
+        assert_eq!(out.content, "Done.");
     }
 
     // ── extract_native_tool_calls ───────────────────────────────────────────

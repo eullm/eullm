@@ -30,7 +30,7 @@ import json
 import statistics
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 try:
@@ -138,7 +138,8 @@ class RequestResult:
         if self.eval_count and self.eval_duration_ns and self.eval_duration_ns > 0:
             return self.eval_count / (self.eval_duration_ns / 1e9)
         # Fallback: wall-clock based
-        gen_ms = (self.last_token_time - self.first_token_time) * 1000 if self.first_token_time > 0 else 0
+        gen_ms = ((self.last_token_time - self.first_token_time) * 1000
+                  if self.first_token_time > 0 else 0)
         if gen_ms > 0 and self.token_count > 1:
             return (self.token_count - 1) / (gen_ms / 1000)
         return 0.0
@@ -347,7 +348,7 @@ async def cmd_collect(args: argparse.Namespace):
     output_file = args.output or f"turboquant_{args.cache_label.lower()}.json"
 
     print(f"{'=' * 76}")
-    print(f"  TurboQuant Bench — collect")
+    print("  TurboQuant Bench — collect")
     print(f"  URL:         {args.url}")
     print(f"  Model:       {args.model}")
     print(f"  Cache:       {args.cache_label}")
@@ -403,7 +404,7 @@ async def cmd_collect(args: argparse.Namespace):
             ttft_stats = compute_stats(ttfts)
             tps_stats = compute_stats(tps_list)
 
-            print(f"    ---")
+            print("    ---")
             print(f"    Wall: {result.wall_ms:.0f}ms  "
                   f"Throughput: {result.aggregate_throughput:.1f} tok/s  "
                   f"TTFT P50: {ttft_stats['p50']:.0f}ms  "
@@ -560,11 +561,12 @@ def _print_plain_table(rows: list[dict]):
         f"  {'Cache Type':>12} | {'Conc':>4} | {'TTFT P50':>10} | "
         f"{'tok/s P50':>10} | {'Agg tok/s':>10} | {'Wall Time':>10} | {'vs F16':>18}"
     )
-    sep = f"  {'─' * 12}-+-{'─' * 4}-+-{'─' * 10}-+-{'─' * 10}-+-{'─' * 10}-+-{'─' * 10}-+-{'─' * 18}"
+    sep = (f"  {'─' * 12}-+-{'─' * 4}-+-{'─' * 10}-+-{'─' * 10}-+-"
+           f"{'─' * 10}-+-{'─' * 10}-+-{'─' * 18}")
 
     print()
     print(f"  {'=' * 86}")
-    print(f"  TurboQuant KV Cache Comparison")
+    print("  TurboQuant KV Cache Comparison")
     print(f"  {'=' * 86}")
     print(header)
     print(sep)
@@ -576,7 +578,8 @@ def _print_plain_table(rows: list[dict]):
             parts.append(f"tps {row['vs_tps']}")
         if row["vs_wall"]:
             parts.append(f"wall {row['vs_wall']}")
-        vs = ", ".join(parts) if parts else ("baseline" if not row["vs_ttft"] and not row["vs_tps"] else "")
+        vs = ", ".join(parts) if parts else (
+            "baseline" if not row["vs_ttft"] and not row["vs_tps"] else "")
 
         # For F16 rows where vs columns are empty, show "baseline"
         if not row["vs_ttft"] and not row["vs_tps"] and not row["vs_wall"]:

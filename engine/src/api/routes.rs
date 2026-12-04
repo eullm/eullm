@@ -28,7 +28,7 @@ use crate::inference::embedding::{DEFAULT_EMBEDDING_CTX, Embedded, EmbeddingMode
 
 use super::AppState;
 use super::resident::{Lease, SlotSnapshot};
-use super::thinking::{Part, ThinkingSplitter};
+use super::thinking::{AnswerReader, InlineThinking, Part};
 use crate::audit::{AuditEntry, AuditLogger};
 use crate::inference::scheduler::NotQueued;
 use crate::inference::{
@@ -186,6 +186,14 @@ pub fn api_routes() -> Router<S> {
         .route("/tags", get(list_models))
         .route("/ps", get(list_running))
         .route("/monitor", get(monitor))
+        .route(
+            "/monitor/history",
+            get(monitor_history).delete(monitor_delete_history),
+        )
+        .route(
+            "/monitor/storage",
+            get(monitor_storage).put(monitor_set_storage),
+        )
         .route("/about", get(about))
         .route("/generate", post(generate))
         .route("/chat", post(chat))
@@ -198,6 +206,7 @@ pub fn api_routes() -> Router<S> {
         .route("/embed", post(embed))
         .route("/hf/search", get(hf_search))
         .route("/hf/repo", get(hf_repo))
+        .route("/documents/extract", post(extract_document))
 }
 
 /// `GET /api/hf/search?q=<text>&limit=<n>&sort=<order>` — search the
@@ -345,6 +354,8 @@ pub fn openai_routes() -> Router<S> {
     Router::new()
         .route("/models", get(list_models_openai))
         .route("/chat/completions", post(chat_completions))
+        // Anthropic's Messages API, for Claude Code and the Anthropic SDKs.
+        .route("/messages", post(messages))
         .route("/embeddings", post(embeddings_openai))
         // System One-compatible decisions (TypeSafe's Jev API shape): typed
         // answers read from a decision model's logits. Under /v1 because
@@ -1288,6 +1299,25 @@ fn build_chat_prompt(
     (prompt, stop_sequences, String::new())
 }
 
+/// How the model answering `messages` writes its answer, as llama.cpp knows
+/// its family (see [`crate::inference::AnswerFormat`]): `None` when the GGUF
+/// carries no template, and the answer is then read by our own splitter.
+fn answer_format(
+    snap: &SlotSnapshot,
+    messages: &[Value],
+    think: bool,
+) -> Option<crate::inference::AnswerFormat> {
+    let messages_json = serde_json::to_string(&template_messages(messages, None)).ok()?;
+    let template = match snap.engine.as_ref() {
+        Some(engine) => engine.apply_oai_chat_template(&messages_json, None, None, think),
+        None => snap
+            .scheduler
+            .as_ref()?
+            .apply_oai_chat_template(&messages_json, None, None, think),
+    };
+    template?.answer_format()
+}
+
 /// Format chat messages into a prompt string using the model-appropriate template.
 /// When `think` is false, suppresses Qwen3 thinking mode (ChatML only).
 fn format_chat_prompt(messages: &[Value], think: bool, model_name: &str) -> String {
@@ -1460,6 +1490,213 @@ source URL when answering.\n\n---\n\n";
         "content": format!("{preamble}{}", injections.join("\n\n---\n\n"))
     });
     messages.insert(idx, web_message);
+    messages
+}
+
+// ── Documents attached in the chat ───────────────────────────────────────────
+
+/// Characters per token assumed for a document's text. Lower than the web
+/// tool's 4: Italian, German or French prose with a model's 32k–150k
+/// vocabulary runs nearer 3, and a document that overflows the context
+/// fails the whole request, where one cut a little short loses a passage.
+const DOCUMENT_CHARS_PER_TOKEN: usize = 3;
+
+/// Tokens kept free for the answer and the chat template's own markup.
+const DOCUMENT_ANSWER_RESERVE: usize = 1024;
+
+#[derive(serde::Deserialize)]
+struct ExtractQuery {
+    /// The file's name, which tells formats apart where the bytes do not.
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// `POST /api/documents/extract?name=<file name>`, the file as the body:
+/// its text, for the chat to attach to a message (`documents` on a chat
+/// message, see [`inject_documents`]). EuLLM's own endpoint; nothing is
+/// kept on the server. See `tools::documents` for the formats and limits.
+async fn extract_document(
+    Query(q): Query<ExtractQuery>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let name = q.name.unwrap_or_default();
+    let size = body.len();
+    if size > tools::documents::MAX_DOCUMENT_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": format!(
+                "the file is {} MB; the largest accepted is {} MB",
+                size / (1024 * 1024),
+                tools::documents::MAX_DOCUMENT_BYTES / (1024 * 1024)
+            ) })),
+        ));
+    }
+    let file_name = name.clone();
+    let result = tokio::task::spawn_blocking(move || tools::documents::extract(&file_name, &body))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("the document could not be read: {e}") })),
+            )
+        })?;
+    match result {
+        Ok(doc) => {
+            let chars = doc.text.chars().count();
+            tracing::info!(
+                "Document read: {} ({} KB → {} characters{})",
+                doc.kind,
+                size / 1024,
+                chars,
+                if doc.truncated { ", cut" } else { "" }
+            );
+            Ok(Json(json!({
+                "name": name,
+                "kind": doc.kind,
+                "text": doc.text,
+                "chars": chars,
+                // About how many tokens it takes whole, by the same measure
+                // `inject_documents` uses to decide what fits.
+                "tokens": chars / DOCUMENT_CHARS_PER_TOKEN,
+                "parts": doc.parts,
+                "truncated": doc.truncated,
+            })))
+        }
+        Err(e) => {
+            tracing::info!("Document refused ({} KB): {e}", size / 1024);
+            Err((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": e }))))
+        }
+    }
+}
+
+/// The text of a message's `content`: a string, or OpenAI's array of parts.
+fn content_text(message: &Value) -> String {
+    match message.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Documents on chat messages (`"documents": [{"name", "text"}]`, an EuLLM
+/// extension the chat sends; other clients never do), written into the
+/// text of the message that carries them, ahead of what it says.
+///
+/// Every document of the conversation goes in, on every turn, as an
+/// attached image does: a follow-up question still has the contract it is
+/// about. When they do not all fit the context left after the conversation
+/// itself, `tools::documents::fit` shares the room and keeps, of each long
+/// one, the passages that best match the newest question, marked as cut.
+/// A document with no room at all is replaced by a note saying so.
+fn inject_documents(mut messages: Vec<Value>, ctx_size: u32, batch_size: usize) -> Vec<Value> {
+    struct Doc {
+        message: usize,
+        name: String,
+        text: String,
+    }
+    let mut docs: Vec<Doc> = Vec::new();
+    for (i, m) in messages.iter().enumerate() {
+        let Some(list) = m.get("documents").and_then(Value::as_array) else {
+            continue;
+        };
+        for d in list {
+            let text = d.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            if text.is_empty() {
+                continue;
+            }
+            let name = d
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or("document");
+            docs.push(Doc {
+                message: i,
+                name: name.chars().take(200).collect(),
+                text: text.to_string(),
+            });
+        }
+    }
+    if docs.is_empty() {
+        for m in &mut messages {
+            if let Some(o) = m.as_object_mut() {
+                o.remove("documents");
+            }
+        }
+        return messages;
+    }
+
+    // As the web tool: with continuous batching a slot has its share.
+    let effective_ctx = if batch_size > 1 {
+        ctx_size as usize / batch_size
+    } else {
+        ctx_size as usize
+    };
+    let conversation_chars: usize = messages.iter().map(|m| content_text(m).len()).sum();
+    let used = conversation_chars / DOCUMENT_CHARS_PER_TOKEN + DOCUMENT_ANSWER_RESERVE;
+    let budget = effective_ctx.saturating_sub(used) * DOCUMENT_CHARS_PER_TOKEN;
+    // Each document's own wrapping takes room too.
+    let budget = budget.saturating_sub(docs.len() * 200);
+
+    let query = messages
+        .iter()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        .map(content_text)
+        .unwrap_or_default();
+    let texts: Vec<&str> = docs.iter().map(|d| d.text.as_str()).collect();
+    let fitted = tools::documents::fit(&texts, &query, budget);
+    let cut = fitted.iter().filter(|(_, c)| *c).count();
+    if cut > 0 {
+        tracing::info!(
+            "Documents: {} attached, {cut} cut to fit {} characters of context",
+            docs.len(),
+            budget
+        );
+    }
+
+    let mut prefixes: HashMap<usize, String> = HashMap::new();
+    for (doc, (text, was_cut)) in docs.iter().zip(fitted) {
+        let name = doc.name.replace('"', "'");
+        let block = if text.trim().is_empty() {
+            format!(
+                "[The document \"{name}\" is attached here, but it does not fit in what is left \
+                 of this conversation's context, so its text is not included. Say so if the \
+                 question needs it.]"
+            )
+        } else if was_cut {
+            format!(
+                "<document name=\"{name}\">\n[Only the parts of this document most relevant to the \
+                 latest question are included; {} marks text left out.]\n\n{text}\n</document>",
+                tools::documents::OMITTED
+            )
+        } else {
+            format!("<document name=\"{name}\">\n{text}\n</document>")
+        };
+        let prefix = prefixes.entry(doc.message).or_default();
+        prefix.push_str(&block);
+        prefix.push_str("\n\n");
+    }
+    for (i, m) in messages.iter_mut().enumerate() {
+        let Some(o) = m.as_object_mut() else { continue };
+        o.remove("documents");
+        let Some(prefix) = prefixes.remove(&i) else {
+            continue;
+        };
+        match o.get_mut("content") {
+            Some(Value::Array(parts)) => {
+                parts.insert(0, json!({ "type": "text", "text": prefix.trim_end() }));
+            }
+            Some(Value::String(s)) => *s = format!("{prefix}{s}"),
+            _ => {
+                o.insert("content".into(), Value::String(prefix.trim_end().to_string()));
+            }
+        }
+    }
     messages
 }
 
@@ -2071,6 +2308,15 @@ async fn list_models(State(state): State<S>) -> Json<Value> {
         }));
     }
 
+    // With EULLM_ALLOWED_MODELS, the others are not offered: a request for
+    // one would be refused (`super::managed`).
+    if state.allowed_models.is_limited() {
+        models.retain(|m| {
+            m["name"]
+                .as_str()
+                .is_some_and(|n| n == super::route::AUTO || state.allowed_models.allows(n))
+        });
+    }
     Json(json!({ "models": models }))
 }
 
@@ -2145,14 +2391,247 @@ fn running_model_entry(m: &RunningModel, now: chrono::DateTime<chrono::Utc>) -> 
 
 /// `GET /api/monitor` — what the chat UI's Monitor page shows: the requests
 /// running (oldest first) and the last ones answered (newest first), and the
-/// machine's samples of the last two minutes (oldest first). The models in
-/// memory are `/api/ps`. In memory only: see [`crate::monitor`].
-async fn monitor() -> Json<Value> {
+/// machine's samples (oldest first): the last two minutes, or with
+/// `?since=<ms>` every one after that time, up to the hour kept. The models
+/// in memory are `/api/ps`; the minutes before the hour are
+/// `/api/monitor/history`. See [`crate::monitor`].
+async fn monitor(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
+    let since = q.get("since").and_then(|v| v.parse::<u64>().ok());
     let (active, history) = crate::monitor::requests();
-    let system = tokio::task::spawn_blocking(crate::monitor::system::snapshot)
+    let system = tokio::task::spawn_blocking(move || crate::monitor::system::snapshot(since))
         .await
         .unwrap_or_default();
     Json(json!({ "active": active, "history": history, "system": system }))
+}
+
+fn monitor_bad_request(message: String) -> (StatusCode, Json<Value>) {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": message })))
+}
+
+/// Whether the request may administer the Monitor's history: the admin key
+/// (`X-Admin-Key`) or an in-process grant, on top of the API's own
+/// perimeter. See [`super::admin`].
+fn monitor_admin(
+    state: &S,
+    ip: std::net::IpAddr,
+    headers: &axum::http::HeaderMap,
+    grant: Option<axum::Extension<super::admin::AdminGrant>>,
+    what: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    super::admin::require_admin(
+        &state.monitor_access,
+        ip,
+        headers,
+        grant.is_some(),
+        what,
+        "The Monitor's history is not administered over the API on this server: set \
+         EULLM_ADMIN_KEY to allow it, or use EULLM_METRICS_RETENTION_DAYS.",
+    )
+}
+
+/// `GET /api/monitor/history?from=<ms>&to=<ms>&step=<s>` — a row per minute
+/// (or per `step` seconds, rounded up to whole minutes) with the minimum, the
+/// mean and the maximum of every figure, and what happened in the range
+/// (models loaded, requests failed). `to` defaults to now and `from` to a
+/// day before it; with no `step`, one that gives at most 720 rows. Read from
+/// the days on disk: see [`crate::monitor::history`].
+async fn monitor_history(
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<crate::monitor::history::History>, (StatusCode, Json<Value>)> {
+    let number = |key: &str| -> Result<Option<u64>, (StatusCode, Json<Value>)> {
+        q.get(key)
+            .map(|v| {
+                v.trim().parse::<u64>().map_err(|_| {
+                    monitor_bad_request(format!("{key} must be a whole number, got {v:?}"))
+                })
+            })
+            .transpose()
+    };
+    let to = number("to")?.unwrap_or_else(crate::monitor::now_ms);
+    let from = number("from")?.unwrap_or(to.saturating_sub(86_400_000));
+    let step = number("step")?;
+    if from > to {
+        return Err(monitor_bad_request("from must not be after to".into()));
+    }
+    let days = u64::from(crate::monitor::history::MAX_RETENTION_DAYS) + 1;
+    if to - from > days * 86_400_000 {
+        return Err(monitor_bad_request(format!(
+            "a range of at most {days} days can be asked for"
+        )));
+    }
+    let history =
+        tokio::task::spawn_blocking(move || crate::monitor::history::store().read(from, to, step))
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
+    Ok(Json(history))
+}
+
+/// `DELETE /api/monitor/history?before=YYYY-MM-DD` — delete every day before
+/// that date (UTC), and say how many files and bytes went.
+async fn monitor_delete_history(
+    State(state): State<S>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    grant: Option<axum::Extension<super::admin::AdminGrant>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    monitor_admin(&state, addr.ip(), &headers, grant, "delete the Monitor's history")?;
+    let Some(text) = q.get("before") else {
+        return Err(monitor_bad_request(
+            "before=YYYY-MM-DD is required: the days before it are deleted".into(),
+        ));
+    };
+    let before = crate::monitor::history::parse_date(text).ok_or_else(|| {
+        monitor_bad_request(format!("before must be a date as YYYY-MM-DD, got {text:?}"))
+    })?;
+    let freed =
+        tokio::task::spawn_blocking(move || crate::monitor::history::store().delete_before(before))
+            .await
+            .unwrap_or_default();
+    tracing::info!(
+        "Monitor history: deleted {} day(s) before {before}, {} bytes, as asked by {} with the \
+         admin key",
+        freed.files,
+        freed.bytes,
+        addr.ip()
+    );
+    crate::monitor::history::event(
+        "admin",
+        format!(
+            "{} day(s) before {before} deleted ({} bytes), from {}",
+            freed.files,
+            freed.bytes,
+            addr.ip()
+        ),
+    );
+    Ok(Json(
+        json!({ "deleted_files": freed.files, "freed_bytes": freed.bytes }),
+    ))
+}
+
+/// `GET /api/monitor/storage` — where the history is kept, for how many
+/// days and why, the space each day takes and what the retention would
+/// take at that size, and whether it can be administered over the API
+/// (`admin_enabled`: `EULLM_ADMIN_KEY` is set).
+async fn monitor_storage(State(state): State<S>) -> Json<Value> {
+    let usage = tokio::task::spawn_blocking(|| crate::monitor::history::store().usage())
+        .await
+        .unwrap_or_else(|_| crate::monitor::history::store().usage());
+    let mut v = serde_json::to_value(usage).unwrap_or_else(|_| json!({}));
+    v["admin_enabled"] = json!(state.monitor_access.admin_enabled());
+    Json(v)
+}
+
+/// `PUT /api/monitor/storage {"retention_days": n}` — keep n days (1 to 366)
+/// from now on, saved in the folder so a restart keeps it; what is older is
+/// deleted at once, and the answer says what that freed.
+async fn monitor_set_storage(
+    State(state): State<S>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    grant: Option<axum::Extension<super::admin::AdminGrant>>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    monitor_admin(&state, addr.ip(), &headers, grant, "change the Monitor's retention")?;
+    let days = body
+        .get("retention_days")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| monitor_bad_request("retention_days must be a whole number".into()))?;
+    let store = crate::monitor::history::store();
+    let freed = tokio::task::spawn_blocking(move || store.set_retention(days))
+        .await
+        .map_err(|e| monitor_bad_request(e.to_string()))?
+        .map_err(monitor_bad_request)?;
+    crate::monitor::history::event(
+        "admin",
+        format!(
+            "retention set to {days} days, {} day(s) deleted ({} bytes), from {}",
+            freed.files,
+            freed.bytes,
+            addr.ip()
+        ),
+    );
+    let mut usage = serde_json::to_value(store.usage()).unwrap_or_else(|_| json!({}));
+    usage["admin_enabled"] = json!(true);
+    Ok(Json(json!({
+        "storage": usage,
+        "deleted_files": freed.files,
+        "freed_bytes": freed.bytes,
+    })))
+}
+
+/// `GET /metrics` — the Monitor in Prometheus's text format, on the API port,
+/// for a Prometheus server that brings `EULLM_METRICS_TOKEN` as a bearer
+/// token: see [`super::admin`] and [`crate::monitor::prometheus`]. Not served
+/// without the token configured.
+pub(crate) async fn prometheus_metrics(
+    State(state): State<S>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use super::admin::Refusal;
+    match state
+        .monitor_access
+        .check_metrics(addr.ip(), super::admin::bearer(&headers))
+    {
+        Ok(()) => {}
+        Err(Refusal::Disabled) => {
+            return (
+                StatusCode::NOT_FOUND,
+                "/metrics is not served: set EULLM_METRICS_TOKEN on the server, and give \
+                 Prometheus the same token as a bearer token\n",
+            )
+                .into_response();
+        }
+        Err(Refusal::Missing) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                "send EULLM_METRICS_TOKEN as Authorization: Bearer <token>\n",
+            )
+                .into_response();
+        }
+        Err(Refusal::Wrong) => {
+            tracing::warn!("/metrics: wrong token from {}", addr.ip());
+            return (StatusCode::FORBIDDEN, "wrong token\n").into_response();
+        }
+        Err(Refusal::Locked { retry_after_s }) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after_s.to_string())],
+                "too many wrong tokens from this address\n",
+            )
+                .into_response();
+        }
+    }
+    let models: Vec<String> = state
+        .models
+        .read()
+        .await
+        .by_recent_use()
+        .into_iter()
+        .map(|m| m.name.clone())
+        .collect();
+    let history_bytes =
+        tokio::task::spawn_blocking(|| crate::monitor::history::store().usage().total_bytes)
+            .await
+            .unwrap_or(0);
+    let page = crate::monitor::prometheus::render(
+        crate::monitor::system::latest().as_ref(),
+        &crate::monitor::totals(),
+        &models,
+        history_bytes,
+    );
+    (
+        [(header::CONTENT_TYPE, crate::monitor::prometheus::CONTENT_TYPE)],
+        page,
+    )
+        .into_response()
 }
 
 /// `GET /api/about` — what the chat UI's About page shows: this build, the
@@ -2179,6 +2658,9 @@ async fn about(State(state): State<S>) -> Json<Value> {
         "model_libraries": libraries,
         "audit_log": crate::audit::AuditLogger::new().log_path(),
         "api_port": state.api_port,
+        // What the start found that costs speed, for the chat to show
+        // (`inference::vulkan_check`): empty when there is nothing to say.
+        "warnings": crate::inference::vulkan_check::notices(),
         "protections": {
             "api_keys": state.api_keys.is_enabled(),
             "allowed_ips": state.ip_allowlist.describe(),
@@ -2435,6 +2917,7 @@ async fn generate_with(
                 snap.lease,
                 snap.load_duration,
                 split_thinking,
+                AnswerReader::plain(),
             ))
         } else {
             let Collected {
@@ -2494,6 +2977,7 @@ async fn generate_with(
                 snap.lease,
                 snap.load_duration,
                 split_thinking,
+                AnswerReader::plain(),
             ))
         } else {
             let tracker = crate::monitor::begin(&snap.model_name, "generate");
@@ -2615,6 +3099,7 @@ async fn chat_with(
         &state.web_policy,
     )
     .await;
+    let messages = inject_documents(messages, state.ctx_size, state.batch_size);
 
     // ── Attachments ────────────────────────────────────────────────────
     // A conversation carrying any goes through the sequential mtmd path,
@@ -2651,26 +3136,64 @@ async fn chat_with(
         media_as_notes(messages, &media)
     };
 
+    // The request's tools, in the OpenAI shape Ollama also uses: with them,
+    // the prompt is the model's own template given the whole conversation
+    // and the tools, and the answer is parsed for calls, as on
+    // `/v1/chat/completions` (see `chat_with_tools`).
+    let tools_json = request_tools(&body);
+
     #[cfg(feature = "multimodal")]
     if let Some(reader) = projector {
         let sp = parse_generate_params(&body);
         // Parsed here rather than reused from the text path below: the
         // multimodal branch returns before that code runs.
         let mm_think = body.get("think").and_then(|v| v.as_bool()).unwrap_or(true);
-        let marked = with_media_markers(
-            &messages,
-            &media.per_message,
-            llama_cpp_2::mtmd::mtmd_default_marker(),
-        );
-        let pairs: Vec<(&str, &str)> = marked
-            .iter()
-            .map(|(role, content)| (role.as_str(), content.as_str()))
-            .collect();
-        let rendered = match &reader {
-            MediaReader::Engine(engine) => engine.apply_jinja_chat_template(&pairs, mm_think),
-            MediaReader::Scheduler(sched) => sched.apply_jinja_chat_template(&pairs, mm_think),
+        let marker = llama_cpp_2::mtmd::mtmd_default_marker();
+        let oai_template = tools_json.as_deref().and_then(|tools| {
+            let messages_json = serde_json::to_string(&template_messages(
+                &messages,
+                Some((&media.per_message, marker)),
+            ))
+            .ok()?;
+            match &reader {
+                MediaReader::Engine(engine) => {
+                    engine.apply_oai_chat_template(&messages_json, Some(tools), None, mm_think)
+                }
+                MediaReader::Scheduler(sched) => {
+                    sched.apply_oai_chat_template(&messages_json, Some(tools), None, mm_think)
+                }
+            }
+        });
+        if tools_json.is_some() && oai_template.is_none() {
+            tracing::warn!(
+                "tools requested but the model has no embedded chat template; proceeding without tools"
+            );
+        }
+        let (mm_prompt, mm_stops, mm_prefix) = match &oai_template {
+            Some(tmpl) => (tmpl.prompt.clone(), Vec::new(), String::new()),
+            None => {
+                let marked = with_media_markers(&messages, &media.per_message, marker);
+                let pairs: Vec<(&str, &str)> = marked
+                    .iter()
+                    .map(|(role, content)| (role.as_str(), content.as_str()))
+                    .collect();
+                let rendered = match &reader {
+                    MediaReader::Engine(engine) => {
+                        engine.apply_jinja_chat_template(&pairs, mm_think)
+                    }
+                    MediaReader::Scheduler(sched) => {
+                        sched.apply_jinja_chat_template(&pairs, mm_think)
+                    }
+                };
+                multimodal_chat_prompt(rendered, &pairs, mm_think)
+            }
         };
-        let (mm_prompt, mm_stops, mm_prefix) = multimodal_chat_prompt(rendered, &pairs, mm_think);
+        let mm_answer_format = if oai_template.is_none() {
+            answer_format(&snap, &messages, mm_think)
+        } else {
+            None
+        };
+        let mm_answer_prefix = mm_prefix.clone();
         let mm_request = GenerateRequest {
             prompt: mm_prompt,
             max_tokens: sp.max_tokens,
@@ -2689,8 +3212,13 @@ async fn chat_with(
             // generation. See `multimodal_chat_prompt`.
             stop_sequences: mm_stops,
             // think-aware, like the text path: a model that can be asked not to
-            // think can also emit a think tag that has to be stripped.
-            filter_sequences: crate::inference::default_filters(mm_think),
+            // think can also emit a think tag that has to be stripped. With
+            // tools nothing is: the format-aware parser reads the raw output.
+            filter_sequences: if oai_template.is_some() {
+                Vec::new()
+            } else {
+                crate::inference::default_filters(mm_think)
+            },
             grammar: None,
             cache_prompt: sp.cache_prompt,
             response_prefix: mm_prefix,
@@ -2704,6 +3232,19 @@ async fn chat_with(
             }
         };
         let rx = crate::monitor::watch(rx, &snap.model_name, "chat");
+        if let Some(tmpl) = oai_template {
+            return chat_with_tools(
+                rx,
+                tmpl,
+                model,
+                audit,
+                snap.lease,
+                snap.load_duration,
+                split_thinking,
+                is_streaming(&body),
+            )
+            .await;
+        }
         if is_streaming(&body) {
             return Ok(ndjson_stream_response(
                 rx,
@@ -2713,6 +3254,7 @@ async fn chat_with(
                 snap.lease,
                 snap.load_duration,
                 split_thinking,
+                AnswerReader::new(mm_answer_format, &mm_answer_prefix),
             ));
         }
         let Collected {
@@ -2740,7 +3282,7 @@ async fn chat_with(
             json!({
                 "model": model,
                 "created_at": chrono::Utc::now().to_rfc3339(),
-                "message": chat_message(text, split_thinking),
+                "message": chat_message(text, split_thinking, mm_answer_format, &mm_answer_prefix),
                 "done": true,
                 "done_reason": stop_reason.as_api_str(),
                 "total_duration": duration_ms * 1_000_000 + nanos(snap.load_duration),
@@ -2757,8 +3299,32 @@ async fn chat_with(
 
     let think = body.get("think").and_then(|v| v.as_bool()).unwrap_or(true);
     let model_name_ref: &str = &model;
-    let (prompt, stop_sequences, response_prefix) =
-        build_chat_prompt(&snap, &messages, think, model_name_ref);
+    let oai_template = tools_json.as_deref().and_then(|tools| {
+        let messages_json = serde_json::to_string(&template_messages(&messages, None)).ok()?;
+        if let Some(engine) = snap.engine.as_ref() {
+            engine.apply_oai_chat_template(&messages_json, Some(tools), None, think)
+        } else {
+            snap.scheduler
+                .as_ref()?
+                .apply_oai_chat_template(&messages_json, Some(tools), None, think)
+        }
+    });
+    if tools_json.is_some() && oai_template.is_none() {
+        tracing::warn!(
+            "tools requested but the model has no embedded chat template; proceeding without tools"
+        );
+    }
+    let (prompt, stop_sequences, response_prefix) = match &oai_template {
+        Some(tmpl) => (tmpl.prompt.clone(), Vec::new(), String::new()),
+        None => build_chat_prompt(&snap, &messages, think, model_name_ref),
+    };
+    // How the answer is read, when it is not the tool path's.
+    let answer_format = if oai_template.is_none() {
+        answer_format(&snap, &messages, think)
+    } else {
+        None
+    };
+    let answer_prefix = response_prefix.clone();
     let sp = parse_generate_params(&body);
     let grammar = parse_format_grammar(&body);
 
@@ -2776,12 +3342,36 @@ async fn chat_with(
         stop_sequences,
         // think-aware: with think:false a think tag in the OUTPUT is
         // spurious, since the prompt already carries a closed empty block.
-        filter_sequences: crate::inference::default_filters(think),
+        // With tools nothing is filtered: the parser needs the raw output.
+        filter_sequences: if oai_template.is_some() {
+            Vec::new()
+        } else {
+            crate::inference::default_filters(think)
+        },
         grammar,
         raw: false,
         cache_prompt: sp.cache_prompt,
         response_prefix,
     };
+
+    if let Some(tmpl) = oai_template {
+        let rx = match snap.scheduler.as_ref() {
+            Some(sched) => sched.try_submit(request)?,
+            None => sequential_to_channel(Arc::clone(snap.engine.as_ref().unwrap()), request),
+        };
+        let rx = crate::monitor::watch(rx, &snap.model_name, "chat");
+        return chat_with_tools(
+            rx,
+            tmpl,
+            model,
+            audit,
+            snap.lease,
+            snap.load_duration,
+            split_thinking,
+            is_streaming(&body),
+        )
+        .await;
+    }
 
     if let Some(ref sched) = snap.scheduler {
         let rx = sched.try_submit(request)?;
@@ -2796,6 +3386,7 @@ async fn chat_with(
                 snap.lease,
                 snap.load_duration,
                 split_thinking,
+                AnswerReader::new(answer_format.clone(), &answer_prefix),
             ))
         } else {
             let Collected {
@@ -2825,7 +3416,7 @@ async fn chat_with(
                 json!({
                     "model": model,
                     "created_at": chrono::Utc::now().to_rfc3339(),
-                    "message": chat_message(text, split_thinking),
+                    "message": chat_message(text, split_thinking, answer_format, &answer_prefix),
                     "done": true,
                     "done_reason": stop_reason.as_api_str(),
                     "total_duration": duration_ms * 1_000_000 + nanos(snap.load_duration),
@@ -2853,6 +3444,7 @@ async fn chat_with(
                 snap.lease,
                 snap.load_duration,
                 split_thinking,
+                AnswerReader::new(answer_format.clone(), &answer_prefix),
             ))
         } else {
             let tracker = crate::monitor::begin(&snap.model_name, "chat");
@@ -2888,7 +3480,7 @@ async fn chat_with(
                 json!({
                     "model": model,
                     "created_at": chrono::Utc::now().to_rfc3339(),
-                    "message": chat_message(result.text, split_thinking),
+                    "message": chat_message(result.text, split_thinking, answer_format, &answer_prefix),
                     "done": true,
                     "done_reason": result.stop_reason.as_api_str(),
                     "total_duration": result.duration_ms * 1_000_000 + nanos(snap.load_duration),
@@ -3193,6 +3785,16 @@ async fn list_models_openai(State(state): State<S>) -> Json<Value> {
         }));
     }
 
+    // As on `/api/tags`: only what a request may name.
+    if state.allowed_models.is_limited() {
+        let allowed = |v: &Value, key: &str| {
+            v[key]
+                .as_str()
+                .is_some_and(|n| n == super::route::AUTO || state.allowed_models.allows(n))
+        };
+        data.retain(|m| allowed(m, "id"));
+        models.retain(|m| allowed(m, "name") || allowed(m, "id") || allowed(m, "model"));
+    }
     Json(json!({ "object": "list", "data": data, "models": models }))
 }
 
@@ -3256,6 +3858,7 @@ async fn chat_completions_with(
         &state.web_policy,
     )
     .await;
+    let messages = inject_documents(messages, state.ctx_size, state.batch_size);
 
     // `think`, `chat_template_kwargs.enable_thinking` or `reasoning_effort`:
     // see `thinking::openai_think`.
@@ -3309,6 +3912,13 @@ async fn chat_completions_with(
         Some(tmpl) => (tmpl.prompt.clone(), Vec::new(), String::new()),
         None => build_chat_prompt(&snap, &messages, think, model_name_ref),
     };
+    // How the answer is read, when it is not the tool path's.
+    let answer_format = if oai_template.is_none() {
+        answer_format(&snap, &messages, think)
+    } else {
+        None
+    };
+    let answer_prefix = response_prefix.clone();
     let sp = parse_chat_completions_params(&body);
     let grammar = parse_format_grammar(&body);
 
@@ -3339,21 +3949,23 @@ async fn chat_completions_with(
         response_prefix,
     };
 
-    // ── Tool calling (issue #334): buffered, format-aware path ──────────
+    // ── Tool calling (issue #334): format-aware path ────────────────────
     // Structured tool_calls only exist once the output is complete and
     // parsed, and a client that asked for tools cannot act on half a call
-    // anyway, so this path always buffers the full generation. A streaming
-    // request still gets an SSE response — one delta carrying the whole
-    // parsed message, then the finish chunk — which is valid OpenAI
-    // streaming, just coarse.
+    // anyway. Streamed, the reasoning and the text go out as the model
+    // writes them, read in its format as on the plain path, and the calls
+    // once the output is parsed (`stream_tool_answer_sse`).
     if let Some(tmpl) = oai_template {
         let rx = if let Some(ref sched) = snap.scheduler {
             sched.try_submit(request)?
         } else {
             sequential_to_channel(Arc::clone(snap.engine.as_ref().unwrap()), request)
         };
-        let rx = rx;
         let rx = crate::monitor::watch(rx, &snap.model_name, "chat.completions");
+        if is_streaming(&body) {
+            let stream = stream_tool_answer_sse(rx, model, tmpl, audit, snap.lease);
+            return Ok(Sse::new(stream).into_response());
+        }
         let Collected {
             text,
             tokens_generated,
@@ -3377,46 +3989,7 @@ async fn chat_completions_with(
             &stats,
         );
 
-        let (message, called_tools) = match tmpl.parse_output(&text) {
-            Some(mut parsed) => {
-                // A template parser that left the reasoning in the answer
-                // (Gemma 4's `<|channel>thought`): taken apart here, as the
-                // plain path does.
-                if parsed.reasoning_content.is_none() {
-                    let (reasoning, content) = super::thinking::split(&parsed.content);
-                    parsed.reasoning_content = reasoning;
-                    parsed.content = content;
-                }
-                let mut message = json!({ "role": "assistant" });
-                message["content"] =
-                    if parsed.content.is_empty() && !parsed.tool_calls.is_empty() {
-                        Value::Null
-                    } else {
-                        Value::String(parsed.content)
-                    };
-                if let Some(reasoning) = parsed.reasoning_content {
-                    message["reasoning_content"] = Value::String(reasoning);
-                }
-                let called = !parsed.tool_calls.is_empty();
-                if called {
-                    message["tool_calls"] = parsed
-                        .tool_calls
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, call)| {
-                            json!({
-                                "id": call.id.unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4().simple())),
-                                "index": i,
-                                "type": "function",
-                                "function": { "name": call.name, "arguments": call.arguments },
-                            })
-                        })
-                        .collect();
-                }
-                (message, called)
-            }
-            None => (openai_message(text), false),
-        };
+        let (message, called_tools) = tool_answer_message(&tmpl, text, stop_reason);
         let finish_reason = if called_tools {
             "tool_calls"
         } else {
@@ -3429,18 +4002,6 @@ async fn chat_completions_with(
         });
         let timings = openai_timings(tokens_prompt, tokens_generated, &stats);
 
-        if is_streaming(&body) {
-            let stream = buffered_message_sse(
-                model,
-                message,
-                finish_reason.to_string(),
-                usage,
-                timings,
-                snap.lease,
-                audit,
-            );
-            return Ok(Sse::new(stream).into_response());
-        }
         return Ok(Json(audit.extended(json!({
             "id": format!("chatcmpl-{}", uuid::Uuid::new_v4()),
             "object": "chat.completion",
@@ -3469,6 +4030,7 @@ async fn chat_completions_with(
                 audit,
                 snap.lease,
                 snap.load_duration,
+                AnswerReader::new(answer_format.clone(), &answer_prefix),
             );
             Ok(Sse::new(stream).into_response())
         } else {
@@ -3502,7 +4064,7 @@ async fn chat_completions_with(
                 "model": model,
                 "choices": [{
                     "index": 0,
-                    "message": openai_message(text),
+                    "message": openai_message(text, answer_format, &answer_prefix),
                     "finish_reason": stop_reason.as_api_str()
                 }],
                 "usage": {
@@ -3527,6 +4089,7 @@ async fn chat_completions_with(
                 audit,
                 snap.lease,
                 snap.load_duration,
+                AnswerReader::new(answer_format.clone(), &answer_prefix),
             );
             Ok(Sse::new(stream).into_response())
         } else {
@@ -3566,7 +4129,7 @@ async fn chat_completions_with(
                 "model": model,
                 "choices": [{
                     "index": 0,
-                    "message": openai_message(result.text),
+                    "message": openai_message(result.text, answer_format, &answer_prefix),
                     "finish_reason": result.stop_reason.as_api_str()
                 }],
                 "usage": {
@@ -3581,50 +4144,434 @@ async fn chat_completions_with(
     }
 }
 
+/// `/v1/messages`: Anthropic's Messages API, translated to and answered by
+/// `/v1/chat/completions` (see `super::anthropic`). Errors go out in
+/// Anthropic's shape, which its clients read.
+///
+/// Streamed, the events start at once with `message_start`, a `ping` every
+/// [`MESSAGES_PING_SECS`] follows while the prompt is read, and the answer
+/// goes out as the model writes it: `/v1/chat/completions` is asked
+/// streamed, and its chunks become Anthropic's events
+/// (`anthropic::StreamTranslator`). Claude Code gives up on a stream that
+/// stays silent: on Qwen3.8-27B an answer writing a small game (22,844
+/// tokens read, up to 8,192 written at about 30 tokens/s) sent nothing for
+/// five minutes, and Claude Code reported an API error and asked again from
+/// scratch (27-11-2026); in 0.10.20 the pings kept it waiting, 17 minutes,
+/// with nothing to show (28-11-2026). A streamed answer gets no `x-eullm-*`
+/// route headers: they are known only once it is answered, after the
+/// headers have gone.
+async fn messages(
+    State(state): State<S>,
+    axum::Extension(identity): axum::Extension<super::Identity>,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    use super::anthropic;
+    use futures_util::StreamExt;
+    let mut chat = match anthropic::to_chat_completions(&body) {
+        Ok(chat) => chat,
+        Err(why) => return MessagesError::new(StatusCode::BAD_REQUEST, why).into_response(),
+    };
+    let model = body["model"].as_str().unwrap_or_default().to_string();
+    if !is_streaming(&body) {
+        return match answer_message(state, identity, chat, model).await {
+            Ok((message, headers)) => {
+                let mut response = Json(message).into_response();
+                response.headers_mut().extend(headers);
+                response
+            }
+            Err(e) => e.into_response(),
+        };
+    }
+    chat["stream"] = Value::Bool(true);
+    let task = tokio::spawn(start_message_stream(state, identity, chat));
+    // A client that goes away stops the generation with it: the task while
+    // the request waits for the model, the chunks' stream once it answers.
+    let abort = AbortOnDrop(task.abort_handle());
+    let event = |name: &str, data: Value| {
+        Ok::<_, std::convert::Infallible>(Event::default().event(name).data(data.to_string()))
+    };
+    let stream = async_stream::stream! {
+        let _abort = abort;
+        let mut task = task;
+        yield event("message_start", anthropic::start_event(&model));
+        let mut ping = tokio::time::interval(std::time::Duration::from_secs(MESSAGES_PING_SECS));
+        ping.tick().await;
+        let outcome = loop {
+            tokio::select! {
+                outcome = &mut task => break outcome,
+                _ = ping.tick() => yield event("ping", serde_json::json!({ "type": "ping" })),
+            }
+        };
+        let mut chunks = match outcome {
+            Ok(Ok(response)) => response.into_body().into_data_stream(),
+            Ok(Err(e)) => {
+                yield event("error", anthropic::error(e.status.as_u16(), &e.message));
+                return;
+            }
+            Err(e) => {
+                yield event("error", anthropic::error(500, &e.to_string()));
+                return;
+            }
+        };
+        let mut translator = anthropic::StreamTranslator::default();
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            tokio::select! {
+                next = chunks.next() => match next {
+                    Some(Ok(bytes)) => {
+                        pending.extend_from_slice(&bytes);
+                        for data in take_sse_data(&mut pending) {
+                            let Ok(chunk) = serde_json::from_str::<Value>(&data) else {
+                                continue;
+                            };
+                            if let Some(e) = chunk.get("error") {
+                                let message = e.as_str().map_or_else(|| e.to_string(), str::to_string);
+                                yield event("error", anthropic::error(500, &message));
+                                return;
+                            }
+                            for (name, data) in translator.chunk(&chunk) {
+                                yield event(name, data);
+                            }
+                        }
+                    }
+                    Some(Err(e)) => {
+                        yield event("error", anthropic::error(500, &e.to_string()));
+                        return;
+                    }
+                    None => break,
+                },
+                _ = ping.tick() => yield event("ping", serde_json::json!({ "type": "ping" })),
+            }
+        }
+        for (name, data) in translator.finish() {
+            yield event(name, data);
+        }
+    };
+    Sse::new(stream).into_response()
+}
+
+/// The `data` of each whole event in `pending`, the bytes of an SSE stream
+/// so far, taken out of it; an event cut between two reads stays for the
+/// next. `[DONE]` is left out.
+fn take_sse_data(pending: &mut Vec<u8>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Some(end) = pending.windows(2).position(|w| w == b"\n\n") {
+        let event: Vec<u8> = pending.drain(..end + 2).collect();
+        let event = String::from_utf8_lossy(&event);
+        let data: Vec<&str> = event
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(|d| d.strip_prefix(' ').unwrap_or(d))
+            .collect();
+        if !data.is_empty() && data != ["[DONE]"] {
+            out.push(data.join("\n"));
+        }
+    }
+    out
+}
+
+/// A streamed `/v1/messages` request, in the shape `/v1/chat/completions`
+/// takes, asked there: the stream of its chunks, or why it was refused.
+async fn start_message_stream(
+    state: S,
+    identity: super::Identity,
+    chat: Value,
+) -> Result<axum::response::Response, MessagesError> {
+    let response = answer_routed(
+        state,
+        identity,
+        chat,
+        StreamFormat::OpenAI,
+        chat_completions_with,
+    )
+    .await
+    .map_err(|refusal| MessagesError {
+        retry_after_secs: refusal.retry_after_secs,
+        ..MessagesError::of(refusal.status, &refusal.body.0)
+    })?;
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap_or_default();
+    let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Err(MessagesError::of(status, &answer))
+}
+
+/// How often a streamed `/v1/messages` answer sends a `ping` while it is
+/// generated, as Anthropic's API does, so that a client sees a live stream.
+const MESSAGES_PING_SECS: u64 = 10;
+
+/// Aborts a task when dropped: the stream of a client that went away.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Why `/v1/messages` could not answer, sent in Anthropic's shape.
+struct MessagesError {
+    status: StatusCode,
+    message: String,
+    retry_after_secs: Option<u64>,
+}
+
+impl MessagesError {
+    fn new(status: StatusCode, message: String) -> Self {
+        Self {
+            status,
+            message,
+            retry_after_secs: None,
+        }
+    }
+
+    /// The text of an error answer of the other endpoints, `{"error": ...}`.
+    fn of(status: StatusCode, answer: &Value) -> Self {
+        let message = match &answer["error"] {
+            Value::String(text) => text.clone(),
+            Value::Null => "the request failed".to_string(),
+            other => other.to_string(),
+        };
+        Self::new(status, message)
+    }
+}
+
+impl IntoResponse for MessagesError {
+    fn into_response(self) -> axum::response::Response {
+        let answer = super::anthropic::error(self.status.as_u16(), &self.message);
+        let mut response = (self.status, Json(answer)).into_response();
+        if let Some(secs) = self.retry_after_secs {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, axum::http::HeaderValue::from(secs));
+        }
+        response
+    }
+}
+
+/// A `/v1/messages` request, already in the shape `/v1/chat/completions`
+/// takes, answered there and translated back: the message, and the route
+/// headers of `"model": "auto"`.
+async fn answer_message(
+    state: S,
+    identity: super::Identity,
+    chat: Value,
+    model: String,
+) -> Result<(Value, axum::http::HeaderMap), MessagesError> {
+    let response = answer_routed(
+        state,
+        identity,
+        chat,
+        StreamFormat::OpenAI,
+        chat_completions_with,
+    )
+    .await
+    .map_err(|refusal| MessagesError {
+        retry_after_secs: refusal.retry_after_secs,
+        ..MessagesError::of(refusal.status, &refusal.body.0)
+    })?;
+    let (parts, answer) = response.into_parts();
+    let bytes = axum::body::to_bytes(answer, usize::MAX)
+        .await
+        .map_err(|e| MessagesError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if !parts.status.is_success() {
+        return Err(MessagesError::of(parts.status, &answer));
+    }
+    let model = answer["model"].as_str().unwrap_or(&model);
+    let message = super::anthropic::from_chat_completion(&answer, model);
+    // The route `"model": "auto"` took, as on /v1/chat/completions.
+    let mut headers = axum::http::HeaderMap::new();
+    for (name, value) in &parts.headers {
+        if name.as_str().starts_with("x-eullm") {
+            headers.insert(name.clone(), value.clone());
+        }
+    }
+    Ok((message, headers))
+}
+
 // ── Streaming helpers ────────────────────────────────────────────────────────
 
-/// SSE for the buffered tool-calling path: the whole parsed message as one
-/// delta chunk, then a finish chunk with usage, then `[DONE]`. Coarse but
-/// valid OpenAI streaming — structured tool calls cannot be streamed
-/// incrementally without the format-aware incremental parser, which is
-/// separate future work.
+/// SSE of an answer on the tool path: its reasoning and its text as the
+/// model writes them, read in the model's format at each piece as on the
+/// plain path ([`AnswerReader`]), then its tool calls, once the output is
+/// complete and parsed, one delta with each call whole, and the finish chunk
+/// with usage. Until 0.10.20 the whole answer was generated first and sent
+/// as one delta: a client with tools (Claude Code, OpenCode) saw nothing for
+/// as long as the model wrote, 17 minutes for a small game on Qwen3.8-27B
+/// (28-11-2026).
 ///
 /// The stream holds `lease` until it ends, so the model counts as in use for
 /// the whole response — as it does in the other stream helpers.
-fn buffered_message_sse(
+fn stream_tool_answer_sse(
+    mut rx: mpsc::Receiver<StreamEvent>,
     model: String,
-    message: Value,
-    finish_reason: String,
-    usage: Value,
-    timings: Value,
-    lease: Lease,
+    tmpl: crate::inference::DynamicOaiTemplate,
     audit: AuditCtx,
+    lease: Lease,
 ) -> impl Stream<Item = Result<Event, std::convert::Infallible>> {
-    let created = chrono::Utc::now().timestamp();
-    let completion_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
-    let last = audit.extended(json!({
-        "id": completion_id,
-        "object": "chat.completion.chunk",
-        "created": created,
-        "model": model,
-        "choices": [{ "index": 0, "delta": {}, "finish_reason": finish_reason }],
-        "usage": usage,
-        "timings": timings,
-    }));
     async_stream::stream! {
         let _lease = lease;
-        yield Ok(Event::default().data(
+        let completion_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
+        let chunk = |delta: Value| {
             json!({
                 "id": completion_id,
                 "object": "chat.completion.chunk",
-                "created": created,
+                "created": chrono::Utc::now().timestamp(),
                 "model": model,
-                "choices": [{ "index": 0, "delta": message, "finish_reason": Value::Null }],
+                "choices": [{ "index": 0, "delta": delta, "finish_reason": Value::Null }],
             })
-            .to_string(),
-        ));
-        yield Ok(Event::default().data(last.to_string()));
-        yield Ok(Event::default().data("[DONE]"));
+        };
+        // The template's parser was built for the prompt as rendered, which
+        // the answer follows with nothing before it.
+        let mut reader = Some(AnswerReader::new(tmpl.answer_format(), ""));
+        let mut text = String::new();
+        // Some of the answer's text has gone out.
+        let mut streamed_text = false;
+        while let Some(event) = rx.recv().await {
+            match event {
+                StreamEvent::Token(piece) => {
+                    text.push_str(&piece);
+                    let parts = reader.as_mut().map(|r| r.push(&piece)).unwrap_or_default();
+                    for part in parts {
+                        streamed_text |= matches!(&part, Part::Content(t) if !t.trim().is_empty());
+                        let data = format_part_event(&part, &model, &completion_id, StreamFormat::OpenAI);
+                        yield Ok(Event::default().data(data.to_string()));
+                    }
+                }
+                StreamEvent::Done { tokens_generated, tokens_prompt, duration_ms, stop_reason, stats } => {
+                    for part in reader.take().map(AnswerReader::finish).unwrap_or_default() {
+                        streamed_text |= matches!(&part, Part::Content(t) if !t.trim().is_empty());
+                        let data = format_part_event(&part, &model, &completion_id, StreamFormat::OpenAI);
+                        yield Ok(Event::default().data(data.to_string()));
+                    }
+                    audit.log(&model, StreamFormat::OpenAI, tokens_prompt, tokens_generated, duration_ms, &stats);
+                    let (message, called_tools) =
+                        tool_answer_message(&tmpl, std::mem::take(&mut text), stop_reason);
+                    // A reasoning given as the answer (see `tool_answer_message`)
+                    // went out as reasoning: it goes out again as the answer.
+                    if !streamed_text
+                        && let Some(content) = message["content"].as_str().filter(|c| !c.is_empty())
+                    {
+                        let data = chunk(json!({ "content": content }));
+                        yield Ok(Event::default().data(data.to_string()));
+                    }
+                    if called_tools {
+                        let data = chunk(json!({ "tool_calls": message["tool_calls"] }));
+                        yield Ok(Event::default().data(data.to_string()));
+                    }
+                    let mut last = chunk(json!({}));
+                    last["choices"][0]["finish_reason"] = json!(if called_tools {
+                        "tool_calls"
+                    } else {
+                        stop_reason.as_api_str()
+                    });
+                    last["usage"] = json!({
+                        "prompt_tokens": tokens_prompt,
+                        "completion_tokens": tokens_generated,
+                        "total_tokens": tokens_prompt + tokens_generated,
+                    });
+                    last["timings"] = openai_timings(tokens_prompt, tokens_generated, &stats);
+                    yield Ok(Event::default().data(audit.extended(last).to_string()));
+                    yield Ok(Event::default().data("[DONE]"));
+                    break;
+                }
+                StreamEvent::Error(msg) => {
+                    yield Ok(Event::default().data(json!({ "error": msg }).to_string()));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// The message of an answer on the tool path: `text`, the model's whole
+/// output, parsed in its format (`DynamicOaiTemplate::parse_output`), and
+/// whether it called tools. Text no parse reads is the answer as it is.
+///
+/// An answer that ended on its own (`stop`, not cut by the token limit) with
+/// reasoning and nothing else gives its reasoning as its text too: the model
+/// wrote its answer without closing its reasoning first, and the client
+/// would show nothing. Seen on Qwen3.8-Flash-Next IQ2_XS in OpenCode
+/// (28-11-2026): 4,316 tokens in 78 seconds, an analysis of a program asked
+/// for, all 14,488 bytes of it reasoning, and OpenCode ended the turn blank.
+fn tool_answer_message(
+    tmpl: &crate::inference::DynamicOaiTemplate,
+    text: String,
+    stop_reason: StopReason,
+) -> (Value, bool) {
+    match tmpl.parse_output(&text) {
+        Some(mut parsed) => {
+            // A template parser that left the reasoning in the answer
+            // (Gemma 4's `<|channel>thought`): taken apart here, as the
+            // plain path does.
+            if parsed.reasoning_content.is_none() {
+                let (reasoning, content) = super::thinking::split(&parsed.content);
+                parsed.reasoning_content = reasoning;
+                parsed.content = content;
+            }
+            let mut message = json!({ "role": "assistant" });
+            message["content"] = if parsed.content.is_empty() && !parsed.tool_calls.is_empty() {
+                Value::Null
+            } else {
+                Value::String(parsed.content)
+            };
+            if let Some(reasoning) = parsed.reasoning_content {
+                message["reasoning_content"] = Value::String(reasoning);
+            }
+            let called = !parsed.tool_calls.is_empty();
+            if !called
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|c| c.trim().is_empty())
+            {
+                // A client with tools waits for a call or an answer and gets
+                // neither: OpenCode ends the turn with only the reasoning shown.
+                let reasoning = message["reasoning_content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                if stop_reason == StopReason::Stop && !reasoning.trim().is_empty() {
+                    tracing::warn!(
+                        "an answer to a request with tools has no text and no tool call, only {} \
+                         bytes of reasoning: the reasoning is given as its text",
+                        reasoning.len()
+                    );
+                    message["content"] = Value::String(reasoning);
+                    if let Some(fields) = message.as_object_mut() {
+                        fields.remove("reasoning_content");
+                    }
+                } else {
+                    tracing::warn!(
+                        "an answer to a request with tools has no text and no tool call, only {} \
+                         bytes of reasoning ({})",
+                        reasoning.len(),
+                        stop_reason.as_api_str()
+                    );
+                }
+            }
+            if called {
+                message["tool_calls"] = parsed
+                    .tool_calls
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, call)| {
+                        json!({
+                            "id": call.id.unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4().simple())),
+                            "index": i,
+                            "type": "function",
+                            "function": { "name": call.name, "arguments": call.arguments },
+                        })
+                    })
+                    .collect();
+            }
+            (message, called)
+        }
+        None => (openai_message(text, None, ""), false),
     }
 }
 
@@ -3738,13 +4685,14 @@ fn stream_from_channel_sse(
     audit: AuditCtx,
     lease: Lease,
     load_duration: std::time::Duration,
+    reader: AnswerReader,
 ) -> impl Stream<Item = Result<Event, std::convert::Infallible>> {
     async_stream::stream! {
         let _lease = lease;
         let completion_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
         // The OpenAI stream carries the reasoning apart, in
         // `delta.reasoning_content` (see `super::thinking`).
-        let mut splitter = matches!(format, StreamFormat::OpenAI).then(ThinkingSplitter::new);
+        let mut splitter = Some(reader);
 
         while let Some(event) = rx.recv().await {
             match event {
@@ -3761,7 +4709,7 @@ fn stream_from_channel_sse(
                 StreamEvent::Done { tokens_generated, tokens_prompt, duration_ms, stop_reason, stats } => {
                     // What the splitter still held: the end of the answer, or
                     // of reasoning the token budget cut short.
-                    for part in splitter.take().map(ThinkingSplitter::finish).unwrap_or_default() {
+                    for part in splitter.take().map(AnswerReader::finish).unwrap_or_default() {
                         let data = format_part_event(&part, &model, &completion_id, format);
                         yield Ok(Event::default().data(data.to_string()));
                     }
@@ -3801,6 +4749,7 @@ fn stream_from_channel_sse(
 /// The stream holds `lease` until it ends, as `stream_from_channel_sse` does.
 /// `split_thinking`: the request asked for the reasoning apart (`think`, see
 /// [`super::thinking`]), so it streams as `thinking` beside the answer.
+#[allow(clippy::too_many_arguments)]
 fn ndjson_stream_response(
     mut rx: mpsc::Receiver<StreamEvent>,
     model: String,
@@ -3809,11 +4758,15 @@ fn ndjson_stream_response(
     lease: Lease,
     load_duration: std::time::Duration,
     split_thinking: bool,
+    reader: AnswerReader,
 ) -> axum::response::Response {
     let stream = async_stream::stream! {
         let _lease = lease;
         let completion_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
-        let mut splitter = split_thinking.then(ThinkingSplitter::new);
+        let mut splitter = Some(reader);
+        // Not asked apart: the reasoning stays in the answer, in `<think>`
+        // tags whatever the model's own markers were.
+        let mut inline = (!split_thinking).then(InlineThinking::default);
 
         while let Some(event) = rx.recv().await {
             match event {
@@ -3821,6 +4774,10 @@ fn ndjson_stream_response(
                     let parts = match splitter.as_mut() {
                         Some(splitter) => splitter.push(&piece),
                         None => vec![Part::Content(piece)],
+                    };
+                    let parts = match inline.as_mut() {
+                        Some(inline) => inline.map(parts),
+                        None => parts,
                     };
                     for part in parts {
                         let data = format_part_event(&part, &model, &completion_id, format);
@@ -3832,7 +4789,12 @@ fn ndjson_stream_response(
                 StreamEvent::Done { tokens_generated, tokens_prompt, duration_ms, stop_reason, stats } => {
                     // What the splitter still held: the end of the answer, or
                     // of reasoning the token budget cut short.
-                    for part in splitter.take().map(ThinkingSplitter::finish).unwrap_or_default() {
+                    let mut rest = splitter.take().map(AnswerReader::finish).unwrap_or_default();
+                    if let Some(inline) = inline.as_mut() {
+                        rest = inline.map(rest);
+                        rest.extend(inline.close());
+                    }
+                    for part in rest {
                         let data = format_part_event(&part, &model, &completion_id, format);
                         let mut line = data.to_string();
                         line.push('\n');
@@ -3906,8 +4868,12 @@ fn format_part_event(part: &Part, model: &str, completion_id: &str, format: Stre
 
 /// `/v1/chat/completions`' `message`: the answer, and its reasoning apart in
 /// `reasoning_content` when it had any (see [`super::thinking`]).
-fn openai_message(text: String) -> Value {
-    let (reasoning, content) = super::thinking::split(&text);
+fn openai_message(
+    text: String,
+    format: Option<crate::inference::AnswerFormat>,
+    prefix: &str,
+) -> Value {
+    let (reasoning, content) = super::thinking::read(format, prefix, &text);
     let mut message = json!({ "role": "assistant", "content": content });
     if let Some(reasoning) = reasoning {
         message["reasoning_content"] = Value::String(reasoning);
@@ -3917,11 +4883,17 @@ fn openai_message(text: String) -> Value {
 
 /// `/api/chat`'s `message`: the answer, and its reasoning in `thinking` when
 /// the request asked for that apart (`think`, see [`super::thinking`]).
-fn chat_message(text: String, split_thinking: bool) -> Value {
+fn chat_message(
+    text: String,
+    split_thinking: bool,
+    format: Option<crate::inference::AnswerFormat>,
+    prefix: &str,
+) -> Value {
+    let (thinking, content) = super::thinking::read(format, prefix, &text);
     if !split_thinking {
+        let text = super::thinking::inline(thinking, content);
         return json!({ "role": "assistant", "content": text });
     }
-    let (thinking, content) = super::thinking::split(&text);
     let mut message = json!({ "role": "assistant", "content": content });
     if let Some(thinking) = thinking {
         message["thinking"] = Value::String(thinking);
@@ -3929,14 +4901,251 @@ fn chat_message(text: String, split_thinking: bool) -> Value {
     message
 }
 
+/// A request's `tools`, as the JSON the model's template reads, when it has
+/// any. Ollama's tool definitions are OpenAI's (`{"type": "function",
+/// "function": {name, description, parameters}}`), so they pass as they are.
+fn request_tools(body: &Value) -> Option<String> {
+    body.get("tools")
+        .filter(|t| t.as_array().is_some_and(|a| !a.is_empty()))
+        .map(Value::to_string)
+}
+
+/// `/api/chat`'s conversation as llama.cpp's OpenAI-format template reader
+/// (`common_chat_msgs_parse_oaicompat`) takes it, for the tool path. Ollama's
+/// history differs from OpenAI's in three ways that reader refuses or loses:
+/// an assistant's `tool_calls` have no `"type": "function"` (refused:
+/// "Missing tool call type"), a tool's answer names the tool in `tool_name`
+/// (OpenAI's `name`), and the reasoning is in `thinking` (its
+/// `reasoning_content`). `arguments` may stay an object: the reader takes
+/// either. Images and audio are left out: with `markers` (the attachments of
+/// each message, and the projector's marker) each message's text starts
+/// with one marker per attachment, as [`with_media_markers`] does for the
+/// plain path.
+fn template_messages(messages: &[Value], markers: Option<(&[usize], &str)>) -> Vec<Value> {
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, message)| {
+            let mut out = serde_json::Map::new();
+            let role = message.get("role").and_then(Value::as_str).unwrap_or("user");
+            out.insert("role".into(), json!(role));
+            // A string, or OpenAI's array of parts, of which the text ones.
+            let joined;
+            let text = match message.get("content") {
+                Some(Value::String(text)) => text.as_str(),
+                Some(Value::Array(parts)) => {
+                    joined = parts
+                        .iter()
+                        .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+                        .filter_map(|part| part.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    joined.as_str()
+                }
+                _ => "",
+            };
+            let content = match markers {
+                Some((per_message, marker)) => {
+                    let count = per_message.get(i).copied().unwrap_or(0);
+                    format!("{}{}", format!("{marker}\n").repeat(count), text.replace(marker, ""))
+                }
+                None => text.to_string(),
+            };
+            out.insert("content".into(), json!(content));
+            if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                let calls: Vec<Value> = calls
+                    .iter()
+                    .map(|call| {
+                        let function = call.get("function").cloned().unwrap_or_else(|| json!({}));
+                        let mut out = json!({ "type": "function", "function": {
+                            "name": function.get("name").cloned().unwrap_or_else(|| json!("")),
+                            "arguments": function.get("arguments").cloned().unwrap_or_else(|| json!({})),
+                        }});
+                        if let Some(id) = call.get("id") {
+                            out["id"] = id.clone();
+                        }
+                        out
+                    })
+                    .collect();
+                if !calls.is_empty() {
+                    out.insert("tool_calls".into(), Value::Array(calls));
+                }
+            }
+            if let Some(thinking) = message
+                .get("thinking")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                out.insert("reasoning_content".into(), json!(thinking));
+            }
+            if let Some(name) = message.get("tool_name").or_else(|| message.get("name")) {
+                out.insert("name".into(), name.clone());
+            }
+            if let Some(id) = message.get("tool_call_id") {
+                out.insert("tool_call_id".into(), id.clone());
+            }
+            Value::Object(out)
+        })
+        .collect()
+}
+
+/// A tool call's `arguments` as Ollama returns them: a JSON object, where
+/// the parser (OpenAI's convention) hands over a string. Empty is no
+/// arguments; text that is not JSON stays a string, rather than lose it.
+fn tool_arguments(arguments: &str) -> Value {
+    if arguments.trim().is_empty() {
+        return json!({});
+    }
+    serde_json::from_str(arguments).unwrap_or_else(|e| {
+        tracing::warn!("tool call arguments are not JSON ({e}); returned as a string");
+        Value::String(arguments.to_string())
+    })
+}
+
+/// `/api/chat`'s `message` on the tool path: the answer and its reasoning as
+/// [`chat_message`] gives them, and the calls as Ollama returns them,
+/// `tool_calls[].function.{index, name, arguments}` with the arguments an
+/// object. Unparsed output is the plain answer.
+fn chat_message_with_tools(
+    parsed: Option<crate::inference::ParsedChatMessage>,
+    text: String,
+    split_thinking: bool,
+) -> Value {
+    let Some(mut parsed) = parsed else {
+        return chat_message(text, split_thinking, None, "");
+    };
+    // A template parser that left the reasoning in the answer (Gemma 4's
+    // `<|channel>thought`), taken apart as on `/v1/chat/completions`.
+    if parsed.reasoning_content.is_none() {
+        let (reasoning, content) = super::thinking::split(&parsed.content);
+        parsed.reasoning_content = reasoning;
+        parsed.content = content;
+    }
+    let mut message = json!({ "role": "assistant", "content": parsed.content });
+    if let Some(reasoning) = parsed.reasoning_content {
+        if split_thinking {
+            message["thinking"] = Value::String(reasoning);
+        } else {
+            // Not asked apart: where the plain path leaves it, in the answer.
+            message["content"] = Value::String(format!("<think>{reasoning}</think>{}", parsed.content));
+        }
+    }
+    if !parsed.tool_calls.is_empty() {
+        message["tool_calls"] = parsed
+            .tool_calls
+            .into_iter()
+            .enumerate()
+            .map(|(index, call)| {
+                json!({ "function": {
+                    "index": index,
+                    "name": call.name,
+                    "arguments": tool_arguments(&call.arguments),
+                }})
+            })
+            .collect();
+    }
+    message
+}
+
+/// `/api/chat` with tools, on text or images alike: the whole answer is read
+/// first, since a call exists only once the output is complete and parsed
+/// (as on `/v1/chat/completions`). Streaming gets two NDJSON lines: the
+/// message, calls included, then the closing one with the counts.
+#[allow(clippy::too_many_arguments)]
+async fn chat_with_tools(
+    rx: mpsc::Receiver<StreamEvent>,
+    tmpl: crate::inference::DynamicOaiTemplate,
+    model: String,
+    audit: AuditCtx,
+    lease: Lease,
+    load_duration: std::time::Duration,
+    split_thinking: bool,
+    streaming: bool,
+) -> Result<axum::response::Response, Refusal> {
+    let Collected {
+        text,
+        tokens_generated,
+        tokens_prompt,
+        duration_ms,
+        stop_reason,
+        stats,
+    } = collect_stream(rx).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+    })?;
+    audit.log(
+        &model,
+        StreamFormat::OllamaChat,
+        tokens_prompt,
+        tokens_generated,
+        duration_ms,
+        &stats,
+    );
+    let message = chat_message_with_tools(tmpl.parse_output(&text), text, split_thinking);
+    let created_at = chrono::Utc::now().to_rfc3339();
+
+    if streaming {
+        let first = json!({
+            "model": model,
+            "created_at": created_at,
+            "message": message,
+            "done": false,
+        });
+        let last = audit.extended(format_done_event(
+            &model,
+            "",
+            StreamFormat::OllamaChat,
+            tokens_generated,
+            tokens_prompt,
+            duration_ms,
+            stop_reason,
+            load_duration,
+            &stats,
+        ));
+        let stream = async_stream::stream! {
+            let _lease = lease;
+            for line in [first, last] {
+                let mut line = line.to_string();
+                line.push('\n');
+                yield Ok::<_, std::convert::Infallible>(line);
+            }
+        };
+        return Ok(axum::response::Response::builder()
+            .header(header::CONTENT_TYPE, "application/x-ndjson")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(Body::from_stream(stream))
+            .unwrap());
+    }
+    drop(lease);
+    Ok(Json(audit.extended(with_drafts(
+        json!({
+            "model": model,
+            "created_at": created_at,
+            "message": message,
+            "done": true,
+            "done_reason": stop_reason.as_api_str(),
+            "total_duration": duration_ms * 1_000_000 + nanos(load_duration),
+            "load_duration": nanos(load_duration),
+            "prompt_eval_count": tokens_prompt,
+            "prompt_eval_duration": nanos(stats.prompt_time),
+            "eval_count": tokens_generated,
+            "eval_duration": nanos(stats.eval_time)
+        }),
+        &stats,
+    )))
+    .into_response())
+}
+
 /// `/api/generate`'s `response`, and its reasoning apart when the request
 /// asked for that (`think`, see [`super::thinking`]).
 fn generate_answer(text: String, split_thinking: bool) -> (String, Option<String>) {
+    let (thinking, response) = super::thinking::read(None, "", &text);
     if split_thinking {
-        let (thinking, response) = super::thinking::split(&text);
         (response, thinking)
     } else {
-        (text, None)
+        (super::thinking::inline(thinking, response), None)
     }
 }
 
@@ -4074,6 +5283,237 @@ fn format_done_event(
             },
             "timings": openai_timings(tokens_prompt, tokens_generated, stats),
         }),
+    }
+}
+
+#[cfg(test)]
+mod api_chat_tools_tests {
+    use super::*;
+    use crate::inference::{ParsedChatMessage, ParsedToolCall};
+
+    /// The events of an SSE stream come out whole, whichever way the reads
+    /// cut them, a character of several bytes included; `[DONE]` stays out.
+    #[test]
+    fn sse_events_come_out_whole_however_the_reads_cut_them() {
+        let stream = "data: {\"a\":\"è\"}\n\ndata: {\"b\":1}\n\ndata: [DONE]\n\n".as_bytes();
+        for cut in 1..stream.len() {
+            let mut pending = Vec::new();
+            let mut events = Vec::new();
+            for part in [&stream[..cut], &stream[cut..]] {
+                pending.extend_from_slice(part);
+                events.extend(take_sse_data(&mut pending));
+            }
+            assert_eq!(events, ["{\"a\":\"è\"}", "{\"b\":1}"], "cut at {cut}");
+            assert!(pending.is_empty());
+        }
+    }
+
+    /// A streamed answer with a tool call, read in the model's format as it
+    /// arrives: the reasoning and the text go out as they are written, the
+    /// call's markup never as text, and the call itself once the output is
+    /// whole. On Qwen3.5's own template, which opens the reasoning in the
+    /// prompt. llama.cpp's vocabulary GGUFs carry a plain ChatML template,
+    /// so the GGUF is one of them with the template put in, metadata only
+    /// (6 MB), made from `vendor/llama-cpp-rs/llama-cpp-sys-2/llama.cpp`:
+    ///
+    /// ```text
+    /// PYTHONPATH=gguf-py python3 gguf-py/gguf/scripts/gguf_new_metadata.py \
+    ///   models/ggml-vocab-qwen35.gguf /tmp/qwen35-tools.gguf \
+    ///   --chat-template-file models/templates/Qwen3.5-4B.jinja
+    /// EULLM_TEST_TOOL_TEMPLATE_GGUF=/tmp/qwen35-tools.gguf \
+    ///   cargo test --lib a_tool_answer_streams -- --ignored
+    /// ```
+    #[test]
+    #[ignore = "needs a GGUF with a tool-calling template in EULLM_TEST_TOOL_TEMPLATE_GGUF"]
+    fn a_tool_answer_streams_its_text_and_keeps_its_call_out_of_it() {
+        let path = std::path::PathBuf::from(
+            std::env::var("EULLM_TEST_TOOL_TEMPLATE_GGUF")
+                .expect("set EULLM_TEST_TOOL_TEMPLATE_GGUF to a GGUF with a tool-calling template"),
+        );
+        let params = llama_cpp_2::model::params::LlamaModelParams::default().with_vocab_only(true);
+        let model = llama_cpp_2::model::LlamaModel::load_from_file(
+            &crate::inference::test_backend(),
+            &path,
+            &params,
+        )
+        .expect("the vocabulary GGUF loads");
+        let messages = json!([{ "role": "user", "content": "List the files." }]).to_string();
+        let tools = json!([{ "type": "function", "function": {
+            "name": "Bash", "description": "Run a command",
+            "parameters": { "type": "object",
+                "properties": { "command": { "type": "string" } }, "required": ["command"] },
+        } }])
+        .to_string();
+        let tmpl =
+            crate::inference::render_oai_chat_template(&model, &messages, Some(&tools), None, true)
+                .expect("the template renders with tools");
+
+        let output = "The user wants the files.\n</think>\n\nI'll list them.\n\n<tool_call>\n\
+                      <function=Bash>\n<parameter=command>\nls -la\n</parameter>\n</function>\n\
+                      </tool_call>";
+        let mut reader = AnswerReader::new(tmpl.answer_format(), "");
+        let (mut thinking, mut text) = (String::new(), String::new());
+        let mut text_before_the_end = String::new();
+        let chars: Vec<char> = output.chars().collect();
+        let mut parts = Vec::new();
+        for piece in chars.chunks(3) {
+            parts.extend(reader.push(&piece.iter().collect::<String>()));
+        }
+        for part in &parts {
+            if let Part::Content(t) = part {
+                text_before_the_end.push_str(t);
+            }
+        }
+        parts.extend(reader.finish());
+        for part in parts {
+            match part {
+                Part::Thinking(t) => thinking.push_str(&t),
+                Part::Content(t) => text.push_str(&t),
+            }
+        }
+        assert_eq!(thinking.trim(), "The user wants the files.");
+        assert_eq!(text.trim(), "I'll list them.");
+        assert_eq!(
+            text_before_the_end.trim(),
+            "I'll list them.",
+            "the text streams before the end"
+        );
+
+        let (message, called) = tool_answer_message(&tmpl, output.to_string(), StopReason::Stop);
+        assert!(called);
+        assert_eq!(message["tool_calls"][0]["function"]["name"], "Bash");
+        let arguments: Value = serde_json::from_str(
+            message["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(arguments["command"], "ls -la");
+    }
+
+    /// An answer written without closing the reasoning the template opened:
+    /// all of it reads as reasoning, and it is given as the text, unless the
+    /// token limit cut it. The GGUF as for the test above.
+    #[test]
+    #[ignore = "needs a GGUF with a tool-calling template in EULLM_TEST_TOOL_TEMPLATE_GGUF"]
+    fn an_answer_left_inside_the_reasoning_is_given_as_the_text() {
+        let path = std::path::PathBuf::from(
+            std::env::var("EULLM_TEST_TOOL_TEMPLATE_GGUF")
+                .expect("set EULLM_TEST_TOOL_TEMPLATE_GGUF to a GGUF with a tool-calling template"),
+        );
+        let params = llama_cpp_2::model::params::LlamaModelParams::default().with_vocab_only(true);
+        let model = llama_cpp_2::model::LlamaModel::load_from_file(
+            &crate::inference::test_backend(),
+            &path,
+            &params,
+        )
+        .expect("the vocabulary GGUF loads");
+        let messages = json!([{ "role": "user", "content": "Improve the game." }]).to_string();
+        let tools = json!([{ "type": "function", "function": {
+            "name": "Bash", "description": "Run a command",
+            "parameters": { "type": "object", "properties": {} },
+        } }])
+        .to_string();
+        let tmpl =
+            crate::inference::render_oai_chat_template(&model, &messages, Some(&tools), None, true)
+                .expect("the template renders with tools");
+        let output = "The user wants improvements. Here they are: 1. cache the HUD text.";
+
+        let (message, called) = tool_answer_message(&tmpl, output.to_string(), StopReason::Stop);
+        assert!(!called);
+        assert_eq!(message["content"], output);
+        assert!(message.get("reasoning_content").is_none());
+
+        let (cut, _) = tool_answer_message(&tmpl, output.to_string(), StopReason::Length);
+        assert_eq!(cut["content"], "");
+        assert_eq!(cut["reasoning_content"], output);
+    }
+
+    /// An Ollama client's history after one round of tools, as llama.cpp's
+    /// template reader needs it: the call typed, the tool named, the
+    /// reasoning where it reads it, the pictures gone.
+    #[test]
+    fn ollama_history_becomes_what_the_template_reads() {
+        let messages = vec![
+            json!({ "role": "user", "content": "Weather in Rome?", "images": ["aGVsbG8="] }),
+            json!({ "role": "assistant", "content": "", "thinking": "Need the tool.",
+                    "tool_calls": [{ "function": { "name": "get_weather", "arguments": { "city": "Rome" } } }] }),
+            json!({ "role": "tool", "content": "18 °C", "tool_name": "get_weather" }),
+        ];
+        let out = template_messages(&messages, None);
+        assert_eq!(out[0], json!({ "role": "user", "content": "Weather in Rome?" }));
+        assert_eq!(out[1]["tool_calls"][0]["type"], "function");
+        assert_eq!(out[1]["tool_calls"][0]["function"]["arguments"], json!({ "city": "Rome" }));
+        assert_eq!(out[1]["reasoning_content"], "Need the tool.");
+        assert!(out[1].get("thinking").is_none());
+        assert_eq!(out[2]["name"], "get_weather");
+        assert!(out[2].get("tool_name").is_none());
+    }
+
+    /// With pictures, each message's text starts with one marker per
+    /// attachment, and a marker typed in the text is removed.
+    #[test]
+    fn markers_go_where_the_attachments_were() {
+        let messages = vec![
+            json!({ "role": "user", "content": "what is <M> this?", "images": ["a", "b"] }),
+            json!({ "role": "assistant", "content": "A cat." }),
+        ];
+        let out = template_messages(&messages, Some((&[2, 0], "<M>")));
+        assert_eq!(out[0]["content"], "<M>\n<M>\nwhat is  this?");
+        assert_eq!(out[1]["content"], "A cat.");
+    }
+
+    /// Calls as Ollama returns them: under `function`, arguments an object.
+    #[test]
+    fn tool_calls_come_back_in_ollama_s_shape() {
+        let parsed = ParsedChatMessage {
+            content: String::new(),
+            reasoning_content: Some("Need the tool.".into()),
+            tool_calls: vec![
+                ParsedToolCall { id: None, name: "get_weather".into(), arguments: r#"{"city":"Rome"}"#.into() },
+                ParsedToolCall { id: None, name: "now".into(), arguments: String::new() },
+            ],
+        };
+        let message = chat_message_with_tools(Some(parsed), String::new(), true);
+        assert_eq!(message["role"], "assistant");
+        assert_eq!(message["content"], "");
+        assert_eq!(message["thinking"], "Need the tool.");
+        assert_eq!(
+            message["tool_calls"],
+            json!([
+                { "function": { "index": 0, "name": "get_weather", "arguments": { "city": "Rome" } } },
+                { "function": { "index": 1, "name": "now", "arguments": {} } },
+            ])
+        );
+    }
+
+    /// No call: the same message as without tools; unparsed: the plain one.
+    #[test]
+    fn an_answer_without_calls_is_the_plain_message() {
+        let parsed = ParsedChatMessage {
+            content: "It is 18 °C.".into(),
+            reasoning_content: None,
+            tool_calls: Vec::new(),
+        };
+        let message = chat_message_with_tools(Some(parsed), String::new(), false);
+        assert_eq!(message, json!({ "role": "assistant", "content": "It is 18 °C." }));
+        assert!(message.get("tool_calls").is_none());
+        let plain = chat_message_with_tools(None, "<think>x</think>Hi".into(), true);
+        assert_eq!(plain, chat_message("<think>x</think>Hi".into(), true, None, ""));
+    }
+
+    #[test]
+    fn arguments_that_are_not_json_stay_a_string() {
+        assert_eq!(tool_arguments("{\"a\": 1}"), json!({ "a": 1 }));
+        assert_eq!(tool_arguments("  "), json!({}));
+        assert_eq!(tool_arguments("city=Rome"), json!("city=Rome"));
+    }
+
+    #[test]
+    fn only_a_non_empty_tools_list_turns_the_tool_path_on() {
+        assert!(request_tools(&json!({})).is_none());
+        assert!(request_tools(&json!({ "tools": [] })).is_none());
+        assert!(request_tools(&json!({ "tools": [{ "type": "function" }] })).is_some());
     }
 }
 
@@ -4522,5 +5962,48 @@ mod tests {
                 "expected 400 for {body}"
             );
         }
+    }
+
+    #[test]
+    fn documents_go_into_their_own_message_ahead_of_its_text() {
+        let messages = vec![
+            json!({"role": "system", "content": "Sei utile."}),
+            json!({"role": "user", "content": "Riassumi.", "documents": [
+                {"name": "contratto.pdf", "text": "Art. 1 Oggetto."},
+                {"name": "", "text": "  "}
+            ]}),
+            json!({"role": "assistant", "content": "Fatto."}),
+            json!({"role": "user", "content": [{"type": "text", "text": "E la durata?"}],
+                   "documents": [{"name": "allegato \"B\"", "text": "Durata: 4 anni."}]}),
+        ];
+        let out = inject_documents(messages, 8192, 1);
+        assert!(out.iter().all(|m| m.get("documents").is_none()));
+        assert_eq!(
+            out[1]["content"],
+            "<document name=\"contratto.pdf\">\nArt. 1 Oggetto.\n</document>\n\nRiassumi."
+        );
+        assert_eq!(out[3]["content"][0]["text"], "<document name=\"allegato 'B'\">\nDurata: 4 anni.\n</document>");
+        assert_eq!(out[3]["content"][1]["text"], "E la durata?");
+        assert_eq!(out[0]["content"], "Sei utile.");
+    }
+
+    #[test]
+    fn a_document_too_long_for_the_context_is_cut_and_says_so() {
+        let mut long = String::new();
+        for i in 0..400 {
+            long.push_str(&format!("Paragrafo {i} sulle ferie e i permessi del personale.\n\n"));
+        }
+        long.push_str("Il preavviso di dimissioni è di trenta giorni.\n\n");
+        let messages = vec![json!({"role": "user", "content": "Quanto è il preavviso di dimissioni?",
+            "documents": [{"name": "ccnl.txt", "text": long}]})];
+        // 4096 tokens over 2 slots: 2048 each, half left after the reserve.
+        let out = inject_documents(messages.clone(), 4096, 2);
+        let content = out[0]["content"].as_str().unwrap();
+        assert!(content.contains("Only the parts of this document"), "{content}");
+        assert!(content.contains("trenta giorni"), "{content}");
+        assert!(content.len() < 2048 * DOCUMENT_CHARS_PER_TOKEN);
+        // No room at all: a note, not the text.
+        let out = inject_documents(messages, 1000, 1);
+        assert!(out[0]["content"].as_str().unwrap().contains("does not fit"));
     }
 }

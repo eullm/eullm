@@ -121,7 +121,7 @@ eullm run ./model.gguf --cli --no-ui       # The terminal chat only
 | `--kv-unified` | false | One KV cache for every slot (llama.cpp's `--kv-unified`) with `--batch-size` above 1. Experimental: on an MI250X 1-4% faster with short requests coming and going, 2-7% slower with sixteen at once, 38-45% slower with 32k-token contexts |
 | `--load-threads` | `0` | Threads that read the model file into the page cache ahead of the load; `auto` uses 16 on a network file system and none on a local disk. Off by default: on Lustre it made loads slower. See the guide |
 | `--moe-prefetch` | 4 | Slots of VRAM (2 to 8, 0 = off) the experts in RAM of a long prompt are copied into ahead of their layer, on a second stream of the GPU. One GPU, CUDA or ROCm, experts in pinned memory (the model read into memory), micro-batches of 512 tokens or more; with `--moe-cache` the slots' VRAM comes out of the cache. See the guide |
-| `--cache-type-k` | `f16` | KV cache type for keys: `f16`, `q8_0`, `q4_0`, `q4_1`, `q5_0`, `q5_1`, `f32`. Quantizing frees VRAM for more layers. Four-bit keys (`q4_0`, `q4_1`) with flash attention on are raised to `q8_0`, since that combination writes nonsense; Gemma 4 always uses `f16` |
+| `--cache-type-k` | `f16` | KV cache type for keys: `f16`, `q8_0`, `q4_0`, `q4_1`, `q5_0`, `q5_1`, `f32`. Quantizing frees VRAM for more layers. Four-bit keys (`q4_0`, `q4_1`) are raised to `q8_0`, since they write nonsense or answers that never end (without flash attention too, since 0.10.30 for `q4_1`). Gemma 4 takes them too since 0.9.60 (it was held to `f16`): at `-c 512000` q8_0 keeps Gemma 4 E4B whole on a 16 GB card |
 | `--cache-type-v` | `f16` | KV cache type for values, the same types |
 | `--no-flash-attn` | false | Disable flash attention (on by default), for the generation model and the decision model alike |
 | `--web` | false | Fetch URLs found in user messages and inject their content: https only, from public addresses, unless the `EULLM_WEB_*` settings say otherwise (see [Settings](#settings-in-the-environment-or-env)) |
@@ -381,10 +381,15 @@ has each one with an example; `eullm --help` lists them too.
 | `EULLM_MODELS_DIR` | `~/.eullm/models` | Where `eullm pull` downloads. Any `.gguf` in it, at any depth, is listed and runs |
 | `EULLM_MODEL_LIBRARIES` | (none) | Other programs' model folders, separated by `;` (on Linux and macOS also by `:`), read where they are and never changed: see [Model libraries](#model-libraries-and-eullm-import) |
 | `EULLM_ALLOWED_IPS` | this machine only | IPs and subnets that may connect without a key, comma-separated. Loopback always stays allowed |
-| `EULLM_API_KEYS` | (none) | `id:secret[:rpm=N]`, comma-separated: every request must carry a key. An entry that does not parse stops the server |
+| `EULLM_API_KEYS` | (none) | `id:secret[:rpm=N]`, comma-separated: every request must carry a key. An entry that does not parse stops the server. The chat opens with `http://<host>:11435/?api_key=<secret>` (the page keeps the key for the tab and takes it out of the address); its own files are served without one, and everything it reads from `/api` and `/v1` needs it |
 | `EULLM_API_KEYS_FILE` | (none) | The same keys, one per line of a file that can be `chmod 600` |
 | `EULLM_ALLOWED_ORIGINS` | loopback pages | Web pages on other hosts allowed to call the API; `*` allows every origin |
 | `EULLM_AUDIT_DIR` | `~/.eullm/audit` | Where the audit trail is written. Set and not writable, the server does not start |
+| `EULLM_METRICS_DIR` | `~/.eullm/metrics` | Where the Monitor's history goes, one file a day; `off` keeps it in memory only. Not writable, the history stays in memory and the server starts: see [`GET /api/monitor/history`](#get-apimonitorhistory) |
+| `EULLM_METRICS_RETENTION_DAYS` | `30` | Days of history kept, 1 to 366. A retention set from the Monitor page (`PUT /api/monitor/storage`) wins over it |
+| `EULLM_ADMIN_KEY` | (none) | Makes the server **managed**: only whoever sends it as `X-Admin-Key` downloads, deletes and unloads models, sets a request's `keep_alive`, changes the Monitor's retention and deletes its history. See [A managed server](#a-managed-server-eullm_admin_key). At least 16 characters, or the server does not start; `EULLM_ADMIN_KEY_FILE` names a file holding it |
+| `EULLM_ALLOWED_MODELS` | any model in the folder | The only models a request may name, comma-separated; others are refused with 403 before anything loads, and the model lists show only these. An administrator may name any |
+| `EULLM_METRICS_TOKEN` | (none) | Serves [`GET /metrics`](#get-metrics) (Prometheus) to whoever sends it as a bearer token. Not set, `/metrics` is not served. At least 16 characters; `EULLM_METRICS_TOKEN_FILE` names a file holding it |
 | `EULLM_WEB_ALLOWED_DOMAINS` | any public host | With `--web`: fetch only from these domains and their subdomains, comma-separated |
 | `EULLM_WEB_ALLOW_HTTP` | off | With `--web`: fetch plain `http` pages too |
 | `EULLM_WEB_ALLOW_PRIVATE_HOSTS` | off | With `--web`: fetch from private and loopback addresses too, which turns the protection against requests into the local network off |
@@ -394,6 +399,7 @@ has each one with an example; `eullm --help` lists them too.
 | `EULLM_DOWNLOAD_CONNECTIONS` | `8` | Parallel connections per download, 1 to 16; 1 downloads in a single stream |
 | `EULLM_IMAGE_MAX_TOKENS` | the projector's | Most tokens an image is read as: more reads finer detail, with more memory. Raise it in steps (512, then 1024): very high values can crash some projectors |
 | `EULLM_IMAGE_MIN_TOKENS` | the projector's | Fewest tokens an image is read as |
+| `EULLM_NO_PRO_HINTS` | off in released binaries and Docker images, on in a build from source | `1`: the chat's administrator menu does not list the EuLLM Pro pages, and no line points to it, for whoever redistributes the engine. `0`: they are shown in a build from source too. See [EuLLM and EuLLM Pro](#eullm-and-eullm-pro) |
 | `HF_TOKEN` | (none) | A Hugging Face access token, for gated and private repositories. Sent to `https://huggingface.co` only |
 | `RUST_LOG` | `eullm=info` | What the log shows, such as `eullm=debug`; naming `llama-cpp-2` (`eullm=info,llama-cpp-2=info`) adds llama.cpp's own log |
 
@@ -1789,6 +1795,77 @@ curl -N http://localhost:11434/api/chat \
   }'
 ```
 
+##### Tools
+
+With `tools` (Ollama's definitions, which are OpenAI's) the prompt is the
+model's own template given the whole conversation and the tools, and the
+answer is parsed for calls, as on `/v1/chat/completions`, also when the
+conversation carries images or audio. The calls come back as Ollama returns
+them, with the arguments an object:
+
+```json
+{"message": {"role": "assistant", "content": "",
+  "tool_calls": [{"function": {"index": 0, "name": "get_weather",
+                               "arguments": {"city": "Rome"}}}]},
+ "done": true, "done_reason": "stop"}
+```
+
+The history goes back as Ollama clients send it: the assistant's
+`tool_calls`, and each result as `{"role": "tool", "content": "...",
+"tool_name": "get_weather"}`. A call exists only once the answer is complete,
+so with `"stream": true` the answer arrives in two lines, the message with
+its calls and then the closing one with the counts. A model whose GGUF has no
+chat template answers without tools, and the log says so.
+
+#### Documents in a conversation
+
+The chat in the browser attaches documents: PDF, Word (`.docx`),
+LibreOffice (`.odt`, `.odp`, `.ods`), PowerPoint (`.pptx`), Excel (`.xlsx`,
+`.xls`) and anything that is text (`.txt`, `.md`, `.csv`, `.json`, `.html`,
+source code). Several at once, beside an image or an audio clip, by the 📎
+button or by dropping them on the chat. Any client can do the same with two
+EuLLM extensions:
+
+1. `POST /api/documents/extract?name=<file name>`, with the file as the body,
+   returns its text:
+
+   ```bash
+   curl -X POST --data-binary @contratto.pdf \
+     "http://localhost:11434/api/documents/extract?name=contratto.pdf"
+   # {"name":"contratto.pdf","kind":"pdf","text":"[Page 1]\n…","chars":32582,
+   #  "tokens":10860,"parts":16,"truncated":false}
+   ```
+
+   `parts` is the pages of a PDF, the slides of a presentation, the sheets
+   of a spreadsheet; `tokens` an estimate of what the whole text takes. A
+   spreadsheet comes back as one Markdown table per sheet, which models read
+   far better than tab-separated rows. A scanned PDF has no text and is
+   refused with that reason (attach its pages as images instead), as are the
+   old binary `.doc` and `.ppt`. Files up to 48 MB; nothing is kept on the
+   server.
+
+2. A chat message carries the text in `documents`, on `/api/chat` and
+   `/v1/chat/completions` alike:
+
+   ```json
+   {"role": "user", "content": "Quanto è il rimborso chilometrico?",
+    "documents": [{"name": "regolamento.pdf", "text": "…"}]}
+   ```
+
+   The engine writes each document into the text of its message, as
+   `<document name="…">…</document>` ahead of what the message says. Send
+   the documents again with every turn, on the message they came with, as
+   the chat does: a follow-up question still has the document it is about.
+
+When the documents of a conversation do not all fit the context left after
+the conversation itself, the room is shared: a short document goes whole,
+and of a long one the passages that best match the newest question (scored
+with BM25, about a page each), in their order, with `[…]` where text was left
+out and a line telling the model so. A 16-page regulation asked about one
+article in an 8k context keeps that article. A document with no room at all
+is replaced by a note saying it is attached but does not fit. Ollama clients
+never send `documents`, and get the chat they always had.
+
 #### `GET /api/ps`
 
 The models in memory, in Ollama's shape: every generation model, the most
@@ -1893,13 +1970,16 @@ curl http://localhost:11434/api/about
 #### `GET /api/monitor`
 
 What the chat UI's Monitor page (the pulse icon in its top bar) shows: the
-requests running, the last 50 answered, and the machine's last two minutes,
-one sample a second. Kept in the engine's memory only: nothing is written to
-disk (the [audit trail](#audit-trail) is the durable record) and nothing is
-sent anywhere. The models in memory are `/api/ps`.
+requests running, the last 50 answered, and the machine and the engine one
+sample a second. The last two minutes come back, or with `?since=<ms>` every
+sample after that time, up to the hour kept in memory: a page that polls
+passes the time of the last sample it has. The models in memory are
+`/api/ps`; the minutes before the hour are
+[`/api/monitor/history`](#get-apimonitorhistory). Nothing is sent anywhere.
 
 ```bash
 curl http://localhost:11434/api/monitor
+curl "http://localhost:11434/api/monitor?since=1793280000000"
 ```
 
 ```json
@@ -1925,7 +2005,9 @@ curl http://localhost:11434/api/monitor
           "vram_used": 12884901888, "vram_total": 17179869184, "temp_c": 64.0,
           "power_w": 271.3, "power_limit_w": 300.0,
           "pcie_rx_bps": 1048576, "pcie_tx_bps": 524288 }
-      ] }
+      ],
+      "gen_tps": 131.0, "gen_tokens": 131, "prompt_tokens": 0, "done": 0, "failed": 0,
+      "active": 1, "reading": 0 }
   ]
 }
 ```
@@ -1935,17 +2017,194 @@ curl http://localhost:11434/api/monitor
   error. A running request's `decode_tps` is its speed so far; a finished
   one's are the engine's own figures, as in the audit trail. `drafts` is
   `[proposed, kept]` with `--mtp`.
-- `system` is sampled only while someone reads this endpoint: the sampler
-  starts with the first call and stops 30 seconds after the last, so a
-  server nobody watches pays nothing for it, and the first call after a quiet
-  spell returns no samples yet. `disk_read_bps` is what the engine process
-  read from disk in that second (a model loading, weights paged in through
-  mmap).
+- `system` is sampled from the moment the server starts, whether anyone
+  reads it or not, so the Monitor shows what happened while its page was
+  closed too. `disk_read_bps` is what the engine process read from disk in
+  that second (a model loading, weights paged in through mmap). `gen_tps` is
+  the answer tokens of every request together in that second; `gen_tokens`,
+  `prompt_tokens`, `done` and `failed` are what was counted in it (a prompt's
+  tokens when its answer ends); `active` and `reading` are the requests
+  running and those of them not writing yet.
 - GPUs come from the NVIDIA driver (NVML, loaded at run time; Linux and
   Windows) with load, VRAM, temperature, power and PCIe traffic; from the
   `amdgpu` driver's files on Linux, without PCIe traffic; and for any other GPU
   (Metal, Vulkan, Intel) from llama.cpp's device list, VRAM only. What a
   driver does not report is `null`.
+
+#### A managed server (`EULLM_ADMIN_KEY`)
+
+Without an admin key, every caller the API admits (and so everyone who opens
+the chat) may download a model, delete one, unload the one others are using,
+or name any model in the folder, which loads it in place of the one in
+memory. Right for one person's machine; not for a server an office shares.
+
+With `EULLM_ADMIN_KEY` set, the server is managed:
+
+- `POST /api/pull`, `DELETE /api/delete` and `POST /api/unload` need the key
+  in an `X-Admin-Key` header, and answer `403` with `"admin": "missing"` or
+  `"wrong"` without it (`429`, `"locked"`, after five wrong keys from one
+  address in 15 minutes). The chat's Model hub asks for the key when the
+  server says so, and keeps it until the page is reloaded.
+- A request's `keep_alive` is honoured from an administrator only. Ollama
+  clients send one with every request, so for anyone else it is dropped, not
+  refused, and the server's own `--keep-alive` applies: nobody unloads the
+  model the office is using with `"keep_alive": 0`.
+
+`EULLM_ALLOWED_MODELS` (with or without the admin key) limits the models a
+request may name: `/api/generate`, `/api/chat`, `/api/embed`, `/api/route`,
+`/v1/chat/completions`, `/v1/embeddings` and `/v1/systemone` refuse another
+name with `403` before anything is loaded, and `/api/tags` and `/v1/models`
+list only the allowed ones. `auto` and a request that names no model are the
+server's own choice. A request with the admin key may name any model.
+
+```bash
+EULLM_ADMIN_KEY=$(openssl rand -hex 24) \
+EULLM_ALLOWED_MODELS=gemma-4-12b,qwen3-8b \
+eullm serve
+```
+
+#### `GET /api/monitor/history`
+
+The Monitor's history, minute by minute: every row has the minimum, the mean
+and the maximum of each figure over its minute, so a peak stays visible long
+after its seconds are gone, and the events of the range (the server starting,
+a model loaded or unloaded, a request the engine failed, images scaled down to
+fit). `from` and `to` are milliseconds since 1970 (by default the last 24
+hours); `step` merges rows into steps of that many seconds, rounded up to
+whole minutes and aligned to the clock (by default one that gives at most 720
+rows: two minutes for a day, an hour for a month). A merged row keeps the
+lowest minimum, the highest maximum and the mean of its minutes; counts are
+added. Minutes the server was not running have no row. At most 367 days are
+read at once, and the newest 1000 events.
+
+```bash
+curl "http://localhost:11434/api/monitor/history?from=1795132800000&step=3600"
+```
+
+```json
+{
+  "from": 1795132800000, "to": 1795219200000, "step": 3600,
+  "rows": [
+    { "t": 1795132800000, "n": 3600,
+      "cpu": [0.4, 12.6, 98.1], "ram": [21474836480, 23622320128, 30064771072],
+      "ram_total": 68719476736, "proc_ram": [1288490188, 1310720000, 1342177280],
+      "disk_read": [0, 4194304, 2147483648], "gen_tps": [0, 88.4, 291.2],
+      "active": [0, 1.3, 4], "reading": [0, 0.1, 2],
+      "gen_tokens": 318240, "prompt_tokens": 1022410, "done": 412, "failed": 1,
+      "gpus": [ { "name": "NVIDIA GeForce RTX 5070 Ti", "util": [0, 61.2, 100],
+                  "vram": [12884901888, 13958643712, 15032385536],
+                  "vram_total": 17179869184, "temp": [38.0, 57.4, 71.0],
+                  "power": [21.4, 180.3, 298.7] } ] }
+  ],
+  "events": [
+    { "t": 1795133012000, "kind": "model_loaded",
+      "message": "gemma-4-12b loaded: 4 slot(s), 32768 tokens of context" }
+  ]
+}
+```
+
+Rows and events are written to one JSON Lines file a day, named by its UTC
+date (`2026-11-20.jsonl`), in `EULLM_METRICS_DIR` (`~/.eullm/metrics`): about
+1 MB a day with one GPU. Days past the retention (`EULLM_METRICS_RETENTION_DAYS`,
+30 by default, at most 366) are deleted when the server starts and every day
+after. With `EULLM_METRICS_DIR=off`, or a folder that cannot be written, the
+last 24 hours are kept in memory and lost at a restart; a monitor is no reason
+to refuse to serve, so neither stops the server. Requests are not written one
+by one: the [audit trail](#audit-trail) is that record.
+
+#### `GET /api/monitor/storage`, `PUT /api/monitor/storage`, `DELETE /api/monitor/history`
+
+How much room the history takes and for how long it is kept, and the means to
+change both: what the Monitor page's storage panel shows.
+
+```bash
+curl http://localhost:11434/api/monitor/storage
+# keep a year from now on
+curl -X PUT http://localhost:11434/api/monitor/storage \
+  -H 'Content-Type: application/json' -d '{"retention_days": 365}'
+# delete every day before the 1st of November (UTC)
+curl -X DELETE "http://localhost:11434/api/monitor/history?before=2026-11-01"
+```
+
+```json
+{
+  "dir": "/home/me/.eullm/metrics", "dir_source": "default",
+  "retention_days": 30, "retention_source": "default", "max_retention_days": 366,
+  "total_bytes": 9437184, "projected_bytes": 28311552,
+  "days": [ { "date": "2026-11-11", "bytes": 943718 }, { "date": "2026-11-12", "bytes": 943718 } ]
+}
+```
+
+- `projected_bytes` is what the retention would take at the size of the full
+  days kept so far.
+- `PUT` takes 1 to 366 days, saves them in the folder's `settings.json` (so a
+  restart keeps them, and they win over `EULLM_METRICS_RETENTION_DAYS` from
+  then on; the startup log says which was used), deletes at once what is
+  older, and answers with the new `storage` and the `deleted_files` and
+  `freed_bytes` that took.
+- `DELETE` removes every day before `before` and answers with
+  `deleted_files` and `freed_bytes`.
+
+Reading (`GET`) is for whoever may use the API, as the chat is. `PUT` and
+`DELETE` need **`EULLM_ADMIN_KEY`** besides, in an `X-Admin-Key` header: the
+API keys cannot be that control, since on a local server they are off and
+everyone who opens the chat is let in, and where they are on the chat page
+holds one in the browser. Without `EULLM_ADMIN_KEY` set, both answer `403`
+with `"admin": "disabled"`, and the history is administered on the server
+only (`EULLM_METRICS_RETENTION_DAYS`, the files). A missing or wrong key is
+`403` with `"admin": "missing"` or `"wrong"`; five wrong keys (or `/metrics`
+tokens) from one address in 15 minutes lock that address out of both for 15
+minutes (`429`, `"admin": "locked"`). Every refusal is logged with the address,
+and every change is logged and kept as an `admin` event in the history. The
+Monitor page asks for the key and keeps it in memory until it is reloaded.
+
+```bash
+curl -X PUT http://localhost:11434/api/monitor/storage \
+  -H "X-Admin-Key: $EULLM_ADMIN_KEY" \
+  -H 'Content-Type: application/json' -d '{"retention_days": 365}'
+```
+
+`GET /api/monitor/storage` says whether the key is set, as `admin_enabled`.
+
+#### `GET /metrics`
+
+The Monitor in Prometheus's text format, for a Prometheus server (and Grafana
+behind it) that watches several machines. On the API port only, and only with
+**`EULLM_METRICS_TOKEN`** set: the scraper sends it as a bearer token, and is
+let in from any address, as a valid API key is; the IP allowlist and the API
+keys do not apply to it. Without the token set, `/metrics` answers `404`. The
+token is read-only and apart from the admin key, so a scraper's configuration,
+kept on another machine, cannot delete anything; the admin key is not accepted
+here.
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: eullm
+    scheme: http              # https behind a reverse proxy
+    authorization:
+      credentials_file: /etc/prometheus/eullm-token
+    static_configs:
+      - targets: ["gpu-box-1:11434", "gpu-box-2:11434"]
+```
+
+| Metric | Type | What |
+|---|---|---|
+| `eullm_build_info{version}` | gauge | 1, with the running version |
+| `eullm_generated_tokens_total` | counter | Answer tokens written since the start |
+| `eullm_prompt_tokens_total` | counter | Prompt tokens read, counted when each answer ends |
+| `eullm_requests_total{result="done"\|"failed"}` | counter | Requests ended; failed includes a client that left |
+| `eullm_model_loaded{model}` | gauge | 1 per generation model in memory |
+| `eullm_history_disk_bytes` | gauge | What the Monitor's history takes on disk |
+| `eullm_requests_active`, `eullm_requests_reading` | gauge | Requests running, and those not writing yet |
+| `eullm_generation_tokens_per_second` | gauge | Every request together, in the last second |
+| `eullm_cpu_usage_percent`, `eullm_cpu_cores` | gauge | The machine's CPU |
+| `eullm_memory_used_bytes`, `eullm_memory_total_bytes` | gauge | The machine's memory |
+| `eullm_process_resident_memory_bytes`, `eullm_process_disk_read_bytes_per_second` | gauge | This process |
+| `eullm_gpu_utilization_percent{gpu,name}` and `_memory_used_bytes`, `_memory_total_bytes`, `_temperature_celsius`, `_power_watts`, `_power_limit_watts`, `_pcie_rx_bytes_per_second`, `_pcie_tx_bytes_per_second` | gauge | Each GPU, where its driver says it |
+
+Gauges are the newest one-second sample. Counters count from the server's start,
+which `rate()` expects and copes with across a restart.
 
 #### `POST /api/unload`
 
@@ -2322,6 +2581,118 @@ curl http://localhost:11434/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model": "local", "messages": [{"role": "user", "content": "Ciao!"}]}'
 ```
+
+## EuLLM and EuLLM Pro
+
+| | EuLLM Engine (this repository) | EuLLM Pro |
+|---|---|---|
+| Inference, Ollama and OpenAI APIs, continuous batching, the models, the chat, Model hub and Monitor | ✅ | ✅ the same engine |
+| Who may use the server | API keys from one shared list (`EULLM_API_KEYS`) and the networks admitted without one | a login for each person: local accounts, LDAP or Active Directory, single sign-on with OpenID Connect |
+| Who changes the models | whoever holds the one admin key (`EULLM_ADMIN_KEY`) | administrators by account; roles for administrators, auditors and users |
+| Which models a person may use | one list for everyone (`EULLM_ALLOWED_MODELS`) | a list for each group, filled by hand or from the directory |
+| Chats | kept in each browser | on the server, for each person, the same from any computer |
+| Records | an audit trail on the machine, one line per answer, naming the key used | also a request log for each person, exported as a file chained with SHA-256 and signed with Ed25519 |
+| AI Act | – | a register of the AI systems, rules of use each person accepts, a draft notice for workers |
+| Prepared assistants | each person's own system prompt | assistants for groups: a model, instructions and reference documents |
+| Budgets and alerts | the Monitor and `/metrics` | monthly tokens for each group; alerts by webhook or email |
+| Licence | AGPL-3.0-or-later, free | commercial |
+
+The chat page shows the Pro edition in two places, and nowhere else:
+
+- **The administrator's menu**, under an "EuLLM Pro" heading in the sidebar:
+  People and access, AI Act compliance, Assistants for groups, Budgets and
+  alerts. Each page says what the Pro edition does there and what this engine
+  does instead, shows an example of the page (inert, with made-up names), and
+  links to `https://www.eullm.eu/<language>/pro`, in the browser's language
+  where the site has the page (Italian, German, French, Spanish, Dutch,
+  Portuguese, Polish), else in English. There is no button that does nothing.
+- **A line where the engine meets a real limit**: in About, when the API keys
+  are on (everyone shares one list of keys); in the Monitor's requests, when
+  the server is used by more than this machine (the requests do not say who
+  sent them). "Don't show again" closes it for good in that browser.
+
+Who sees them: on a server without `EULLM_ADMIN_KEY`, whoever opens the page,
+since they may change the models anyway; on a managed server, only a page that
+holds the admin key, from the moment the Model hub or the Monitor accepted it.
+The chat itself never shows any of it.
+
+They are on by default in the binaries the release publishes and in the
+Docker images (their Dockerfiles build with `EULLM_PRO_HINTS=1`), and off in a
+build from source, where whoever builds is most often working on the code.
+`EULLM_NO_PRO_HINTS` (environment or `.env`) decides either way: `1` turns
+them off, for whoever redistributes the engine, `0` shows them in a build from
+source. The startup log says whether they are on and why. A program that builds on the engine and adds a script of its own to the
+page (`chat_script`, below) never gets them either: the menu is then its own.
+
+## Building on the engine (the `eullm_engine` library)
+
+The engine is a Rust library as well as the `eullm` binary, so that a
+distribution can build its own binary around it and add to the HTTP side
+without forking it. The `eullm` binary is three lines: it calls
+`eullm_engine::main()`. A distribution calls
+`eullm_engine::run_with_extensions(registry)` instead, and everything else,
+the command line included, is the engine's own.
+
+```rust
+use std::sync::Arc;
+use eullm_engine::extensions::{ExtensionRegistry, Identity, axum};
+
+fn main() {
+    let registry = ExtensionRegistry {
+        // The chat listener's finished router, perimeter and all.
+        chat: Some(Arc::new(|router: axum::Router| {
+            router.layer(axum::middleware::from_fn(
+                |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                    // Your own login decided who this is:
+                    req.extensions_mut().insert(Identity::named("mario.rossi"));
+                    next.run(req).await
+                },
+            ))
+        })),
+        ..ExtensionRegistry::default()
+    };
+    eullm_engine::run_with_extensions(registry);
+}
+```
+
+- `chat` and `api` wrap the two listeners' routers: add routes with
+  `router.merge(...)`, and middleware with `router.layer(...)`, which runs
+  before the engine's API keys, address allowlist and origin checks. Routes
+  added this way are outside that perimeter, and are the distribution's to
+  protect.
+- An `Identity::named(user)` in a request's extensions is taken as
+  authenticated (the API keys are skipped for it) and written in the audit
+  trail as the request's user. An `AdminGrant` lets the request do what the
+  admin key allows ([a managed server](#a-managed-server-eullm_admin_key)).
+  Clients cannot send either: they exist only inside the process.
+- `chat_script` is served as `/eullm-ui/extension.js`, which the chat page
+  loads after its own scripts (empty in eullm). It can add a page beside
+  Chat, Model hub, Monitor and About with `window.eullm.addView({name, title,
+  icon, node})`, switch to it with `window.eullm.showView(name)`, and send
+  the page's API key on its own requests with `window.eullm.headers()`. With a
+  script installed the chat's pointers to EuLLM Pro are not served.
+- The chat keeps its conversations in the browser's own storage. A script
+  can keep them elsewhere, on its server for the person signed in, with
+  `window.eullm.setChatStore(store)`, where `store` has `list()` (each
+  chat's `{id, title, model, updated}`, newest first), `get(id)` (the chat
+  with its `turns`), `put(chat)`, `remove(id)`, optionally `search(q)`
+  (`{id, title, model, updated, hit}`, `hit` a few words around the match)
+  and `describe` (the line under the composer), the functions returning
+  promises. `window.eullm.browserChats()` and `clearBrowserChats()` read and
+  empty what the browser kept, to move it into the new store.
+- `window.eullm.addRequestHook(fn)` lets the script change each chat
+  request before it is sent: `fn(body, {chatId})` returns the body (to add
+  a field its own server reads, say). The page fires `eullm:chat` on the
+  document when a chat is opened (`detail: {id, chat}`) or a new one begun
+  (`detail: {id: null}`).
+- `eullm_engine::extensions::axum` is the axum the routers are made with;
+  `build_info()` gives the engine's version and commit for the
+  distribution's own `--version`; `monitor_latest()` gives the Monitor's
+  latest sample (as `GET /api/monitor` has it), for the distribution's own
+  alerts.
+- Depend on the engine at an exact commit (`git = "...", rev = "<sha>"`)
+  and commit `Cargo.lock`: the library's interface follows the engine's
+  releases, with no promise of stability between them.
 
 ## Logging & Troubleshooting
 

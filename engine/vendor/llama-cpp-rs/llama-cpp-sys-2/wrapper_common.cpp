@@ -87,6 +87,14 @@ extern "C" llama_rs_status llama_rs_apply_chat_template_oai(
     try {
         auto tmpls = common_chat_templates_init(model, /* chat_template_override */ "");
         *out_was_explicit = common_chat_templates_was_explicit(tmpls.get());
+        // EuLLM: the parser matches the model's special tokens as text. Since
+        // llama.cpp #29307 (b12632) a parser built with the vocabulary's
+        // specials matches them by token id only, and llama_rs_chat_parse
+        // reads text, the pieces the engine streamed: Gemma 4's
+        // <|channel>thought and Inkling's blocks never matched, and the
+        // answer came back whole, generation prompt included (24-11-2026).
+        // Without the specials a token parser is a literal, as before #29307.
+        common_chat_templates_set_specials(tmpls.get(), common_peg_tokens());
 
         common_chat_templates_inputs inputs;
         inputs.add_generation_prompt = add_generation_prompt;
@@ -100,7 +108,11 @@ extern "C" llama_rs_status llama_rs_apply_chat_template_oai(
             inputs.tools = common_chat_tools_parse_oaicompat(common_json::parse(tools_json));
         }
         if (tool_choice && tool_choice[0] != '\0') {
-            inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(tool_choice);
+            // Since b12767 the parser takes the request's JSON value and the tools
+            // (for the named-function and allowed_tools forms); the engine passes
+            // "auto", "none" or "required", a JSON string.
+            inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(
+                common_json(std::string(tool_choice)), inputs.tools);
         }
 
         const auto params = common_chat_templates_apply(tmpls.get(), inputs);
@@ -347,6 +359,43 @@ extern "C" int llama_rs_fit_params(
         n_ctx_min,
         static_cast<const common_fit_extra_model *>(extra),
         log_level));
+}
+
+// EuLLM addition: see wrapper_common.h. Measures with no_alloc and
+// load_mode NONE, so nothing is allocated and the weights are not read.
+extern "C" int llama_rs_fit_measure(
+    const char * path_model,
+    const struct llama_model_params * mparams,
+    const struct llama_context_params * cparams,
+    size_t * out_model,
+    size_t * out_context,
+    size_t * out_compute,
+    int64_t * out_free,
+    size_t max_devices,
+    size_t * out_n_devices) {
+    if (!path_model || !mparams || !cparams || !out_n_devices) {
+        return 1;
+    }
+    *out_n_devices = 0;
+    try {
+        const auto rows = common_fit_measure(
+            std::vector<std::string>{ path_model }, mparams, cparams, nullptr, nullptr, GGML_LOG_LEVEL_ERROR);
+        size_t n = 0;
+        for (const auto & row : rows) {
+            if (row.kind != common_memory_breakdown_row::DEVICE || n >= max_devices) {
+                continue;
+            }
+            out_model[n]   = row.model;
+            out_context[n] = row.context;
+            out_compute[n] = row.compute;
+            out_free[n]    = row.free;
+            n++;
+        }
+        *out_n_devices = n;
+        return 0;
+    } catch (const std::exception &) {
+        return 1;
+    }
 }
 
 // EuLLM fix: common_memory_breakdown_print's table is emitted via LOG_TRC

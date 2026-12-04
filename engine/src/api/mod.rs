@@ -16,7 +16,10 @@
 //! one is waited for rather than cut off. The residents are kept in
 //! `resident::ResidentModels`.
 
-mod auth;
+pub(crate) mod admin;
+mod anthropic;
+pub(crate) mod auth;
+pub(crate) mod managed;
 mod decision_policy;
 mod decision_traces;
 pub(crate) mod ip_allowlist;
@@ -31,7 +34,7 @@ mod route;
 // path as an HTTP request instead of a second, divergent one.
 pub(crate) mod routes;
 mod systemone;
-mod thinking;
+pub(crate) mod thinking;
 
 pub use auth::Identity;
 pub use route::{CandidateFacts, CatalogFacts, DEFAULT_AUTO_TIMEOUT_MS};
@@ -236,6 +239,14 @@ pub struct AppState {
 
     /// Which browser origins may call the API — see `origin`.
     pub allowed_origins: origin::AllowedOrigins,
+
+    /// Who may delete the Monitor's history or change its retention, and
+    /// who may scrape `/metrics` — see `admin`.
+    pub monitor_access: Arc<admin::MonitorAccess>,
+
+    /// The models a request may name (`EULLM_ALLOWED_MODELS`) — see
+    /// `managed`.
+    pub allowed_models: managed::AllowedModels,
 
     /// What the web tool is allowed to fetch — see `tools::guard`. Resolved
     /// once at startup so a request cannot pay for re-reading the environment,
@@ -494,25 +505,7 @@ impl AppState {
             gguf_path.display()
         );
 
-        // Gemma 4 requires f16 KV cache regardless of the server's configured
-        // baseline (mixed SWA architecture) — see
-        // `inference::correct_kv_cache_for_model` for the rationale. This
-        // must run here, not just in the CLI `run` startup path, so a swap
-        // triggered by a request (on `run` after startup, or on any `serve`)
-        // hits the same correction instead of silently loading incompatible
-        // KV cache types.
-        let (cache_type_k, cache_type_v, kv_corrected) =
-            crate::inference::correct_kv_cache_for_model(
-                &normalized,
-                self.cache_type_k,
-                self.cache_type_v,
-            );
-        if kv_corrected {
-            tracing::warn!(
-                "Gemma 4 detected ({}) with non-f16 KV cache — auto-correcting to f16/f16 (mixed SWA architecture requires it)",
-                crate::audit::sanitize_for_log(&normalized)
-            );
-        }
+        let (cache_type_k, cache_type_v) = (self.cache_type_k, self.cache_type_v);
 
         // What sizing reads about the model, read once for every attempt.
         // The launch flags describe the launch model; whatever is being
@@ -534,9 +527,9 @@ impl AppState {
                 None
             }
         });
-        // The prefetch runs where the expert cache does, on one CUDA or ROCm GPU; it
-        // is on by default, so elsewhere it goes without a word.
-        let moe_prefetch = if crate::fit::moe_cache_support().is_ok() {
+        // The prefetch runs where the expert cache does, on one CUDA or ROCm GPU
+        // only; it is on by default, so elsewhere it goes without a word.
+        let moe_prefetch = if crate::fit::moe_prefetch_support() {
             self.moe_prefetch
         } else {
             0
@@ -696,7 +689,15 @@ impl AppState {
             // The micro-batch and the file mapping this load takes: the
             // flags', unless the expert cache chose (`fit::plan_moe_cache`,
             // `fit::plan_read_into_memory`).
-            let cache_n_ubatch = plan.as_ref().and_then(|plan| plan.n_ubatch);
+            //
+            // Not without flash attention: its compute buffer grows with the micro-batch
+            // times the context, and at 2,048 tokens beside 65,536 of context on
+            // Qwen3.8-Flash-Next it wanted 13,395 MiB; the load tried, logged the
+            // out-of-memory errors, and fell back to the default anyway (28-11-2026).
+            let cache_n_ubatch = plan
+                .as_ref()
+                .and_then(|plan| plan.n_ubatch)
+                .filter(|_| self.flash_attn);
             let load_n_ubatch = cache_n_ubatch
                 .or(self.n_ubatch)
                 .unwrap_or(crate::inference::DEFAULT_N_UBATCH);
@@ -729,6 +730,37 @@ impl AppState {
                 }
                 _ => (n_cpu_moe, self.gpu_split.clone()),
             };
+            // The experts of some layers in RAM on one GPU: the load weighs
+            // the split against what llama.cpp measures, the compute buffer
+            // included, which the plan could only estimate
+            // (`inference::measured_fit`). What stays free beside the model
+            // is what the plan kept, less the micro-batch's estimate.
+            let measured_fit = plan
+                .as_ref()
+                .filter(|plan| {
+                    gpu_split.is_default()
+                        && match plan.basis {
+                            crate::fit::OffloadBasis::MoeExperts { .. } => true,
+                            // Whole on several GPUs: the fastest filled first.
+                            crate::fit::OffloadBasis::Dense(crate::fit::FitDecision::FitsFully) => {
+                                plan.gpu_layers < 0 && crate::fit::device_vram().len() > 1
+                            }
+                            // An expert cache on several GPUs of the CUDA backend:
+                            // the first caches, the others hold whole layers.
+                            crate::fit::OffloadBasis::MoeCache { .. } => {
+                                plan.gpu_layers < 0
+                                    && crate::fit::device_vram().len() > 1
+                                    && !crate::fit::moe_cache_on_first_gpu_alone()
+                            }
+                            _ => false,
+                        }
+                })
+                .map(|plan| crate::inference::measured_fit::MeasuredFit {
+                    keep_bytes: plan.kept_bytes.saturating_sub(crate::fit::ubatch_reserve_bytes(
+                        self.n_ubatch.unwrap_or(crate::inference::DEFAULT_N_UBATCH),
+                    )),
+                    ubatch_raised: self.n_ubatch.is_none() && cache_n_ubatch.is_some(),
+                });
             if cache_n_ubatch.is_some() {
                 tracing::info!(
                     "experts in RAM: reading prompts {load_n_ubatch} tokens at a time (--n-ubatch), \
@@ -769,8 +801,21 @@ impl AppState {
                     load_no_mmap = true;
                 }
             }
-            let moe_prefetch_slots =
-                crate::fit::prefetch_slots(moe_prefetch, load_no_mmap, cpu_moe, n_cpu_moe);
+            // An expert cache beside a GPU of another backend: the first GPU
+            // alone (`fit::moe_cache_on_first_gpu_alone`).
+            let first_gpu_only = moe_cache_bytes > 0
+                && gpu_split.is_default()
+                && crate::fit::moe_cache_on_first_gpu_alone();
+            if first_gpu_only {
+                tracing::info!("{}", crate::fit::FIRST_GPU_ALONE_LINE);
+            }
+            // The prefetch runs on one GPU: with several, only where the
+            // model goes to the first alone.
+            let moe_prefetch_slots = if crate::fit::device_vram().len() > 1 && !first_gpu_only {
+                0
+            } else {
+                crate::fit::prefetch_slots(moe_prefetch, load_no_mmap, cpu_moe, n_cpu_moe)
+            };
             if moe_prefetch_slots > 0 {
                 tracing::info!(
                     "--moe-prefetch: the experts in RAM of a long prompt are copied to the GPU \
@@ -811,6 +856,9 @@ impl AppState {
                 load_threads: self.load_threads,
                 kv_unified: self.kv_unified,
                 gpu_split,
+                measured_fit,
+                op_offload: true,
+                first_gpu_only,
             };
             if mmproj_path.is_some() {
                 tracing::info!("{}", mmproj_placement.describe());
@@ -962,6 +1010,13 @@ impl AppState {
                 "Model swap complete → {} (batch_size={batch_size})",
                 crate::audit::sanitize_for_log(&normalized)
             );
+            crate::monitor::history::event(
+                "model_loaded",
+                format!(
+                    "{} loaded: {batch_size} slot(s), {effective_ctx_size} tokens of context",
+                    crate::audit::sanitize_for_log(&normalized)
+                ),
+            );
 
             // The diagnostic banner `run` prints at startup. `serve` starts
             // with no model, so this is the only place it can be emitted — and
@@ -976,15 +1031,17 @@ impl AppState {
                     .strip_prefix("eullm/")
                     .unwrap_or(&normalized)
                     .to_string(),
-                gpu_layers: self.gpu_layers,
-                cpu_moe: self.cpu_moe,
-                n_cpu_moe: self.n_cpu_moe,
+                // What this load was given, not the server's flags: the plan's
+                // split, and the measure's where it settled on another.
+                gpu_layers,
+                cpu_moe: info.cpu_moe.unwrap_or(cpu_moe),
+                n_cpu_moe: info.n_cpu_moe.unwrap_or(n_cpu_moe),
                 rs_seq: self.rs_seq,
                 // Drafts on the scheduler's one slot only.
                 mtp: if batch_size == 1 { self.mtp } else { 0 },
                 mtp_p_min: self.mtp_p_min,
                 mtp_model: self.mtp_model.clone(),
-                moe_cache_bytes,
+                moe_cache_bytes: info.moe_cache_bytes.unwrap_or(moe_cache_bytes),
                 no_mmap: load_no_mmap,
                 moe_prefetch_slots,
                 ctx_checkpoints: self.ctx_checkpoints,
@@ -993,8 +1050,8 @@ impl AppState {
                 ctx_size: effective_ctx_size,
                 n_ctx_train: info.n_ctx_train,
                 flash_attn: self.flash_attn,
-                cache_type_k,
-                cache_type_v,
+                cache_type_k: info.kv_fallback.map_or(cache_type_k, |(k, _)| k),
+                cache_type_v: info.kv_fallback.map_or(cache_type_v, |(_, v)| v),
                 kv_k_mib: info.kv_k_mib,
                 kv_v_mib: info.kv_v_mib,
                 web: self.web_enabled,
@@ -1285,6 +1342,10 @@ impl AppState {
         };
         let name = model.name.clone();
         retire(model).await;
+        crate::monitor::history::event(
+            "model_unloaded",
+            format!("{} unloaded", crate::audit::sanitize_for_log(&name)),
+        );
         Some(name)
     }
 
@@ -3076,6 +3137,14 @@ pub async fn serve(cfg: ServeConfig) -> Result<(), Box<dyn std::error::Error>> {
         )
     })?);
     let allowed_origins = origin::AllowedOrigins::load(env_file);
+    // Fatal when set but unusable, for the reason the API keys are: whoever
+    // set a secret to guard the Monitor's history must not find it unguarded.
+    let monitor_access = Arc::new(admin::MonitorAccess::load(env_file).map_err(|e| {
+        format!(
+            "{e}\n  Refusing to start: the Monitor's administration or /metrics would \
+             not be guarded the way you configured."
+        )
+    })?);
     // Fatal when configured but unusable, for the reason the API keys are: an
     // operator who wrote a policy and gets every option through because of a
     // typo in it is worse off than one whose server refused to start.
@@ -3104,6 +3173,7 @@ pub async fn serve(cfg: ServeConfig) -> Result<(), Box<dyn std::error::Error>> {
     // be read from the environment only.
     let allow_model_paths = crate::settings::flag("EULLM_ALLOW_MODEL_PATHS");
 
+    crate::extensions::set_api_keys_required(api_keys.is_enabled());
     if api_keys.is_enabled() {
         tracing::info!(
             "API authentication: enabled — keys: {}  [source: {}]",
@@ -3201,6 +3271,34 @@ pub async fn serve(cfg: ServeConfig) -> Result<(), Box<dyn std::error::Error>> {
              enable it.",
             audit.log_path().display(),
         ),
+    }
+    // The Monitor's sampler runs from now on, watched or not, and its history
+    // goes where EULLM_METRICS_DIR says. Never fatal: see `monitor::history`.
+    crate::monitor::history::init();
+    crate::monitor::system::start();
+    let allowed_models = managed::AllowedModels::load();
+    {
+        let (admin, metrics) = monitor_access.describe();
+        tracing::info!("Administration (EULLM_ADMIN_KEY): {admin}");
+        if monitor_access.admin_enabled() {
+            tracing::info!(
+                "Managed server: downloading, deleting and unloading models, and a request's \
+                 keep_alive, need the admin key (X-Admin-Key)"
+            );
+        }
+        tracing::info!("Prometheus /metrics (EULLM_METRICS_TOKEN): {metrics}");
+        tracing::info!(
+            "Models a request may name: {}  [source: {}]",
+            allowed_models.describe(),
+            allowed_models.source()
+        );
+        // Cosmetic, so never fatal: whatever it is set to, the server starts.
+        let pro_hints = crate::ui::ProHints::load();
+        tracing::info!(
+            "EuLLM Pro pages in the chat's admin menu: {}",
+            pro_hints.reason
+        );
+        crate::ui::set_pro_hints(&pro_hints, monitor_access.admin_enabled());
     }
     match &decision_traces {
         Some(traces) => tracing::info!(
@@ -3353,6 +3451,8 @@ pub async fn serve(cfg: ServeConfig) -> Result<(), Box<dyn std::error::Error>> {
         ip_allowlist,
         api_keys,
         allowed_origins,
+        monitor_access: monitor_access.clone(),
+        allowed_models: allowed_models.clone(),
         web_policy,
         allow_model_paths,
         launch_model: cfg.launch_model,
@@ -3552,6 +3652,8 @@ impl AppState {
             ip_allowlist: ip_allowlist::IpAllowlist::load(absent),
             api_keys: Arc::new(api_keys),
             allowed_origins: origin::AllowedOrigins::load(absent),
+            monitor_access: Arc::new(admin::MonitorAccess::disabled()),
+            allowed_models: managed::AllowedModels::default(),
             web_policy: crate::tools::guard::WebPolicy::default(),
             allow_model_paths: false,
             launch_model: None,
@@ -3622,7 +3724,10 @@ async fn enforce_ip_allowlist(
         .extensions()
         .get::<Identity>()
         .is_some_and(Identity::is_authenticated);
-    if authenticated || state.ip_allowlist.is_allowed(addr.ip()) {
+    // The chat page's own files, let through without a key (see
+    // `enforce_auth`): whoever has a key may be anywhere.
+    let page_file = req.extensions().get::<PageFile>().is_some();
+    if authenticated || page_file || state.ip_allowlist.is_allowed(addr.ip()) {
         next.run(req).await
     } else {
         tracing::warn!("Rejected request from disallowed IP {}", addr.ip());
@@ -3652,12 +3757,43 @@ async fn enforce_ip_allowlist(
 /// a header on every subsequent fetch). It is deliberately **not** accepted on
 /// the API listener: a token in a URL ends up in proxy logs, browser history
 /// and `Referer` headers, and no programmatic client needs it.
+/// Marks a request for one of the chat page's own files that `enforce_auth`
+/// let through without a key, for `enforce_ip_allowlist` to let through too.
+/// A request extension: only this process sets it.
+#[derive(Clone, Copy)]
+struct PageFile;
+
 async fn enforce_auth(
     State((state, allow_query_token)): State<(Arc<AppState>, bool)>,
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    // Authenticated already by an embedding program's own middleware, which
+    // runs outside this one (see `crate::extensions`): a client cannot set a
+    // request extension, so this is code in this process speaking.
+    if req
+        .extensions()
+        .get::<Identity>()
+        .is_some_and(Identity::is_authenticated)
+    {
+        return next.run(req).await;
+    }
     let presented = extract_token(&req, allow_query_token);
+    // With API keys on, the chat page's own files (its HTML, scripts, styles
+    // and logos: the same for everyone, no data in them) are served without
+    // one, on the chat's listener only. A browser sends no header when it
+    // fetches a script or a stylesheet, so asking for the key there left the
+    // page without them (0.9.20 and earlier). Everything the page reads,
+    // `/api` and `/v1`, still needs the key. GET and HEAD only.
+    if allow_query_token
+        && presented.is_none()
+        && state.api_keys.is_enabled()
+        && matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD)
+        && crate::ui::is_page_file(req.uri().path())
+    {
+        req.extensions_mut().insert(PageFile);
+        return next.run(req).await;
+    }
     // `/v1/systemone` refusals, and its feedback's, carry the body its
     // clients parse (see `systemone::ApiError`); every other endpoint keeps
     // the one it had.
@@ -3894,9 +4030,15 @@ fn api_router(state: Arc<AppState>) -> Router {
     // Layers run outermost-last: `enforce_auth` is added last, so it sees the
     // request first. The order is load-bearing — see `enforce_ip_allowlist` for
     // why authentication must precede the address check rather than follow it.
-    Router::new()
+    let router = Router::new()
         .nest("/api", routes::api_routes())
         .nest("/v1", routes::openai_routes())
+        // Innermost: the perimeter has let the request in by now. See
+        // `managed` for what only an administrator may do.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            managed::enforce_managed,
+        ))
         .layer(axum::middleware::from_fn(read_body_as_json))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(cors)
@@ -3912,7 +4054,13 @@ fn api_router(state: Arc<AppState>) -> Router {
             (state.clone(), false),
             enforce_auth,
         ))
-        .with_state(state)
+        // Outside the layers above: a Prometheus server scrapes from another
+        // machine with a token of its own, which is neither an API key nor
+        // bound to the IP allowlist (see `admin`). The API port only: the
+        // chat's is for browsers.
+        .route("/metrics", axum::routing::get(routes::prometheus_metrics))
+        .with_state(state);
+    crate::extensions::wrap_api(router)
 }
 
 /// Build the chat-UI router. Includes the same API routes (so the embedded
@@ -3927,10 +4075,14 @@ fn ui_router(state: Arc<AppState>) -> Router {
     // controls — exempting it would simply move the open door to another port.
     // It differs in one respect: a token may arrive as `?api_key=…`, because a
     // browser cannot set a header on its first navigation. See `enforce_auth`.
-    Router::new()
+    let router = Router::new()
         .nest("/api", routes::api_routes())
         .nest("/v1", routes::openai_routes())
         .merge(crate::ui::router())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            managed::enforce_managed,
+        ))
         .layer(axum::middleware::from_fn(read_body_as_json))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(cors)
@@ -3946,7 +4098,8 @@ fn ui_router(state: Arc<AppState>) -> Router {
             (state.clone(), true),
             enforce_auth,
         ))
-        .with_state(state)
+        .with_state(state);
+    crate::extensions::wrap_chat(router)
 }
 
 #[cfg(test)]
@@ -4600,6 +4753,115 @@ mod http_tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// With API keys on, the chat's listener serves the page's own files
+    /// without a key (a browser cannot send one for a script), and nothing
+    /// else: the API beside them, and the API listener, still need it.
+    #[tokio::test]
+    async fn with_api_keys_the_chat_page_loads_and_its_api_still_needs_the_key() {
+        let tmp = std::env::temp_dir().join(format!("eullm-page-files-{}", uuid::Uuid::new_v4()));
+        let keys = auth::ApiKeys::from_spec("ci:0123456789abcdef01").expect("keys");
+        let state = Arc::new(AppState::for_tests(ModelStore::at(tmp.clone()), keys));
+        let ui = spawn_app(ui_router(state.clone())).await;
+        let client = reqwest::Client::new();
+        for path in crate::ui::PAGE_FILES {
+            let r = client.get(format!("{ui}{path}")).send().await.unwrap();
+            assert_eq!(r.status(), 200, "{path}");
+        }
+        let (status, _) = get_json(&format!("{ui}/api/tags")).await;
+        assert_eq!(status, 401, "the API beside the page");
+        let (status, _) = get_json(&format!("{ui}/api/about")).await;
+        assert_eq!(status, 401);
+        let r = client
+            .get(format!("{ui}/api/tags"))
+            .header("X-Api-Key", "0123456789abcdef01")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "with the key");
+        let r = client.post(format!("{ui}/")).send().await.unwrap();
+        assert_ne!(r.status(), 200, "a POST to a page file is no GET");
+        // The API listener has no page: nothing there is let through.
+        let api = spawn_app(api_router(state)).await;
+        let r = client.get(format!("{api}/eullm-ui/app.js")).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Serve `app` on a free port, as `spawn_state` serves the API router.
+    async fn spawn_app(app: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        format!("http://{addr}")
+    }
+
+    /// An embedding program's middleware, outside the engine's perimeter,
+    /// names the caller (`crate::extensions`): the API keys let it through,
+    /// where the same request with no key and no name is refused.
+    #[tokio::test]
+    async fn an_identity_named_by_an_outer_middleware_passes_the_api_keys() {
+        let tmp = std::env::temp_dir().join(format!("eullm-ext-identity-{}", uuid::Uuid::new_v4()));
+        let keys = auth::ApiKeys::from_spec("ci:0123456789abcdef01").expect("keys");
+        let state = Arc::new(AppState::for_tests(ModelStore::at(tmp.clone()), keys));
+        let named = api_router(state.clone()).layer(axum::middleware::from_fn(
+            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                req.extensions_mut().insert(Identity::named("mario.rossi"));
+                next.run(req).await
+            },
+        ));
+        let base = spawn_app(named).await;
+        let (status, body) = get_json(&format!("{base}/api/tags")).await;
+        assert_eq!(status, 200, "{body}");
+        let plain = spawn_app(api_router(state)).await;
+        let (status, _) = get_json(&format!("{plain}/api/tags")).await;
+        assert_eq!(status, 401);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// With an admin key, unloading needs it, or an in-process grant.
+    #[tokio::test]
+    async fn a_managed_server_unloads_for_the_administrator_only() {
+        const KEY: &str = "an-admin-key-for-tests-0123";
+        let tmp = std::env::temp_dir().join(format!("eullm-managed-{}", uuid::Uuid::new_v4()));
+        let absent = std::path::Path::new("/nonexistent/eullm-test/.env");
+        let mut state = AppState::for_tests(
+            ModelStore::at(tmp.clone()),
+            auth::ApiKeys::load(absent).expect("no keys"),
+        );
+        state.monitor_access = Arc::new(admin::MonitorAccess::from_secrets(Some(KEY), None));
+        let state = Arc::new(state);
+        let base = spawn_app(api_router(state.clone())).await;
+        let client = reqwest::Client::new();
+        let r = client.post(format!("{base}/api/unload")).send().await.unwrap();
+        assert_eq!(r.status(), 403);
+        let body: serde_json::Value = r.json().await.unwrap();
+        assert_eq!(body["admin"], "missing", "{body}");
+        let r = client
+            .post(format!("{base}/api/unload"))
+            .header("X-Admin-Key", KEY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+
+        let granted = spawn_app(api_router(state).layer(axum::middleware::from_fn(
+            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                req.extensions_mut().insert(admin::AdminGrant);
+                next.run(req).await
+            },
+        )))
+        .await;
+        let r = client.post(format!("{granted}/api/unload")).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// Ollama clients call `/api/ps` to see what is loaded; it answered 404.
     #[tokio::test]
     async fn api_ps_answers_with_no_model() {
@@ -5230,6 +5492,58 @@ mod http_tests {
         assert!(!tags.to_string().contains("eullm-router"), "{tags}");
         let (_, models) = get_json(&format!("{base}/v1/models")).await;
         assert!(!models.to_string().contains(r#""id":"auto""#), "{models}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `/v1/messages` answers through `/v1/chat/completions` and errs in
+    /// Anthropic's shape, which Claude Code and the Anthropic SDKs read: a
+    /// model nobody has is `not_found_error`, a request that does not
+    /// translate `invalid_request_error`.
+    #[tokio::test]
+    async fn anthropic_messages_err_in_anthropic_shape() {
+        let tmp = std::env::temp_dir().join(format!("eullm-messages-{}", uuid::Uuid::new_v4()));
+        let base = spawn(store_with_one_model(&tmp, "a-pulled-model")).await;
+        let (status, text) = post_json(
+            &format!("{base}/v1/messages"),
+            serde_json::json!({
+                "model": "no-such-model",
+                "max_tokens": 16,
+                "messages": [{ "role": "user", "content": "hi" }],
+            }),
+        )
+        .await;
+        assert_eq!(status, 404, "{text}");
+        let answer: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(answer["type"], "error");
+        assert_eq!(answer["error"]["type"], "not_found_error");
+        assert!(text.contains("no-such-model"), "{text}");
+
+        let (status, text) = post_json(
+            &format!("{base}/v1/messages"),
+            serde_json::json!({ "model": "a-pulled-model", "messages": [{ "role": "tool", "content": "x" }] }),
+        )
+        .await;
+        assert_eq!(status, 400, "{text}");
+        let answer: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(answer["error"]["type"], "invalid_request_error");
+        assert!(text.contains("messages[0].role"), "{text}");
+
+        // Streamed, the stream opens at once with `message_start`, and what
+        // goes wrong after it is an `error` event.
+        let (status, text) = post_json(
+            &format!("{base}/v1/messages"),
+            serde_json::json!({
+                "model": "no-such-model",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "hi" }],
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let start = text.find("event: message_start").expect("message_start");
+        let error = text.find("event: error").expect("an error event");
+        assert!(start < error, "{text}");
+        assert!(text.contains("not_found_error"), "{text}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

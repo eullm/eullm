@@ -1237,6 +1237,72 @@ own worktree, label `v090f`, round `r-v090f`, the campaigns of `r-v090` with
 4-hour jobs; behind them by dependency, under `v090f-long`, the soaks no
 4-hour job holds, once more on the binary the next release is made from.
 
+26-11-2026: no session from 19-11. `v090f`'s round and soaks were queued to
+about 23-11; what they gave, and how many days the queue stood empty after
+them, is read today. Meanwhile eight releases, 0.9.1 to 0.10.10 (25-11),
+among them what changes inference: llama.cpp b12632 in 0.9.50 (Inkling 2's
+looped architecture; patch `0013` dropped, so the ROCm build of 0.10.10 is
+its first on the MI250X), the answers read in each family's own format
+(0.9.60), the MoE split settled on what llama.cpp measures before the load
+and a micro-batch whose buffer does not fit falling back to 512 (both
+0.9.60), several requests at once for models with a projector (0.9.1).
+Queued: the tag `EuLLM-v0.10.10` built in its own worktree (`eullm-v01010`,
+`eullm-target/v01010`), label `v01010`, round `r-v01010`, the campaigns of
+`r-v090f` and the same points set aside, two chains of 4-hour jobs, and
+behind them by dependency, under `v01010-long`, the soaks no 4-hour job
+holds: about four days, to 30-11.
+Read that evening: the queue stood empty from 24-11 (0.3 node-hours that day,
+0 on 25-11 and 26-11): `v090f`'s round ended 851 points done and 2 failed
+(GLM-5.3-Flash at two GCDs once more, on 19-11, and `ram-480b`'s third
+timeout on 20-11), its soaks 11 done, none failed, and nothing was queued
+behind them. 2,211 node-hours left, 380 ahead of the straight line (15.1
+days), from 432 on 19-11. 0.10.10 built (`eullm 0.10.10 (ROCm)
+[4afb91b6175a]`): 933 points planned, 60 set aside, 852 of 853 timed from
+earlier runs; two chains of 16 jobs of 4 hours ending in 24060845 and
+24060861 (24060830 and 24060846 running at once), and `v01010-long`'s 11
+soaks in a chain of 13 jobs of 8 hours, 24060909 to 24060921, after
+`afterany:24060845:24060861`. Submitting the 45 jobs took about an hour:
+`sbatch` was slow that evening. Covered to about 30-11; the next work goes
+in behind 24060921 by 29-11.
+
+27-11-2026, CSC's notice: **LUMI offline 11-29 January 2027**, ROCm 7.2.4 and
+programming environment 26.03 after it (`lumi-g.md`, "The machine"). What it
+does to this plan:
+
+- **The margin was smaller than `nodi` said.** Its straight line ran over the
+  whole calendar, the 19 days off included; a line over the days the machine
+  is up is steeper (28.1 node-hours a day, not 25.1) and on 26-11 the spend
+  was about 150 node-hours ahead of it (5.4 days), not 380 (15.1).
+  `budget.margin` and `nodi` now leave announced downtimes out of the line,
+  of the days to go and of when the hours run out (`LUMI_DOWN`, set to
+  2027-01-11:2027-01-29 by default).
+- **What is left must go in 84 days, not 103**: 2,211 node-hours at 26.3 a
+  day, so about 30 a day from now to 10-01 (one node and a quarter busy
+  around the clock), no day empty, and over Christmas chains long enough to
+  reach 10-01 without a session. Jobs end before 11-01: a job whose time
+  crosses into the break does not start.
+- **ROCm 7.** The binaries built so far link ROCm 6.3.4 and are not expected
+  to start after the update; the engine is built again with ROCm 7.2.4 then,
+  and before the break once with ROCm 7.0 (which the present driver runs),
+  to find what the move breaks (the HIP sides of patches `0011` and the
+  expert cache, RCCL) while LUMI is still up, and to measure ROCm 6.3 against
+  7.0 on the same engine, so that the first round after the break is read
+  against the right baseline.
+
+28-11-2026: no ROCm 7 module on LUMI yet (`rocm/5.2.5` to `rocm/6.4.4`, the
+system's 6.3.4; stacks `LUMI/24.03`, `25.03`, `25.09`, no `26.03` with its
+`rocm/7.0.3`), but CSC's container images are there:
+`/appl/local/containers/easybuild-sif-images/cpe-26.03.01-SP7-LUMI-26.01-ROCm-7.2.4.sif`
+with its recipe `ccpe-26.03-rocm-7.2.4-SP7-LUMI.eb`, LUMI as it will be
+after the break. Installed in the project's EasyBuild tree
+(`/projappl/project_465003366/EasyBuild`; EasyBuild writes into the first
+path of `EASYBUILD_SOURCEPATH`, so the images' read-only directory goes
+second, the first try failing on "Permission denied"). Inside: ROCm 7.2.4 at
+`/opt/rocm`, GCC 14.3.0, CMake 3.28.3, git, hipcc; no cargo, which is the
+host's. `tools/lumi/build_engine_ccpe.sh` runs `build_engine.sh` in the
+container with the host's cargo: 0.10.10 built that way next, into
+`eullm-target/v01010-rocm72`.
+
 25-10-2026, evening, `mtp-ab` on the twins, the first measurement of MTP on
 the MI250X with drafts (jobs 23140145 on `next25` and 23140146 on `next26`,
 `standard-g`, about ten minutes each; the two `small-g` copies were
