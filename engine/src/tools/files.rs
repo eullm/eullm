@@ -1377,6 +1377,25 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_heading_is_never_left_at_the_foot_of_a_page() {
+        // However much comes before it, the heading lands on the page of
+        // the line under it, a heading on two lines too (a quote as a
+        // slide's title, the one that was left behind).
+        let long = "parole ".repeat(14);
+        for n in 30..90 {
+            let before: String = (0..n).map(|i| format!("Riga {i}.\n\n")).collect();
+            let source = format!("{before}## {long}TITOLO\nSEGUE\n");
+            let made = render("t.pdf", &source).unwrap();
+            let text = String::from_utf8_lossy(&made.bytes);
+            let page = text
+                .split("endstream")
+                .find(|p| p.contains("TITOLO"))
+                .unwrap();
+            assert!(page.contains("SEGUE"), "{n} lines before the heading");
+        }
+    }
+
+    #[test]
     fn render_goes_by_the_extension() {
         assert_eq!(
             render("dati.CSV", "a,b\n").unwrap().mime,
