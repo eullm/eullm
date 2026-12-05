@@ -1,9 +1,13 @@
-//! PowerPoint (`.pptx`): a slide per `Slide`, 16:9, its title and its lines
-//! in text boxes on a blank layout, so that nothing depends on a template's
-//! placeholders. The package holds what PowerPoint needs to open it: the
-//! presentation, a slide master, its one layout, a theme and the slides.
+//! PowerPoint (`.pptx`): a slide per `Slide`, 16:9, drawn with shapes and
+//! text boxes on a blank layout, so that nothing depends on a template's
+//! placeholders. The first slide is a cover (EU blue, the title large in
+//! white over a gold rule); the others have their title on a blue band,
+//! their lines below it, tables as tables (a blue header, banded rows), and
+//! their number at the foot. The package holds what PowerPoint needs to
+//! open it: the presentation, a slide master, its one layout, a theme and
+//! the slides.
 
-use super::{Run, Slide, SlideLine, XML_HEAD, inlines, xml, zip_of};
+use super::{Layout, Look, Run, Slide, SlideLine, XML_HEAD, inlines, number, xml, zip_of};
 
 pub(super) const PPTX_MIME: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.presentation";
@@ -13,7 +17,7 @@ const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relatio
 const EMPTY_TREE: &str = r#"<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>"#;
 
 /// A presentation of `slides`.
-pub(super) fn pptx(slides: &[Slide]) -> std::io::Result<Vec<u8>> {
+pub(super) fn pptx(slides: &[Slide], look: &Look) -> std::io::Result<Vec<u8>> {
     let mut parts: Vec<(String, String)> = Vec::new();
     let mut overrides = String::new();
     let mut slide_ids = String::new();
@@ -34,7 +38,10 @@ pub(super) fn pptx(slides: &[Slide]) -> std::io::Result<Vec<u8>> {
             r#"<Relationship Id="rId{}" Type="{REL}/slide" Target="slides/slide{n}.xml"/>"#,
             n + 2
         ));
-        parts.push((format!("ppt/slides/slide{n}.xml"), slide_xml(slide)));
+        parts.push((
+            format!("ppt/slides/slide{n}.xml"),
+            slide_xml(slide, i, slides.len(), look),
+        ));
         parts.push((
             format!("ppt/slides/_rels/slide{n}.xml.rels"),
             rels(&format!(
@@ -78,7 +85,7 @@ pub(super) fn pptx(slides: &[Slide]) -> std::io::Result<Vec<u8>> {
                 r#"<Relationship Id="rId1" Type="{REL}/slideMaster" Target="../slideMasters/slideMaster1.xml"/>"#
             )),
         ),
-        ("ppt/theme/theme1.xml", theme()),
+        ("ppt/theme/theme1.xml", theme(look)),
     ];
     for (path, content) in &parts {
         all.push((path.as_str(), content.clone()));
@@ -92,102 +99,566 @@ fn rels(inner: &str) -> String {
     )
 }
 
-/// A slide: the title across the top, the lines in a box below it; the
-/// text shrinks when it does not fit (`normAutofit`).
-fn slide_xml(slide: &Slide) -> String {
-    let mut tree = String::new();
-    if !slide.title.is_empty() {
-        tree.push_str(&text_box(
-            2,
-            "Title",
-            (609600, 365760, 10972800, 1005840),
-            &format!(r#"<a:p>{}</a:p>"#, runs(&slide.title, 3600, true, "003399")),
-            "b",
-        ));
-    }
-    if !slide.lines.is_empty() {
-        let mut paragraphs = String::new();
-        for line in &slide.lines {
-            paragraphs.push_str(&match line {
-                SlideLine::Bullet(t) => format!(
-                    r#"<a:p><a:pPr marL="342900" indent="-342900"><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>{}</a:p>"#,
-                    runs(t, 2000, false, "")
-                ),
-                SlideLine::Numbered(_, t) => format!(
-                    r#"<a:p><a:pPr marL="457200" indent="-457200"><a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/></a:pPr>{}</a:p>"#,
-                    runs(t, 2000, false, "")
-                ),
-                SlideLine::Text(t) => {
-                    format!(r#"<a:p><a:pPr><a:buNone/></a:pPr>{}</a:p>"#, runs(t, 2000, false, ""))
-                }
-                SlideLine::Code(t) => format!(
-                    r#"<a:p><a:pPr><a:buNone/></a:pPr><a:r><a:rPr lang="it-IT" sz="1400" dirty="0"><a:latin typeface="Consolas"/></a:rPr><a:t>{}</a:t></a:r></a:p>"#,
-                    xml(t)
-                ),
-            });
-        }
-        tree.push_str(&text_box(
-            3,
-            "Body",
-            (609600, 1554480, 10972800, 4846320),
-            &paragraphs,
-            "t",
-        ));
-    }
-    format!(
-        r#"{XML_HEAD}<p:sld {NS}><p:cSld><p:spTree>{EMPTY_TREE}{tree}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"#
-    )
-}
+// The slide's geometry, in EMU (914,400 to the inch): 13.33 × 7.5 inches.
+const SLIDE_W: u64 = 12_192_000;
+const SLIDE_H: u64 = 6_858_000;
+const SIDE: u64 = 609_600;
+const BAND_H: u64 = 1_143_000;
+const TOP: u64 = BAND_H + 320_040;
+const BOTTOM: u64 = SLIDE_H - 548_640;
 
-/// A text box at `(x, y, width, height)` in EMU.
-fn text_box(
+/// A slide being drawn: its shapes, the next shape's id, and the look.
+struct Draw<'a> {
+    tree: String,
     id: u32,
-    name: &str,
-    (x, y, cx, cy): (u64, u64, u64, u64),
-    paragraphs: &str,
-    anchor: &str,
-) -> String {
+    look: &'a Look,
+}
+
+impl Draw<'_> {
+    fn next(&mut self) -> u32 {
+        self.id += 1;
+        self.id
+    }
+
+    /// A filled rectangle without an outline.
+    fn rect(&mut self, (x, y, cx, cy): (u64, u64, u64, u64), fill: &str) {
+        let id = self.next();
+        self.tree.push_str(&format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Shape {id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="{fill}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>"#
+        ));
+    }
+
+    /// A text box of `paragraphs`; the text shrinks when it does not fit.
+    fn text(&mut self, (x, y, cx, cy): (u64, u64, u64, u64), paragraphs: &str, anchor: &str) {
+        if paragraphs.is_empty() {
+            return;
+        }
+        let id = self.next();
+        self.tree.push_str(&format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Text {id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" anchor="{anchor}"><a:normAutofit/></a:bodyPr><a:lstStyle/>{paragraphs}</p:txBody></p:sp>"#
+        ));
+    }
+
+    /// A line's runs at `size` hundredths of a point in `color`.
+    fn runs(&self, text: &str, size: u32, bold: bool, italic: bool, color: &str) -> String {
+        let font = self
+            .look
+            .font
+            .as_deref()
+            .map(|f| format!(r#"<a:latin typeface="{}"/>"#, xml(f)))
+            .unwrap_or_default();
+        inlines(text)
+            .iter()
+            .map(|r: &Run| {
+                let b = if bold || r.bold { r#" b="1""# } else { "" };
+                let i = if italic || r.italic { r#" i="1""# } else { "" };
+                let face = if r.code { r#"<a:latin typeface="Consolas"/>"#.to_string() } else { font.clone() };
+                format!(
+                    r#"<a:r><a:rPr lang="it-IT" sz="{size}"{b}{i} dirty="0"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill>{face}</a:rPr><a:t>{}</a:t></a:r>"#,
+                    xml(&r.text)
+                )
+            })
+            .collect()
+    }
+
+    /// A paragraph of `text`, aligned `align` (`l`, `ctr`, `r`).
+    fn para(
+        &self,
+        text: &str,
+        size: u32,
+        bold: bool,
+        italic: bool,
+        color: &str,
+        align: &str,
+    ) -> String {
+        format!(
+            r#"<a:p><a:pPr algn="{align}"><a:buNone/></a:pPr>{}</a:p>"#,
+            self.runs(text, size, bold, italic, color)
+        )
+    }
+
+    /// A line of a slide as a paragraph; `on_accent` when it lies on the
+    /// accent colour (a cover).
+    fn line(&self, line: &SlideLine, size: u32, on_accent: bool) -> String {
+        let look = self.look;
+        let (color, mark, quote) = if on_accent {
+            (
+                look.on_accent.as_str(),
+                look.on_accent.as_str(),
+                look.on_accent.as_str(),
+            )
+        } else {
+            (look.text.as_str(), look.rule.as_str(), look.muted.as_str())
+        };
+        let space = r#"<a:spcBef><a:spcPts val="600"/></a:spcBef>"#;
+        match line {
+            SlideLine::Bullet(t) => format!(
+                r#"<a:p><a:pPr marL="342900" indent="-342900">{space}<a:buClr><a:srgbClr val="{mark}"/></a:buClr><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>{}</a:p>"#,
+                self.runs(t, size, false, false, color)
+            ),
+            SlideLine::Numbered(_, t) => format!(
+                r#"<a:p><a:pPr marL="457200" indent="-457200">{space}<a:buClr><a:srgbClr val="{mark}"/></a:buClr><a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/></a:pPr>{}</a:p>"#,
+                self.runs(t, size, false, false, color)
+            ),
+            SlideLine::Text(t) => format!(
+                r#"<a:p><a:pPr>{space}<a:buNone/></a:pPr>{}</a:p>"#,
+                self.runs(t, size, false, false, color)
+            ),
+            SlideLine::Heading(t) => format!(
+                r#"<a:p><a:pPr>{space}<a:buNone/></a:pPr>{}</a:p>"#,
+                self.runs(
+                    t,
+                    size,
+                    true,
+                    false,
+                    if on_accent { color } else { &look.accent }
+                )
+            ),
+            SlideLine::Quote(t) => format!(
+                r#"<a:p><a:pPr marL="228600">{space}<a:buNone/></a:pPr>{}</a:p>"#,
+                self.runs(t, size, false, true, quote)
+            ),
+            SlideLine::Code(t) => format!(
+                r#"<a:p><a:pPr><a:buNone/></a:pPr><a:r><a:rPr lang="it-IT" sz="{}" dirty="0"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:latin typeface="Consolas"/></a:rPr><a:t>{}</a:t></a:r></a:p>"#,
+                size * 7 / 10,
+                xml(t)
+            ),
+            SlideLine::Table(_) => String::new(),
+        }
+    }
+
+    /// A table across the slide at `y`, no taller than `room` when its rows
+    /// can shrink to fit: a header on the accent when there is more than one
+    /// row, the others banded. Returns its height.
+    fn table(&mut self, rows: &[Vec<String>], y: u64, room: u64) -> u64 {
+        let look = self.look;
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(1) as u64;
+        let width = SLIDE_W - 2 * SIDE;
+        let col_w = width / columns;
+        let row_h = (room / rows.len().max(1) as u64).clamp(274_320, 457_200);
+        let size = match row_h {
+            0..365_760 => 1200,
+            365_760..457_200 => 1400,
+            _ => 1600,
+        };
+        let band = if look.dark { "1F2937" } else { "F3F4F6" };
+        let plain = if look.dark {
+            look.background.as_str()
+        } else {
+            "FFFFFF"
+        };
+        let grid: String = (0..columns)
+            .map(|_| format!(r#"<a:gridCol w="{col_w}"/>"#))
+            .collect();
+        let header = rows.len() > 1;
+        let mut body = String::new();
+        for (r, row) in rows.iter().enumerate() {
+            let (fill, color, bold) = match (header && r == 0, r % 2) {
+                (true, _) => (look.accent.as_str(), look.on_accent.as_str(), true),
+                (false, 1) => (band, look.text.as_str(), false),
+                _ => (plain, look.text.as_str(), false),
+            };
+            body.push_str(&format!(r#"<a:tr h="{row_h}">"#));
+            for c in 0..columns as usize {
+                let text = row.get(c).map(String::as_str).unwrap_or("");
+                body.push_str(&format!(
+                    r#"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{}</a:p></a:txBody><a:tcPr marL="91440" marR="91440" marT="45720" marB="45720" anchor="ctr"><a:solidFill><a:srgbClr val="{fill}"/></a:solidFill></a:tcPr></a:tc>"#,
+                    self.runs(text, size, bold, false, color)
+                ));
+            }
+            body.push_str("</a:tr>");
+        }
+        let height = row_h * rows.len() as u64;
+        let id = self.next();
+        self.tree.push_str(&format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="Table {id}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{SIDE}" y="{y}"/><a:ext cx="{width}" cy="{height}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>{grid}</a:tblGrid>{body}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
+        ));
+        height
+    }
+}
+
+/// A slide's XML in its layout: the first slide a cover unless it says
+/// otherwise.
+fn slide_xml(slide: &Slide, index: usize, total: usize, look: &Look) -> String {
+    let layout = match slide.layout {
+        Layout::Default if index == 0 => Layout::Cover,
+        layout => layout,
+    };
+    let mut d = Draw {
+        tree: String::new(),
+        id: 1,
+        look,
+    };
+    if look.background != "FFFFFF" {
+        d.rect((0, 0, SLIDE_W, SLIDE_H), &look.background);
+    }
+    match layout {
+        Layout::Cover | Layout::Section => cover(&mut d, slide, layout == Layout::Section),
+        _ => {
+            band(&mut d, slide);
+            match layout {
+                Layout::Columns => columns(&mut d, slide),
+                Layout::Number => figure(&mut d, slide),
+                Layout::Quote => quote(&mut d, slide),
+                Layout::Bars if bars(&mut d, slide) => {}
+                _ => content(&mut d, slide),
+            }
+            let n = d.para(
+                &format!("{} / {total}", index + 1),
+                1200,
+                false,
+                false,
+                &look.muted,
+                "r",
+            );
+            d.text(
+                (
+                    SLIDE_W - SIDE - 1_828_800,
+                    SLIDE_H - 457_200,
+                    1_828_800,
+                    320_040,
+                ),
+                &n,
+                "ctr",
+            );
+        }
+    }
     format!(
-        r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" anchor="{anchor}"><a:normAutofit/></a:bodyPr><a:lstStyle/>{paragraphs}</p:txBody></p:sp>"#
+        r#"{XML_HEAD}<p:sld {NS}><p:cSld><p:spTree>{EMPTY_TREE}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"#,
+        d.tree
     )
 }
 
-/// A line's runs at `size` hundredths of a point, bold throughout when
-/// `bold`, in `color` when one is given.
-fn runs(text: &str, size: u32, bold: bool, color: &str) -> String {
-    inlines(text)
+/// The cover, or a section divider: the accent everywhere, the title large
+/// over a rule; a cover's lines below, a divider's in small.
+fn cover(d: &mut Draw, slide: &Slide, section: bool) {
+    let look = d.look;
+    d.rect((0, 0, SLIDE_W, SLIDE_H), &look.accent);
+    let rule = if look.rule == look.accent {
+        look.on_accent.clone()
+    } else {
+        look.rule.clone()
+    };
+    let (title_y, rule_y) = if section {
+        (2_286_000, 3_840_480)
+    } else {
+        (1_371_600, 3_520_440)
+    };
+    d.rect((SIDE, rule_y, 1_828_800, 54_864), &rule);
+    if !slide.title.is_empty() {
+        let size = if section { 4000 } else { 4400 };
+        let title = d.para(&slide.title, size, true, false, &look.on_accent, "l");
+        d.text(
+            (SIDE, title_y, SLIDE_W - 2 * SIDE, rule_y - title_y - 91_440),
+            &title,
+            "b",
+        );
+    }
+    let lines: Vec<&SlideLine> = slide
+        .lines
         .iter()
-        .map(|r: &Run| {
-            let b = if bold || r.bold { r#" b="1""# } else { "" };
-            let i = if r.italic { r#" i="1""# } else { "" };
-            let mut children = String::new();
-            if !color.is_empty() {
-                children.push_str(&format!(r#"<a:solidFill><a:srgbClr val="{color}"/></a:solidFill>"#));
-            }
-            if r.code {
-                children.push_str(r#"<a:latin typeface="Consolas"/>"#);
-            }
-            format!(
-                r#"<a:r><a:rPr lang="it-IT" sz="{size}"{b}{i} dirty="0">{children}</a:rPr><a:t>{}</a:t></a:r>"#,
-                xml(&r.text)
+        .filter(|l| !matches!(l, SlideLine::Table(_)))
+        .collect();
+    let size = if section || lines.len() > 4 {
+        2000
+    } else {
+        2400
+    };
+    let text: String = lines.iter().map(|l| d.line(l, size, true)).collect();
+    d.text(
+        (
+            SIDE,
+            rule_y + 228_600,
+            SLIDE_W - 2 * SIDE,
+            SLIDE_H - rule_y - 685_800,
+        ),
+        &text,
+        "t",
+    );
+}
+
+/// The title on a band of the accent, over a rule.
+fn band(d: &mut Draw, slide: &Slide) {
+    let look = d.look;
+    d.rect((0, 0, SLIDE_W, BAND_H), &look.accent);
+    d.rect((0, BAND_H, SLIDE_W, 45_720), &look.rule);
+    if !slide.title.is_empty() {
+        let title = d.para(&slide.title, 2800, true, false, &look.on_accent, "l");
+        d.text(
+            (SIDE, 91_440, SLIDE_W - 2 * SIDE, BAND_H - 182_880),
+            &title,
+            "ctr",
+        );
+    }
+}
+
+/// The lines, then the tables under them.
+fn content(d: &mut Draw, slide: &Slide) {
+    let text_lines: Vec<&SlideLine> = slide
+        .lines
+        .iter()
+        .filter(|l| !matches!(l, SlideLine::Table(_)))
+        .collect();
+    let tables: Vec<&Vec<Vec<String>>> = slide
+        .lines
+        .iter()
+        .filter_map(|l| match l {
+            SlideLine::Table(rows) => Some(rows),
+            _ => None,
+        })
+        .collect();
+    // The text as tall as its lines want, at most half the room when there
+    // is a table; the tables share what is left.
+    let text_h = if tables.is_empty() {
+        BOTTOM - TOP
+    } else {
+        (text_lines.len() as u64 * 420_624).min((BOTTOM - TOP) / 2)
+    };
+    let size = if text_lines.len() <= 6 { 2400 } else { 2000 };
+    let text: String = text_lines.iter().map(|l| d.line(l, size, false)).collect();
+    d.text((SIDE, TOP, SLIDE_W - 2 * SIDE, text_h), &text, "t");
+    let mut y = if text_lines.is_empty() {
+        TOP
+    } else {
+        TOP + text_h + 91_440
+    };
+    let room = BOTTOM.saturating_sub(y) / tables.len().max(1) as u64;
+    for rows in tables {
+        y += d.table(rows, y, room) + 182_880;
+    }
+}
+
+/// Columns side by side, one at each `###` heading (or the lines in two
+/// halves when there is none), at most three.
+fn columns(d: &mut Draw, slide: &Slide) {
+    let mut groups: Vec<Vec<&SlideLine>> = Vec::new();
+    for line in &slide.lines {
+        match line {
+            SlideLine::Heading(_) => groups.push(vec![line]),
+            SlideLine::Table(_) => {}
+            _ => match groups.last_mut() {
+                Some(group) => group.push(line),
+                None => groups.push(vec![line]),
+            },
+        }
+    }
+    if groups.len() == 1 && groups[0].len() > 1 {
+        let all = groups.remove(0);
+        let half = all.len().div_ceil(2);
+        groups = vec![all[..half].to_vec(), all[half..].to_vec()];
+    }
+    groups.truncate(3);
+    let n = groups.len().max(1) as u64;
+    let gap = 457_200;
+    let width = (SLIDE_W - 2 * SIDE - (n - 1) * gap) / n;
+    for (i, group) in groups.iter().enumerate() {
+        let x = SIDE + i as u64 * (width + gap);
+        let text: String = group.iter().map(|l| d.line(l, 2000, false)).collect();
+        d.text((x, TOP, width, BOTTOM - TOP), &text, "t");
+    }
+}
+
+/// The first line as a large figure in the accent, the rest as its caption.
+fn figure(d: &mut Draw, slide: &Slide) {
+    let look = d.look;
+    let mut lines = slide
+        .lines
+        .iter()
+        .filter(|l| !matches!(l, SlideLine::Table(_)));
+    let figure = match lines.next() {
+        Some(
+            SlideLine::Bullet(t)
+            | SlideLine::Numbered(_, t)
+            | SlideLine::Text(t)
+            | SlideLine::Heading(t)
+            | SlideLine::Quote(t)
+            | SlideLine::Code(t),
+        ) => t.clone(),
+        _ => String::new(),
+    };
+    let big = d.para(&figure, 8000, true, false, &look.accent, "ctr");
+    d.text(
+        (SIDE, TOP + 182_880, SLIDE_W - 2 * SIDE, 1_828_800),
+        &big,
+        "ctr",
+    );
+    let caption: String = lines
+        .map(|l| match l {
+            SlideLine::Bullet(t)
+            | SlideLine::Numbered(_, t)
+            | SlideLine::Text(t)
+            | SlideLine::Heading(t)
+            | SlideLine::Quote(t)
+            | SlideLine::Code(t) => d.para(t, 2400, false, false, &look.muted, "ctr"),
+            SlideLine::Table(_) => String::new(),
+        })
+        .collect();
+    d.text(
+        (
+            SIDE,
+            TOP + 2_194_560,
+            SLIDE_W - 2 * SIDE,
+            BOTTOM - TOP - 2_194_560,
+        ),
+        &caption,
+        "t",
+    );
+}
+
+/// The first quote (or line) large and in italics, the rest under it to
+/// the right, as its source.
+fn quote(d: &mut Draw, slide: &Slide) {
+    let look = d.look;
+    let lines: Vec<&SlideLine> = slide
+        .lines
+        .iter()
+        .filter(|l| !matches!(l, SlideLine::Table(_)))
+        .collect();
+    let first = lines
+        .iter()
+        .position(|l| matches!(l, SlideLine::Quote(_)))
+        .unwrap_or(0);
+    let text = |l: &SlideLine| match l {
+        SlideLine::Bullet(t)
+        | SlideLine::Numbered(_, t)
+        | SlideLine::Text(t)
+        | SlideLine::Heading(t)
+        | SlideLine::Quote(t)
+        | SlideLine::Code(t) => t.clone(),
+        SlideLine::Table(_) => String::new(),
+    };
+    if let Some(line) = lines.get(first) {
+        let q = d.para(
+            &format!("“{}”", text(line)),
+            3200,
+            false,
+            true,
+            &look.text,
+            "ctr",
+        );
+        d.text(
+            (
+                SIDE + 457_200,
+                TOP + 274_320,
+                SLIDE_W - 2 * SIDE - 914_400,
+                2_743_200,
+            ),
+            &q,
+            "ctr",
+        );
+    }
+    let rest: String = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != first)
+        .map(|(_, l)| {
+            d.para(
+                &format!("— {}", text(l)),
+                2000,
+                false,
+                false,
+                &look.muted,
+                "r",
             )
         })
-        .collect()
+        .collect();
+    d.text(
+        (
+            SIDE,
+            TOP + 3_200_400,
+            SLIDE_W - 2 * SIDE,
+            BOTTOM - TOP - 3_200_400,
+        ),
+        &rest,
+        "t",
+    );
+}
+
+/// The slide's first table as horizontal bars: the labels from its first
+/// column, the values from its first column of numbers. False when there is
+/// nothing to draw, for the slide to be drawn as text instead.
+fn bars(d: &mut Draw, slide: &Slide) -> bool {
+    let look = d.look;
+    let Some(rows) = slide.lines.iter().find_map(|l| match l {
+        SlideLine::Table(rows) => Some(rows),
+        _ => None,
+    }) else {
+        return false;
+    };
+    // A first row with no number in it is the header.
+    let body: &[Vec<String>] = match rows.first() {
+        Some(first) if first.iter().skip(1).all(|c| number(c).is_none()) => &rows[1..],
+        _ => rows,
+    };
+    let Some(column) = (1..body.iter().map(Vec::len).max().unwrap_or(0)).find(|&c| {
+        body.iter()
+            .any(|r| r.get(c).and_then(|v| number(v)).is_some())
+    }) else {
+        return false;
+    };
+    let values: Vec<(String, f64, String)> = body
+        .iter()
+        .take(12)
+        .filter_map(|r| {
+            let raw = r.get(column)?;
+            Some((
+                r.first().cloned().unwrap_or_default(),
+                number(raw)?,
+                raw.clone(),
+            ))
+        })
+        .collect();
+    let max = values.iter().map(|(_, v, _)| *v).fold(0.0_f64, f64::max);
+    if values.is_empty() || max <= 0.0 {
+        return false;
+    }
+    // The lines that are not the table, above the bars.
+    let notes: String = slide
+        .lines
+        .iter()
+        .filter(|l| !matches!(l, SlideLine::Table(_)))
+        .map(|l| d.line(l, 1800, false))
+        .collect();
+    let mut top = TOP;
+    if !notes.is_empty() {
+        d.text((SIDE, TOP, SLIDE_W - 2 * SIDE, 640_080), &notes, "t");
+        top += 731_520;
+    }
+    let row_h = ((BOTTOM - top) / values.len() as u64).min(640_080);
+    let label_w = 3_200_400;
+    let bar_x = SIDE + label_w + 182_880;
+    let bar_max = SLIDE_W - SIDE - bar_x - 1_371_600;
+    for (i, (label, value, raw)) in values.iter().enumerate() {
+        let y = top + i as u64 * row_h;
+        let label = d.para(label, 1600, false, false, &look.text, "r");
+        d.text((SIDE, y, label_w, row_h), &label, "ctr");
+        let w = ((value.max(0.0) / max) * bar_max as f64) as u64;
+        d.rect(
+            (bar_x, y + row_h / 5, w.max(45_720), row_h * 3 / 5),
+            &look.accent,
+        );
+        let shown = d.para(raw, 1600, true, false, &look.text, "l");
+        d.text((bar_x + w + 91_440, y, 1_280_160, row_h), &shown, "ctr");
+    }
+    true
 }
 
 /// A plain theme: Office's colour roles, Calibri, flat fills.
-fn theme() -> String {
+fn theme(look: &Look) -> String {
     let color = |name: &str, rgb: &str| format!(r#"<a:{name}><a:srgbClr val="{rgb}"/></a:{name}>"#);
     let fill = r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#;
     let line = r#"<a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>"#;
     let effect = "<a:effectStyle><a:effectLst/></a:effectStyle>";
-    let font = r#"<a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/>"#;
+    let font = format!(
+        r#"<a:latin typeface="{}"/><a:ea typeface=""/><a:cs typeface=""/>"#,
+        xml(look.font.as_deref().unwrap_or("Calibri"))
+    );
     format!(
         r#"{XML_HEAD}<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="EuLLM"><a:themeElements><a:clrScheme name="EuLLM"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>{}{}{}{}{}{}{}{}{}{}</a:clrScheme><a:fontScheme name="EuLLM"><a:majorFont>{font}</a:majorFont><a:minorFont>{font}</a:minorFont></a:fontScheme><a:fmtScheme name="EuLLM"><a:fillStyleLst>{fill}{fill}{fill}</a:fillStyleLst><a:lnStyleLst>{line}{line}{line}</a:lnStyleLst><a:effectStyleLst>{effect}{effect}{effect}</a:effectStyleLst><a:bgFillStyleLst>{fill}{fill}{fill}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#,
         color("dk2", "1F2937"),
         color("lt2", "F3F4F6"),
-        color("accent1", "003399"),
-        color("accent2", "FFCC00"),
+        color("accent1", &look.accent),
+        color("accent2", &look.rule),
         color("accent3", "4F81BD"),
         color("accent4", "9BBB59"),
         color("accent5", "8064A2"),

@@ -32,6 +32,9 @@ use std::io::{Cursor, Write};
 mod odf;
 mod pdf;
 mod pptx;
+mod style;
+
+use style::Look;
 
 /// The largest text a file is made from.
 pub const MAX_SOURCE_BYTES: usize = 4 << 20;
@@ -57,33 +60,44 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
     }
     let bytes =
         |r: std::io::Result<Vec<u8>>| r.map_err(|e| format!("the file could not be made: {e}"));
+    // The look the model chose, for the formats made here; a text format
+    // keeps its text whole.
+    let (chosen, text) = style::front_matter(source);
+    let look = Look::of(&chosen);
+    let made = |ext: &str| {
+        matches!(
+            ext,
+            "xlsx" | "ods" | "docx" | "odt" | "pdf" | "pptx" | "odp"
+        )
+    };
+    let source = if made(&ext) { text } else { source };
     match ext.as_str() {
         "xlsx" => Ok(Rendered {
-            bytes: bytes(xlsx(&sheets(source)))?,
+            bytes: bytes(xlsx(&sheets(source), &look))?,
             mime: XLSX,
         }),
         "docx" => Ok(Rendered {
-            bytes: bytes(docx(&blocks(source)))?,
+            bytes: bytes(docx(&blocks(source), &look))?,
             mime: DOCX,
         }),
         "odt" => Ok(Rendered {
-            bytes: bytes(odf::odt(&blocks(source)))?,
+            bytes: bytes(odf::odt(&blocks(source), &look))?,
             mime: odf::ODT_MIME,
         }),
         "ods" => Ok(Rendered {
-            bytes: bytes(odf::ods(&sheets(source)))?,
+            bytes: bytes(odf::ods(&sheets(source), &look))?,
             mime: odf::ODS_MIME,
         }),
         "pptx" => Ok(Rendered {
-            bytes: bytes(pptx::pptx(&slides(source)))?,
+            bytes: bytes(pptx::pptx(&slides(source), &look))?,
             mime: pptx::PPTX_MIME,
         }),
         "odp" => Ok(Rendered {
-            bytes: bytes(odf::odp(&slides(source)))?,
+            bytes: bytes(odf::odp(&slides(source), &look))?,
             mime: odf::ODP_MIME,
         }),
         "pdf" => Ok(Rendered {
-            bytes: pdf::pdf(&blocks(source)),
+            bytes: pdf::pdf(&blocks(source), &look),
             mime: pdf::PDF_MIME,
         }),
         other => match text_mime(other) {
@@ -356,6 +370,7 @@ pub(crate) enum Block {
     List { ordered: bool, items: Vec<String> },
     Code(String),
     Table(Vec<Vec<String>>),
+    Quote(String),
     Rule,
 }
 
@@ -432,6 +447,19 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
             out.push(Block::List { ordered, items });
             continue;
         }
+        if trimmed.starts_with('>') {
+            flush(&mut out, &mut paragraph);
+            let mut quote = Vec::new();
+            while i < lines.len() && lines[i].trim().starts_with('>') {
+                let line = lines[i].trim().trim_start_matches('>').trim();
+                if !line.is_empty() {
+                    quote.push(line);
+                }
+                i += 1;
+            }
+            out.push(Block::Quote(quote.join(" ")));
+            continue;
+        }
         paragraph.push(trimmed);
         i += 1;
     }
@@ -473,6 +501,45 @@ fn list_item(line: &str) -> Option<(bool, &str)> {
 pub(crate) struct Slide {
     pub title: String,
     pub lines: Vec<SlideLine>,
+    pub layout: Layout,
+}
+
+/// How a slide is laid out: chosen with a `layout: <name>` line on it, or
+/// the default (the first slide a cover, the others title and lines).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Layout {
+    Default,
+    /// The title large on the accent.
+    Cover,
+    /// A divider: the title alone, large, on the accent.
+    Section,
+    /// The lines in columns, a column at each `###` heading.
+    Columns,
+    /// The first line as a large figure, the rest as its caption.
+    Number,
+    /// The first quote or line large, as a quotation.
+    Quote,
+    /// The slide's table as horizontal bars: the first column the labels,
+    /// the first column of numbers the values.
+    Bars,
+}
+
+impl Layout {
+    /// The layout a `layout: <name>` line names, in English or Italian.
+    fn named(name: &str) -> Option<Layout> {
+        Some(
+            match name.trim().to_lowercase().replace(['_', ' '], "-").as_str() {
+                "cover" | "copertina" | "title" | "titolo" => Layout::Cover,
+                "section" | "sezione" | "divider" => Layout::Section,
+                "columns" | "two-columns" | "colonne" | "due-colonne" => Layout::Columns,
+                "number" | "big-number" | "numero" | "kpi" | "stat" => Layout::Number,
+                "quote" | "citazione" => Layout::Quote,
+                "bars" | "bar" | "chart" | "barre" | "grafico" => Layout::Bars,
+                "default" | "bullets" | "punti" | "list" | "elenco" => Layout::Default,
+                _ => return None,
+            },
+        )
+    }
 }
 
 /// A line on a slide.
@@ -481,7 +548,42 @@ pub(crate) enum SlideLine {
     Bullet(String),
     Numbered(usize, String),
     Text(String),
+    /// A heading below the slide's title (`###`): a column's head in
+    /// `Layout::Columns`, a bold line otherwise.
+    Heading(String),
+    Quote(String),
     Code(String),
+    Table(Vec<Vec<String>>),
+}
+
+/// `source` with each line of plain text a paragraph of its own: on a
+/// slide a line is a line, and a `layout:` line, or a cover's subtitle
+/// over its date, ran into the next as one paragraph (05-12-2026). Code
+/// blocks are left as they are.
+fn lines_apart(source: &str) -> String {
+    let mut out = String::with_capacity(source.len() + 64);
+    let mut fenced = false;
+    for line in source.lines() {
+        let t = line.trim_start();
+        out.push_str(line);
+        out.push('\n');
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        let numbered = t
+            .split_once(". ")
+            .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+        let plain = !t.is_empty()
+            && !line.starts_with([' ', '\t'])
+            && !t.starts_with(['#', '|', '>'])
+            && !["- ", "* ", "+ "].iter().any(|m| t.starts_with(m))
+            && !numbered;
+        if !fenced && plain {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// The slides of a Markdown text: a new one after each `---` and at each
@@ -492,7 +594,7 @@ pub(crate) enum SlideLine {
 /// "Slide 1:" before a title is left out. A deeper heading is a bold line; a
 /// table's rows become lines with their cells between `|`.
 pub(crate) fn slides(source: &str) -> Vec<Slide> {
-    let blocks = blocks(source);
+    let blocks = blocks(&lines_apart(source));
     let top = blocks
         .iter()
         .filter(|b| matches!(b, Block::Heading(1, _)))
@@ -502,6 +604,7 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
     let mut current = Slide {
         title: String::new(),
         lines: Vec::new(),
+        layout: Layout::Default,
     };
     let flush = |out: &mut Vec<Slide>, current: &mut Slide| {
         if !current.title.is_empty() || !current.lines.is_empty() {
@@ -510,6 +613,7 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
                 Slide {
                     title: String::new(),
                     lines: Vec::new(),
+                    layout: Layout::Default,
                 },
             ));
         }
@@ -521,8 +625,15 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
                 flush(&mut out, &mut current);
                 current.title = slide_title(&text).to_string();
             }
-            Block::Heading(_, text) => current.lines.push(SlideLine::Text(format!("**{text}**"))),
-            Block::Paragraph(text) => current.lines.push(SlideLine::Text(text)),
+            Block::Heading(_, text) => current.lines.push(SlideLine::Heading(text)),
+            Block::Paragraph(text) => match text
+                .split_once(':')
+                .filter(|(key, _)| key.trim().eq_ignore_ascii_case("layout"))
+                .and_then(|(_, name)| Layout::named(name))
+            {
+                Some(layout) => current.layout = layout,
+                None => current.lines.push(SlideLine::Text(text)),
+            },
             Block::List { ordered, items } => {
                 for (i, item) in items.into_iter().enumerate() {
                     current.lines.push(if ordered {
@@ -535,11 +646,8 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
             Block::Code(code) => current
                 .lines
                 .extend(code.lines().map(|l| SlideLine::Code(l.to_string()))),
-            Block::Table(rows) => {
-                for row in rows {
-                    current.lines.push(SlideLine::Text(row.join("  |  ")));
-                }
-            }
+            Block::Table(rows) => current.lines.push(SlideLine::Table(rows)),
+            Block::Quote(text) => current.lines.push(SlideLine::Quote(text)),
         }
     }
     flush(&mut out, &mut current);
@@ -690,7 +798,9 @@ fn column(mut index: usize) -> String {
 }
 
 /// A workbook of `sheets`.
-pub(crate) fn xlsx(sheets: &[Sheet]) -> std::io::Result<Vec<u8>> {
+pub(crate) fn xlsx(sheets: &[Sheet], look: &Look) -> std::io::Result<Vec<u8>> {
+    let font = xml(look.font.as_deref().unwrap_or("Calibri"));
+    let (accent, on_accent) = (&look.accent, &look.on_accent);
     let mut parts: Vec<(String, String)> = Vec::new();
     let mut overrides = String::new();
     let mut entries = String::new();
@@ -727,7 +837,7 @@ pub(crate) fn xlsx(sheets: &[Sheet]) -> std::io::Result<Vec<u8>> {
     );
     // Style 0 the default, 1 bold: the first row.
     let styles = format!(
-        r#"{XML_HEAD}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+        r#"{XML_HEAD}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="{font}"/></font><font><b/><sz val="11"/><color rgb="FF{on_accent}"/><name val="{font}"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF{accent}"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
     );
     let mut all: Vec<(&str, String)> = vec![
         ("[Content_Types].xml", content_types),
@@ -800,7 +910,9 @@ fn worksheet(sheet: &Sheet) -> String {
 // ── docx ────────────────────────────────────────────────────────────────────
 
 /// A Word document of `blocks`.
-pub(crate) fn docx(blocks: &[Block]) -> std::io::Result<Vec<u8>> {
+pub(crate) fn docx(blocks: &[Block], look: &Look) -> std::io::Result<Vec<u8>> {
+    let font = xml(look.font.as_deref().unwrap_or("Calibri"));
+    let accent = &look.accent;
     let mut body = String::new();
     for block in blocks {
         match block {
@@ -808,6 +920,7 @@ pub(crate) fn docx(blocks: &[Block]) -> std::io::Result<Vec<u8>> {
                 body.push_str(&paragraph(&format!("Heading{}", (*level).min(3)), text, ""));
             }
             Block::Paragraph(text) => body.push_str(&paragraph("", text, "")),
+            Block::Quote(text) => body.push_str(&paragraph("Quote", text, "")),
             Block::List { ordered, items } => {
                 for (i, item) in items.iter().enumerate() {
                     let mark = if *ordered { format!("{}.\t", i + 1) } else { "•\t".to_string() };
@@ -822,7 +935,7 @@ pub(crate) fn docx(blocks: &[Block]) -> std::io::Result<Vec<u8>> {
                     ));
                 }
             }
-            Block::Table(rows) => body.push_str(&table(rows)),
+            Block::Table(rows) => body.push_str(&table(rows, look)),
             Block::Rule => body.push_str(
                 r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="999999"/></w:pBdr></w:pPr></w:p>"#,
             ),
@@ -842,13 +955,13 @@ pub(crate) fn docx(blocks: &[Block]) -> std::io::Result<Vec<u8>> {
     );
     let heading = |id: &str, size: u32| {
         format!(
-            r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="heading {}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="{}"/></w:pPr><w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="heading {}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="{}"/></w:pPr><w:rPr><w:b/><w:color w:val="{accent}"/><w:sz w:val="{size}"/></w:rPr></w:style>"#,
             &id[7..],
             id[7..].parse::<u32>().unwrap_or(1) - 1
         )
     };
     let styles = format!(
-        r#"{XML_HEAD}<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>{}{}{}<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="left" w:pos="360"/></w:tabs><w:spacing w:after="60"/><w:ind w:left="360" w:hanging="360"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="20"/></w:rPr></w:style><w:style w:type="table" w:styleId="Grid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:left w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:right w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="999999"/></w:tblBorders><w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>"#,
+        r#"{XML_HEAD}<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:eastAsia="{font}" w:cs="{font}"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>{}{}{}<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="left" w:pos="360"/></w:tabs><w:spacing w:after="60"/><w:ind w:left="360" w:hanging="360"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="567"/><w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="{accent}"/></w:pBdr></w:pPr><w:rPr><w:i/><w:color w:val="555555"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="20"/></w:rPr></w:style><w:style w:type="table" w:styleId="Grid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:left w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:right w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="999999"/></w:tblBorders><w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>"#,
         heading("Heading1", 32),
         heading("Heading2", 28),
         heading("Heading3", 24),
@@ -916,7 +1029,7 @@ fn run(r: &Run) -> String {
 }
 
 /// A table with a border, its first row bold when it has more than one.
-fn table(rows: &[Vec<String>]) -> String {
+fn table(rows: &[Vec<String>], look: &Look) -> String {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
     let grid: String = (0..columns).map(|_| r#"<w:gridCol w:w="2000"/>"#).collect();
     let mut out = format!(
@@ -926,21 +1039,26 @@ fn table(rows: &[Vec<String>]) -> String {
         out.push_str("<w:tr>");
         for c in 0..columns {
             let text = row.get(c).map(String::as_str).unwrap_or("");
-            let cell = if r == 0 && rows.len() > 1 {
+            let header = r == 0 && rows.len() > 1;
+            let cell = if header {
                 format!(
-                    "<w:p>{}</w:p>",
-                    run(&Run {
-                        text: text.to_string(),
-                        bold: true,
-                        italic: false,
-                        code: false,
-                    })
+                    r#"<w:p><w:r><w:rPr><w:b/><w:color w:val="{}"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+                    look.on_accent,
+                    xml(&strip_inline(text))
                 )
             } else {
                 paragraph("", text, "")
             };
+            let shade = if header {
+                format!(
+                    r#"<w:shd w:val="clear" w:color="auto" w:fill="{}"/>"#,
+                    look.accent
+                )
+            } else {
+                String::new()
+            };
             out.push_str(&format!(
-                r#"<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr>{cell}</w:tc>"#
+                r#"<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>{shade}</w:tcPr>{cell}</w:tc>"#
             ));
         }
         out.push_str("</w:tr>");
@@ -970,7 +1088,7 @@ mod tests {
         assert_eq!(sheets[0].name, "Vendite 2026");
         assert_eq!(sheets[0].rows[1], ["Gennaio", "1200,50"]);
         assert_eq!(sheets[1].name, "Costi");
-        let bytes = xlsx(&sheets).unwrap();
+        let bytes = xlsx(&sheets, &Look::of(&Default::default())).unwrap();
         let sheet1 = part(&bytes, "xl/worksheets/sheet1.xml");
         // A number is a number, the comma read as decimal point; the header bold.
         assert!(
@@ -996,7 +1114,10 @@ mod tests {
         );
         let sheets = sheets("id\tcode\n1\t00123\n");
         // Leading zeros stay text: a code, not a number.
-        let sheet = part(&xlsx(&sheets).unwrap(), "xl/worksheets/sheet1.xml");
+        let sheet = part(
+            &xlsx(&sheets, &Look::of(&Default::default())).unwrap(),
+            "xl/worksheets/sheet1.xml",
+        );
         assert!(sheet.contains(">00123<"), "{sheet}");
         assert!(sheet.contains(r#"<c r="A2"><v>1</v></c>"#));
     }
@@ -1063,9 +1184,10 @@ mod tests {
 
     #[test]
     fn a_word_document_holds_the_markdown_escaped() {
-        let bytes = docx(&blocks(
-            "# Titolo & co\n\nTesto con <tag> e **grassetto**.\n\n- voce\n",
-        ))
+        let bytes = docx(
+            &blocks("# Titolo & co\n\nTesto con <tag> e **grassetto**.\n\n- voce\n"),
+            &Look::of(&Default::default()),
+        )
         .unwrap();
         let document = part(&bytes, "word/document.xml");
         assert!(document.contains(r#"<w:pStyle w:val="Heading1"/>"#));
@@ -1075,6 +1197,25 @@ mod tests {
             document.contains(r#"<w:rPr><w:b/></w:rPr><w:t xml:space="preserve">grassetto</w:t>"#)
         );
         assert!(part(&bytes, "word/styles.xml").contains(r#"w:styleId="Heading1""#));
+    }
+
+    #[test]
+    fn a_layout_line_and_the_lines_under_it_stay_apart() {
+        let deck = slides(
+            "# Uno\nlayout: sezione\nIl mercato\ne le regole\n\n# Due\nlayout: numero\n-63%\nsul costo\n- una voce\n- due\n",
+        );
+        assert_eq!(deck[0].layout, Layout::Section);
+        assert_eq!(
+            deck[0].lines,
+            [
+                SlideLine::Text("Il mercato".into()),
+                SlideLine::Text("e le regole".into())
+            ]
+        );
+        assert_eq!(deck[1].layout, Layout::Number);
+        assert_eq!(deck[1].lines[0], SlideLine::Text("-63%".into()));
+        assert_eq!(deck[1].lines[1], SlideLine::Text("sul costo".into()));
+        assert_eq!(deck[1].lines[3], SlideLine::Bullet("due".into()));
     }
 
     #[test]
@@ -1104,7 +1245,7 @@ mod tests {
         assert_eq!(slides[0].title, "EuLLM");
         assert_eq!(
             slides[0].lines,
-            [SlideLine::Text("**Innovazione per il futuro**".into())]
+            [SlideLine::Heading("Innovazione per il futuro".into())]
         );
         assert_eq!(slides[1].title, "Chi siamo");
         // One `#` title over `##` slides: the `##` make the slides.

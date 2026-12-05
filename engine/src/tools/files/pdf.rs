@@ -6,7 +6,13 @@
 //! as `?`. Headings, paragraphs, lists, tables with borders, code on a grey
 //! ground, rules, and page numbers.
 
-use super::{Block, inlines};
+use super::{Block, Look, inlines};
+
+/// A colour as PDF's fill operator.
+fn fill(hex: &str) -> String {
+    let (r, g, b) = Look::rgb(hex);
+    format!("{r:.3} {g:.3} {b:.3} rg")
+}
 
 pub(super) const PDF_MIME: &str = "application/pdf";
 
@@ -155,10 +161,10 @@ fn measure(font: Font, bytes: &[u8], size: f32) -> f32 {
 
 /// `text`'s runs broken into lines no wider than `width`, every run in the
 /// face its marks give over `base` (bold for headings).
-fn wrap(text: &str, size: f32, width: f32, bold: bool) -> Vec<Vec<Piece>> {
+fn wrap(text: &str, size: f32, width: f32, bold: bool, italic: bool) -> Vec<Vec<Piece>> {
     let mut words: Vec<Piece> = Vec::new();
     for run in inlines(text) {
-        let font = Font::of(bold || run.bold, run.italic, run.code);
+        let font = Font::of(bold || run.bold, italic || run.italic, run.code);
         let bytes = winansi(&run.text);
         let mut word = Vec::new();
         for &b in &bytes {
@@ -277,7 +283,7 @@ impl Pages {
 }
 
 /// A PDF of `blocks`.
-pub(super) fn pdf(blocks: &[Block]) -> Vec<u8> {
+pub(super) fn pdf(blocks: &[Block], look: &Look) -> Vec<u8> {
     let mut pages = Pages::new();
     for block in blocks {
         match block {
@@ -289,13 +295,15 @@ pub(super) fn pdf(blocks: &[Block]) -> Vec<u8> {
                 };
                 pages.need(size * 3.0);
                 pages.y -= size * 0.6;
-                for line in wrap(text, size, TEXT_W, true) {
+                pages.page.push_str(&format!("{}\n", fill(&look.accent)));
+                for line in wrap(text, size, TEXT_W, true, false) {
                     pages.line(&line, MARGIN, size, size * 1.25);
                 }
+                pages.page.push_str("0 g\n");
                 pages.y -= size * 0.3;
             }
             Block::Paragraph(text) => {
-                for line in wrap(text, 11.0, TEXT_W, false) {
+                for line in wrap(text, 11.0, TEXT_W, false, false) {
                     pages.line(&line, MARGIN, 11.0, 14.5);
                 }
                 pages.y -= 6.0;
@@ -307,7 +315,10 @@ pub(super) fn pdf(blocks: &[Block]) -> Vec<u8> {
                     } else {
                         "•".to_string()
                     };
-                    for (k, line) in wrap(item, 11.0, TEXT_W - 20.0, false).iter().enumerate() {
+                    for (k, line) in wrap(item, 11.0, TEXT_W - 20.0, false, false)
+                        .iter()
+                        .enumerate()
+                    {
                         pages.need(14.5);
                         if k == 0 {
                             let mark = [Piece {
@@ -351,7 +362,21 @@ pub(super) fn pdf(blocks: &[Block]) -> Vec<u8> {
                 }
                 pages.y -= 8.0;
             }
-            Block::Table(rows) => table(&mut pages, rows),
+            Block::Table(rows) => table(&mut pages, rows, look),
+            Block::Quote(text) => {
+                for line in wrap(text, 11.0, TEXT_W - 24.0, false, true) {
+                    pages.need(14.5);
+                    pages.page.push_str(&format!(
+                        "{} {:.2} {:.2} 2 14.5 re f 0 g 0.35 g\n",
+                        fill(&look.accent),
+                        MARGIN + 4.0,
+                        pages.y - 14.5
+                    ));
+                    pages.line(&line, MARGIN + 18.0, 11.0, 14.5);
+                    pages.page.push_str("0 g\n");
+                }
+                pages.y -= 6.0;
+            }
             Block::Rule => {
                 pages.need(12.0);
                 pages.y -= 6.0;
@@ -366,13 +391,13 @@ pub(super) fn pdf(blocks: &[Block]) -> Vec<u8> {
             }
         }
     }
-    document(pages.finish())
+    document(pages.finish(), look.serif())
 }
 
 /// A table: equal columns, cells wrapped inside them, borders, the first
 /// row bold when there is more than one; a row that does not fit goes to the
 /// next page whole.
-fn table(pages: &mut Pages, rows: &[Vec<String>]) {
+fn table(pages: &mut Pages, rows: &[Vec<String>], look: &Look) {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
     let col_w = TEXT_W / columns as f32;
     let (size, leading, pad) = (10.0, 12.5, 4.0);
@@ -385,6 +410,7 @@ fn table(pages: &mut Pages, rows: &[Vec<String>]) {
                     size,
                     col_w - 2.0 * pad,
                     bold,
+                    false,
                 )
             })
             .collect();
@@ -394,7 +420,8 @@ fn table(pages: &mut Pages, rows: &[Vec<String>]) {
         let top = pages.y;
         if bold {
             pages.page.push_str(&format!(
-                "0.93 g {MARGIN:.2} {:.2} {TEXT_W:.2} {height:.2} re f 0 g\n",
+                "{} {MARGIN:.2} {:.2} {TEXT_W:.2} {height:.2} re f 0 g\n",
+                fill(&look.accent),
                 top - height
             ));
         }
@@ -404,8 +431,14 @@ fn table(pages: &mut Pages, rows: &[Vec<String>]) {
                 "0.6 G 0.5 w {x:.2} {:.2} {col_w:.2} {height:.2} re S 0 G\n",
                 top - height
             ));
+            if bold {
+                pages.page.push_str(&format!("{}\n", fill(&look.on_accent)));
+            }
             for (k, line) in cell.iter().enumerate() {
                 pages.text(line, x + pad, top - pad - size - k as f32 * leading, size);
+            }
+            if bold {
+                pages.page.push_str("0 g\n");
             }
         }
         pages.y = top - height;
@@ -415,7 +448,7 @@ fn table(pages: &mut Pages, rows: &[Vec<String>]) {
 
 /// The PDF file of `contents`, a content stream per page, numbered at the
 /// foot when there is more than one.
-fn document(contents: Vec<String>) -> Vec<u8> {
+fn document(contents: Vec<String>, serif: bool) -> Vec<u8> {
     let total = contents.len();
     let mut objects: Vec<Vec<u8>> = Vec::new();
     // 1 catalog, 2 pages, 3-7 fonts, then a page and its content each.
@@ -428,13 +461,27 @@ fn document(contents: Vec<String>) -> Vec<u8> {
         )
         .into_bytes(),
     );
-    for base in [
-        "Helvetica",
-        "Helvetica-Bold",
-        "Helvetica-Oblique",
-        "Helvetica-BoldOblique",
-        "Courier",
-    ] {
+    // A serif font asked for is Times, the standard serif. Its letters are
+    // narrower than Helvetica's, whose widths the lines are broken by: a
+    // line ends a little short, never past the margin.
+    let faces = if serif {
+        [
+            "Times-Roman",
+            "Times-Bold",
+            "Times-Italic",
+            "Times-BoldItalic",
+            "Courier",
+        ]
+    } else {
+        [
+            "Helvetica",
+            "Helvetica-Bold",
+            "Helvetica-Oblique",
+            "Helvetica-BoldOblique",
+            "Courier",
+        ]
+    };
+    for base in faces {
         objects.push(
             format!(
                 "<< /Type /Font /Subtype /Type1 /BaseFont /{base} /Encoding /WinAnsiEncoding >>"

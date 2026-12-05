@@ -733,7 +733,14 @@
     "a download. In the block write: for .xlsx or .ods, a Markdown table per sheet, each after " +
     "a ## heading with the sheet's name; for .docx, .odt or .pdf, the document in Markdown " +
     "(headings, lists, tables, **bold**); for .pptx or .odp, Markdown with a # heading per " +
-    "slide, its points as a list; for a text format (.csv, .txt, .md, .json, .html, .svg, source " +
+    "slide, its points as a list. Under a slide's heading a line layout: NAME picks its design: " +
+    "cover, section (a divider), columns (each column after a ### heading), number (the first " +
+    "line a large figure such as 63%, the next its caption), quote (a > line, then its source), " +
+    "bars (a chart drawn from a Markdown table of labels and numbers); without it the slide is " +
+    "a title and points, the first one a cover. Vary the layouts to suit the content. For an " +
+    "office file or a PDF you may choose its look in a front matter at the top of the block: " +
+    "---, then theme: light or dark, color: #RRGGBB (the accent), font: a font name, then ---; " +
+    "leave it out for the default look. For a text format (.csv, .txt, .md, .json, .html, .svg, source " +
     "code), the file itself. Fill the file with real, complete content, never placeholders such " +
     "as [insert ...]; what you do not know, say outside the block. You can make files this way: " +
     "do not say you cannot.";
