@@ -1365,6 +1365,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_puts_stand_ins_for_what_its_fonts_lack() {
+        let made = render(
+            "x.pdf",
+            "🚀 Piano \u{2192} 4,5\u{202f}M\u{20ac} \u{2265} 3 \u{26a0}\u{fe0f} \u{2588}\u{2588}\u{2591}",
+        )
+        .unwrap();
+        let text = String::from_utf8_lossy(&made.bytes);
+        assert!(
+            text.contains(r"( Piano -> 4,5 M\200 >= 3 ! ||) Tj"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_long_pdf_breaks_into_numbered_pages() {
         let long: String = (0..200)
             .map(|i| format!("Paragrafo {i} con del testo.\n\n"))
