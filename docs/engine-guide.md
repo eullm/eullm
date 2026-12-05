@@ -244,13 +244,19 @@ any model, small ones included: no tool call is needed.
 
 | Extension | What the model writes in the block | Made by |
 |---|---|---|
-| `.xlsx` | A Markdown table per sheet, each after a `## Sheet name` heading, or CSV | the engine |
-| `.docx` | Markdown: headings, paragraphs, lists, tables, code, `**bold**`, `*italic*` | the engine |
+| `.xlsx` `.ods` | A Markdown table per sheet, each after a `## Sheet name` heading, or CSV | the engine |
+| `.docx` `.odt` `.pdf` | Markdown: headings, paragraphs, lists, tables, code, `**bold**`, `*italic*` | the engine |
+| `.pptx` `.odp` | Markdown, a slide per `#` or `##` heading (or between `---` lines), its points as a list | the engine |
 | `.csv` `.txt` `.md` `.json` `.html` `.svg`, source code | The file itself | the browser |
 
 In an Excel file numbers are written as numbers (`1200,50` and `1200.50`
 alike), values with leading zeros stay text (codes, postcodes), the first
-row is bold and frozen, and each column is as wide as its text.
+row is bold and frozen, and each column is as wide as its text. The Office
+and OpenDocument files are written by the engine itself, the PDF too, with
+the standard fonts every reader has (Helvetica, Courier): A4, tables with
+borders, page numbers. Those fonts cover the Latin alphabets of Western and
+Central Europe and `€`; a character outside them (Greek, Cyrillic, Chinese)
+comes out as `?` in a PDF, while the other formats keep every character.
 
 The chat tells the model how to write a file only on the turns whose message
 asks for one (it names a format, "file", "Excel", "foglio", "download"...),

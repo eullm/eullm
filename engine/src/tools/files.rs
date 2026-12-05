@@ -9,12 +9,17 @@
 //!   or CSV (comma, semicolon or tab), sections after `## Name` headings
 //!   making a sheet each. Numbers are written as numbers, the first row bold
 //!   and frozen, the columns as wide as their text.
-//! - `.docx`: Markdown: headings, paragraphs, bulleted and numbered lists,
-//!   tables, code blocks, `**bold**`, `*italic*` and `` `code` ``.
+//! - `.docx`, `.odt` and `.pdf`: Markdown: headings, paragraphs, bulleted
+//!   and numbered lists, tables, code blocks, `**bold**`, `*italic*` and
+//!   `` `code` ``.
+//! - `.ods`: as `.xlsx`.
+//! - `.pptx` and `.odp`: Markdown, a slide per `#` or `##` heading or per
+//!   section between `---` lines; the heading is the slide's title, lists
+//!   its bullets.
 //!
-//! The Office formats are zip archives of XML, written here with `zip`,
-//! which the engine already takes to read documents, rather than with a
-//! library per format. Why not the model calling a tool: a model of a few
+//! The Office and OpenDocument formats are zip archives of XML, written here
+//! with `zip`, which the engine already takes to read documents; the PDF is
+//! written by hand with the standard fonts (`pdf`): no library per format. Why not the model calling a tool: a model of a few
 //! billion parameters loses tool calls (Qwen3.8-Flash-Next IQ2_XS did on
 //! nearly every one, 28-11-2026), and writes a fenced block every time.
 //!
@@ -23,6 +28,10 @@
 //! and nothing is kept on the server.
 
 use std::io::{Cursor, Write};
+
+mod odf;
+mod pdf;
+mod pptx;
 
 /// The largest text a file is made from.
 pub const MAX_SOURCE_BYTES: usize = 4 << 20;
@@ -56,6 +65,26 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
         "docx" => Ok(Rendered {
             bytes: bytes(docx(&blocks(source)))?,
             mime: DOCX,
+        }),
+        "odt" => Ok(Rendered {
+            bytes: bytes(odf::odt(&blocks(source)))?,
+            mime: odf::ODT_MIME,
+        }),
+        "ods" => Ok(Rendered {
+            bytes: bytes(odf::ods(&sheets(source)))?,
+            mime: odf::ODS_MIME,
+        }),
+        "pptx" => Ok(Rendered {
+            bytes: bytes(pptx::pptx(&slides(source)))?,
+            mime: pptx::PPTX_MIME,
+        }),
+        "odp" => Ok(Rendered {
+            bytes: bytes(odf::odp(&slides(source)))?,
+            mime: odf::ODP_MIME,
+        }),
+        "pdf" => Ok(Rendered {
+            bytes: pdf::pdf(&blocks(source)),
+            mime: pdf::PDF_MIME,
         }),
         other => match text_mime(other) {
             Some(mime) => Ok(Rendered {
@@ -437,6 +466,77 @@ fn list_item(line: &str) -> Option<(bool, &str)> {
         }
     }
     None
+}
+
+/// A slide: its title and its lines.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Slide {
+    pub title: String,
+    pub lines: Vec<SlideLine>,
+}
+
+/// A line on a slide.
+#[derive(Debug, PartialEq)]
+pub(crate) enum SlideLine {
+    Bullet(String),
+    Numbered(usize, String),
+    Text(String),
+    Code(String),
+}
+
+/// The slides of a Markdown text: a new one at each `#` or `##` heading and
+/// after each `---`, the heading its title. A deeper heading is a bold line;
+/// a table's rows become lines with their cells between `|`.
+pub(crate) fn slides(source: &str) -> Vec<Slide> {
+    let mut out: Vec<Slide> = Vec::new();
+    let mut current = Slide {
+        title: String::new(),
+        lines: Vec::new(),
+    };
+    let flush = |out: &mut Vec<Slide>, current: &mut Slide| {
+        if !current.title.is_empty() || !current.lines.is_empty() {
+            out.push(std::mem::replace(
+                current,
+                Slide {
+                    title: String::new(),
+                    lines: Vec::new(),
+                },
+            ));
+        }
+    };
+    for block in blocks(source) {
+        match block {
+            Block::Rule => flush(&mut out, &mut current),
+            Block::Heading(level, text) if level <= 2 => {
+                flush(&mut out, &mut current);
+                current.title = text;
+            }
+            Block::Heading(_, text) => current.lines.push(SlideLine::Text(format!("**{text}**"))),
+            Block::Paragraph(text) => current.lines.push(SlideLine::Text(text)),
+            Block::List { ordered, items } => {
+                for (i, item) in items.into_iter().enumerate() {
+                    current.lines.push(if ordered {
+                        SlideLine::Numbered(i + 1, item)
+                    } else {
+                        SlideLine::Bullet(item)
+                    });
+                }
+            }
+            Block::Code(code) => current
+                .lines
+                .extend(code.lines().map(|l| SlideLine::Code(l.to_string()))),
+            Block::Table(rows) => {
+                for row in rows {
+                    current.lines.push(SlideLine::Text(row.join("  |  ")));
+                }
+            }
+        }
+    }
+    flush(&mut out, &mut current);
+    if out.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 /// A piece of text with one style.
@@ -944,6 +1044,87 @@ mod tests {
     }
 
     #[test]
+    fn slides_start_at_headings_and_rules() {
+        let slides = slides("# Uno\n- a\n- b\n\n## Due\n1. x\n\n---\nTesto senza titolo\n");
+        assert_eq!(slides.len(), 3);
+        assert_eq!(slides[0].title, "Uno");
+        assert_eq!(
+            slides[0].lines,
+            [SlideLine::Bullet("a".into()), SlideLine::Bullet("b".into())]
+        );
+        assert_eq!(slides[1].lines, [SlideLine::Numbered(1, "x".into())]);
+        assert_eq!(slides[2].title, "");
+        assert_eq!(
+            slides[2].lines,
+            [SlideLine::Text("Testo senza titolo".into())]
+        );
+    }
+
+    #[test]
+    fn every_format_is_made_and_is_what_it_says() {
+        let markdown =
+            "# Relazione\n\nTesto **forte** & <x>.\n\n- uno\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
+        let pptx = render("s.pptx", markdown).unwrap();
+        assert!(part(&pptx.bytes, "ppt/slides/slide1.xml").contains("Relazione"));
+        assert!(
+            part(&pptx.bytes, "ppt/presentation.xml")
+                .contains(r#"<p:sldId id="256" r:id="rId3"/>"#)
+        );
+        for (name, content) in [
+            ("d.odt", "content.xml"),
+            ("s.ods", "content.xml"),
+            ("p.odp", "content.xml"),
+        ] {
+            let made = render(name, markdown).unwrap();
+            // OpenDocument: `mimetype` first and stored, as the standard asks.
+            assert_eq!(&made.bytes[30..38], b"mimetype", "{name}");
+            assert!(
+                String::from_utf8_lossy(&made.bytes[38..100]).starts_with(made.mime),
+                "{name}"
+            );
+            assert!(
+                part(&made.bytes, content).contains("Relazione") || name == "s.ods",
+                "{name}"
+            );
+        }
+        let ods = render("s.ods", markdown).unwrap();
+        assert!(
+            part(&ods.bytes, "content.xml")
+                .contains(r#"office:value-type="float" office:value="1""#)
+        );
+        let pdf = render("r.pdf", markdown).unwrap();
+        assert!(pdf.bytes.starts_with(b"%PDF-1.4"));
+        assert!(pdf.bytes.ends_with(b"%%EOF\n"));
+        let text = String::from_utf8_lossy(&pdf.bytes);
+        assert!(text.contains("(Relazione) Tj"), "{text}");
+        assert!(text.contains("(forte) Tj"));
+    }
+
+    #[test]
+    fn pdf_text_is_winansi_and_escaped() {
+        let made = render("x.pdf", "Perché (sì) costa 5 € \\ fine 日本").unwrap();
+        let text = String::from_utf8_lossy(&made.bytes);
+        // é and ì in octal, the euro sign at 0x80, parentheses and the
+        // backslash escaped, what WinAnsi lacks as `?`.
+        assert!(
+            text.contains(r"(Perch\351 \(s\354\) costa 5 \200 \\ fine ??) Tj"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_long_pdf_breaks_into_numbered_pages() {
+        let long: String = (0..200)
+            .map(|i| format!("Paragrafo {i} con del testo.\n\n"))
+            .collect();
+        let made = render("lungo.pdf", &long).unwrap();
+        let text = String::from_utf8_lossy(&made.bytes);
+        let pages = text.matches("/Type /Page ").count();
+        assert!(pages > 2, "{pages} pages");
+        assert!(text.contains(&format!("(1 / {pages}) Tj")));
+    }
+
+    #[test]
     fn render_goes_by_the_extension() {
         assert_eq!(
             render("dati.CSV", "a,b\n").unwrap().mime,
@@ -953,6 +1134,7 @@ mod tests {
         assert_eq!(render("r.xlsx", "a,b\n1,2\n").unwrap().mime, XLSX);
         assert!(render("r.docx", "# x").unwrap().bytes.starts_with(b"PK"));
         assert!(render("programma.exe", "x").is_err());
+        assert!(render("p.pptx", "# x").unwrap().bytes.starts_with(b"PK"));
         assert!(render("senza-estensione", "x").is_err());
         assert!(render("big.txt", &"x".repeat(MAX_SOURCE_BYTES + 1)).is_err());
     }

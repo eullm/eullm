@@ -720,19 +720,21 @@
   // ── Files the model writes ───────────────────────────────────────────
   // A ```file:<name> block in an answer is a file: a card with a download.
   // The text formats are the block itself; the others the engine makes from
-  // it (POST /api/files/render, `tools::files`): Excel from Markdown tables
-  // or CSV, Word from Markdown.
-  const MADE_FILES = ["xlsx", "docx"];
+  // it (POST /api/files/render, `tools::files`): Excel and Calc from
+  // Markdown tables or CSV; Word, Writer and PDF from Markdown; PowerPoint
+  // and Impress from Markdown slides.
+  const MADE_FILES = ["xlsx", "ods", "docx", "odt", "pdf", "pptx", "odp"];
   // What the model is told, on the turns that ask for a file (`wantsFile`):
   // never on others, since an instruction a question did not ask for has
   // sent small models astray (see `settings.system`).
   const FILE_INSTRUCTION =
     "To give the user a file, write its whole content in a fenced code block whose info string " +
     "is file: and the file name, for example ```file:report.xlsx — the chat turns the block into " +
-    "a download. In the block write: for .xlsx, a Markdown table per sheet, each after a ## " +
-    "heading with the sheet's name; for .docx, the document in Markdown (headings, lists, tables, " +
-    "**bold**); for a text format (.csv, .txt, .md, .json, .html, .svg, source code), the file " +
-    "itself. You can make files this way: do not say you cannot.";
+    "a download. In the block write: for .xlsx or .ods, a Markdown table per sheet, each after " +
+    "a ## heading with the sheet's name; for .docx, .odt or .pdf, the document in Markdown " +
+    "(headings, lists, tables, **bold**); for .pptx or .odp, Markdown with a # heading per " +
+    "slide, its points as a list; for a text format (.csv, .txt, .md, .json, .html, .svg, source " +
+    "code), the file itself. You can make files this way: do not say you cannot.";
   const wantsFile = (text) =>
     /\b(files?|excel|xlsx?|csv|tsv|docx?|word|odt|ods|pdf|pptx?|powerpoint|slides?|foglio|fogli|spreadsheet|presentazion[ei]|presentation|scarica\w*|download\w*|json|html|svg|markdown|txt|datei|fichier|archivo|tableur|tabelle)\b/i
       .test(text);
