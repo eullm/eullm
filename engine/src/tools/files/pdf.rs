@@ -86,10 +86,58 @@ const HELVETICA_BOLD: [u16; 95] = [
     278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584,
 ];
 
+/// What stands in for a character the standard fonts do not have: a
+/// space for the spaces of other widths, a hyphen for the other hyphens,
+/// `->` for an arrow, a bullet for other bullets, nothing for an emoji or
+/// a zero-width mark. Models write these in titles (`4,5\u{202f}M€`, `→`,
+/// `⚠`, `🚀 Titolo`, bars of `█`), and each came out of a PDF as `?` in
+/// decks Gemma 4 and Qwen4-35B-A3B wrote (05-12-2026). `None` for a
+/// character that is encoded as it is, or has no stand-in.
+fn stand_in(c: char) -> Option<&'static str> {
+    Some(match c {
+        '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => " ",
+        '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{FE00}'..='\u{FE0F}' => "",
+        '\u{2010}' | '\u{2011}' | '\u{2043}' | '\u{2212}' => "-",
+        '\u{2012}' => "–",
+        '\u{2015}' => "—",
+        '\u{2032}' | '\u{201B}' => "'",
+        '\u{2033}' | '\u{201F}' => "\"",
+        '→' | '⟶' | '➜' | '➔' | '➡' => "->",
+        '←' | '⟵' | '⬅' => "<-",
+        '↔' | '⟷' => "<->",
+        '⇒' | '⟹' => "=>",
+        '⇐' => "<=",
+        '↑' | '⬆' => "^",
+        '≥' => ">=",
+        '≤' => "<=",
+        '≠' => "!=",
+        '≈' | '∼' => "~",
+        '✓' | '✔' | '☑' | '✅' => "+",
+        '✗' | '✘' | '❌' => "x",
+        '⚠' | '❗' | '❕' => "!",
+        '●' | '▪' | '■' | '◆' | '►' | '▶' | '‣' | '◦' | '∙' | '▸' | '◾' | '◼' => {
+            "•"
+        }
+        // A bar drawn in blocks (`█████░░`, Gemma 4) stays a bar.
+        '\u{2588}'..='\u{258F}' | '\u{2593}' | '\u{2580}' | '\u{2584}' => "|",
+        '\u{2590}'..='\u{2592}'
+        | '\u{2594}'..='\u{259F}'
+        | '\u{2581}'..='\u{2583}'
+        | '\u{2585}'..='\u{2587}' => "",
+        // Emoji and pictographs: no stand-in says what they say.
+        '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}' => "",
+        _ => return None,
+    })
+}
+
 /// `text` in WinAnsi, a tab as four spaces and anything it lacks as `?`.
 fn winansi(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for c in text.chars() {
+        if let Some(near) = stand_in(c) {
+            out.extend(winansi(near));
+            continue;
+        }
         let b = match c {
             '\t' => {
                 out.extend_from_slice(b"    ");

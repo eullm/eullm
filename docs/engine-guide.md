@@ -257,6 +257,9 @@ the standard fonts every reader has (Helvetica, Courier): A4, tables with
 borders, page numbers. Those fonts cover the Latin alphabets of Western and
 Central Europe and `€`; a character outside them (Greek, Cyrillic, Chinese)
 comes out as `?` in a PDF, while the other formats keep every character.
+What models often put in titles has a stand-in in a PDF: `->` for an arrow,
+`>=` for `≥`, a space for a narrow space, `|` for the blocks of a bar drawn
+in text; an emoji is left out.
 
 #### The look and the slides' layouts
 
