@@ -734,7 +734,9 @@
     "a ## heading with the sheet's name; for .docx, .odt or .pdf, the document in Markdown " +
     "(headings, lists, tables, **bold**); for .pptx or .odp, Markdown with a # heading per " +
     "slide, its points as a list; for a text format (.csv, .txt, .md, .json, .html, .svg, source " +
-    "code), the file itself. You can make files this way: do not say you cannot.";
+    "code), the file itself. Fill the file with real, complete content, never placeholders such " +
+    "as [insert ...]; what you do not know, say outside the block. You can make files this way: " +
+    "do not say you cannot.";
   const wantsFile = (text) =>
     /\b(files?|excel|xlsx?|csv|tsv|docx?|word|odt|ods|pdf|pptx?|powerpoint|slides?|foglio|fogli|spreadsheet|presentazion[ei]|presentation|scarica\w*|download\w*|json|html|svg|markdown|txt|datei|fichier|archivo|tableur|tabelle)\b/i
       .test(text);
