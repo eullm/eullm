@@ -155,10 +155,10 @@ fn measure(font: Font, bytes: &[u8], size: f32) -> f32 {
 
 /// `text`'s runs broken into lines no wider than `width`, every run in the
 /// face its marks give over `base` (bold for headings).
-fn wrap(text: &str, size: f32, width: f32, bold: bool) -> Vec<Vec<Piece>> {
+fn wrap(text: &str, size: f32, width: f32, bold: bool, italic: bool) -> Vec<Vec<Piece>> {
     let mut words: Vec<Piece> = Vec::new();
     for run in inlines(text) {
-        let font = Font::of(bold || run.bold, run.italic, run.code);
+        let font = Font::of(bold || run.bold, italic || run.italic, run.code);
         let bytes = winansi(&run.text);
         let mut word = Vec::new();
         for &b in &bytes {
@@ -289,13 +289,13 @@ pub(super) fn pdf(blocks: &[Block]) -> Vec<u8> {
                 };
                 pages.need(size * 3.0);
                 pages.y -= size * 0.6;
-                for line in wrap(text, size, TEXT_W, true) {
+                for line in wrap(text, size, TEXT_W, true, false) {
                     pages.line(&line, MARGIN, size, size * 1.25);
                 }
                 pages.y -= size * 0.3;
             }
             Block::Paragraph(text) => {
-                for line in wrap(text, 11.0, TEXT_W, false) {
+                for line in wrap(text, 11.0, TEXT_W, false, false) {
                     pages.line(&line, MARGIN, 11.0, 14.5);
                 }
                 pages.y -= 6.0;
@@ -307,7 +307,10 @@ pub(super) fn pdf(blocks: &[Block]) -> Vec<u8> {
                     } else {
                         "•".to_string()
                     };
-                    for (k, line) in wrap(item, 11.0, TEXT_W - 20.0, false).iter().enumerate() {
+                    for (k, line) in wrap(item, 11.0, TEXT_W - 20.0, false, false)
+                        .iter()
+                        .enumerate()
+                    {
                         pages.need(14.5);
                         if k == 0 {
                             let mark = [Piece {
@@ -352,6 +355,19 @@ pub(super) fn pdf(blocks: &[Block]) -> Vec<u8> {
                 pages.y -= 8.0;
             }
             Block::Table(rows) => table(&mut pages, rows),
+            Block::Quote(text) => {
+                for line in wrap(text, 11.0, TEXT_W - 24.0, false, true) {
+                    pages.need(14.5);
+                    pages.page.push_str(&format!(
+                        "0 0 0.6 rg {:.2} {:.2} 2 14.5 re f 0 g 0.35 g\n",
+                        MARGIN + 4.0,
+                        pages.y - 14.5
+                    ));
+                    pages.line(&line, MARGIN + 18.0, 11.0, 14.5);
+                    pages.page.push_str("0 g\n");
+                }
+                pages.y -= 6.0;
+            }
             Block::Rule => {
                 pages.need(12.0);
                 pages.y -= 6.0;
@@ -385,6 +401,7 @@ fn table(pages: &mut Pages, rows: &[Vec<String>]) {
                     size,
                     col_w - 2.0 * pad,
                     bold,
+                    false,
                 )
             })
             .collect();

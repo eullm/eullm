@@ -356,6 +356,7 @@ pub(crate) enum Block {
     List { ordered: bool, items: Vec<String> },
     Code(String),
     Table(Vec<Vec<String>>),
+    Quote(String),
     Rule,
 }
 
@@ -432,6 +433,19 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
             out.push(Block::List { ordered, items });
             continue;
         }
+        if trimmed.starts_with('>') {
+            flush(&mut out, &mut paragraph);
+            let mut quote = Vec::new();
+            while i < lines.len() && lines[i].trim().starts_with('>') {
+                let line = lines[i].trim().trim_start_matches('>').trim();
+                if !line.is_empty() {
+                    quote.push(line);
+                }
+                i += 1;
+            }
+            out.push(Block::Quote(quote.join(" ")));
+            continue;
+        }
         paragraph.push(trimmed);
         i += 1;
     }
@@ -481,7 +495,9 @@ pub(crate) enum SlideLine {
     Bullet(String),
     Numbered(usize, String),
     Text(String),
+    Quote(String),
     Code(String),
+    Table(Vec<Vec<String>>),
 }
 
 /// The slides of a Markdown text: a new one after each `---` and at each
@@ -535,11 +551,8 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
             Block::Code(code) => current
                 .lines
                 .extend(code.lines().map(|l| SlideLine::Code(l.to_string()))),
-            Block::Table(rows) => {
-                for row in rows {
-                    current.lines.push(SlideLine::Text(row.join("  |  ")));
-                }
-            }
+            Block::Table(rows) => current.lines.push(SlideLine::Table(rows)),
+            Block::Quote(text) => current.lines.push(SlideLine::Quote(text)),
         }
     }
     flush(&mut out, &mut current);
@@ -808,6 +821,7 @@ pub(crate) fn docx(blocks: &[Block]) -> std::io::Result<Vec<u8>> {
                 body.push_str(&paragraph(&format!("Heading{}", (*level).min(3)), text, ""));
             }
             Block::Paragraph(text) => body.push_str(&paragraph("", text, "")),
+            Block::Quote(text) => body.push_str(&paragraph("Quote", text, "")),
             Block::List { ordered, items } => {
                 for (i, item) in items.iter().enumerate() {
                     let mark = if *ordered { format!("{}.\t", i + 1) } else { "•\t".to_string() };
@@ -848,7 +862,7 @@ pub(crate) fn docx(blocks: &[Block]) -> std::io::Result<Vec<u8>> {
         )
     };
     let styles = format!(
-        r#"{XML_HEAD}<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>{}{}{}<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="left" w:pos="360"/></w:tabs><w:spacing w:after="60"/><w:ind w:left="360" w:hanging="360"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="20"/></w:rPr></w:style><w:style w:type="table" w:styleId="Grid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:left w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:right w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="999999"/></w:tblBorders><w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>"#,
+        r#"{XML_HEAD}<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>{}{}{}<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="left" w:pos="360"/></w:tabs><w:spacing w:after="60"/><w:ind w:left="360" w:hanging="360"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="567"/><w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="003399"/></w:pBdr></w:pPr><w:rPr><w:i/><w:color w:val="555555"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="20"/></w:rPr></w:style><w:style w:type="table" w:styleId="Grid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:left w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:right w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="999999"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="999999"/></w:tblBorders><w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>"#,
         heading("Heading1", 32),
         heading("Heading2", 28),
         heading("Heading3", 24),
