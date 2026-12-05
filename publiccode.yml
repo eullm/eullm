@@ -9,8 +9,8 @@ publiccodeYmlVersion: "0.7"
 name: EuLLM
 url: "https://github.com/eullm/eullm"
 landingURL: "https://www.eullm.eu"
-softwareVersion: "0.10.30"
-releaseDate: "2026-12-04"
+softwareVersion: "0.10.40"
+releaseDate: "2026-12-05"
 logo: eullm-logo-github.png
 
 platforms:
