@@ -234,6 +234,39 @@ not, before any stream opens, as Ollama answers its own full queue. It used
 to be a `200` whose only line was the error when streaming, and a `500`
 without.
 
+### Files from the chat: Excel, Word, CSV and more (new in 0.10.40)
+
+Ask the chat for a file ("make me an Excel sheet of...", "write it as a Word
+document") and the answer carries it as a card with a **Download** button.
+The model writes the file's content as text, in a fenced block whose info
+string is `file:` and the name (```` ```file:sales.xlsx ````), and works with
+any model, small ones included: no tool call is needed.
+
+| Extension | What the model writes in the block | Made by |
+|---|---|---|
+| `.xlsx` | A Markdown table per sheet, each after a `## Sheet name` heading, or CSV | the engine |
+| `.docx` | Markdown: headings, paragraphs, lists, tables, code, `**bold**`, `*italic*` | the engine |
+| `.csv` `.txt` `.md` `.json` `.html` `.svg`, source code | The file itself | the browser |
+
+In an Excel file numbers are written as numbers (`1200,50` and `1200.50`
+alike), values with leading zeros stay text (codes, postcodes), the first
+row is bold and frozen, and each column is as wide as its text.
+
+The chat tells the model how to write a file only on the turns whose message
+asks for one (it names a format, "file", "Excel", "foglio", "download"...),
+since an instruction a question did not ask for has led small models astray.
+**Make files** in the chat's parameters turns it off.
+
+Other clients can make the same files: `POST /api/files/render?name=<file
+name>` with the text as the body answers the file, with its media type and a
+`Content-Disposition` for the download. Nothing is kept on the server; the
+text is limited to 4 MB.
+
+```bash
+printf '## Sales\n| Month | EUR |\n|---|---|\n| January | 1200 |\n' |
+  curl -s --data-binary @- -o sales.xlsx 'http://localhost:11434/api/files/render?name=sales.xlsx'
+```
+
 ### `max_tokens`/`num_predict` and `seed`: two defaults that silently diverged from Ollama
 
 A community report on a text-based tool-calling client (Cline, via the

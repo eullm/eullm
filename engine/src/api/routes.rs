@@ -207,6 +207,7 @@ pub fn api_routes() -> Router<S> {
         .route("/hf/search", get(hf_search))
         .route("/hf/repo", get(hf_repo))
         .route("/documents/extract", post(extract_document))
+        .route("/files/render", post(render_file))
 }
 
 /// `GET /api/hf/search?q=<text>&limit=<n>&sort=<order>` — search the
@@ -1567,6 +1568,82 @@ async fn extract_document(
             Err((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": e }))))
         }
     }
+}
+
+/// `POST /api/files/render?name=<file name>`, the file's content as text in
+/// the body: the file, made in the format its name's extension says, for
+/// the chat to offer as a download (an answer's ```` ```file:<name> ```` block).
+/// EuLLM's own endpoint; nothing is kept on the server. See `tools::files`
+/// for the formats and how each is written as text.
+async fn render_file(
+    Query(q): Query<ExtractQuery>,
+    body: axum::body::Bytes,
+) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
+    let name = q.name.unwrap_or_default();
+    let refuse = |status: StatusCode, error: String| (status, Json(json!({ "error": error })));
+    if body.len() > tools::files::MAX_SOURCE_BYTES {
+        return Err(refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "the content is {} KB; the largest accepted is {} KB",
+                body.len() / 1024,
+                tools::files::MAX_SOURCE_BYTES / 1024
+            ),
+        ));
+    }
+    let source = String::from_utf8(body.to_vec()).map_err(|_| {
+        refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the content is not UTF-8 text".into(),
+        )
+    })?;
+    let file_name = name.clone();
+    let rendered = tokio::task::spawn_blocking(move || tools::files::render(&file_name, &source))
+        .await
+        .map_err(|e| {
+            refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the file could not be made: {e}"),
+            )
+        })?
+        .map_err(|e| refuse(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    tracing::info!(
+        "File made: {} ({} KB)",
+        rendered.mime,
+        rendered.bytes.len() / 1024
+    );
+    axum::response::Response::builder()
+        .header(header::CONTENT_TYPE, rendered.mime)
+        .header(header::CONTENT_DISPOSITION, content_disposition(&name))
+        .body(Body::from(rendered.bytes))
+        .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+/// `Content-Disposition` for a download named `name`: an ASCII fallback, and
+/// the name itself percent-encoded in `filename*` (RFC 6266).
+fn content_disposition(name: &str) -> String {
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let ascii: String = leaf
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = leaf
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
 /// The text of a message's `content`: a string, or OpenAI's array of parts.

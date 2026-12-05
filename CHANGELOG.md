@@ -13,6 +13,11 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
+## Unreleased
+
+### Added
+- **Files from the chat: Excel, Word, CSV, JSON, HTML and more.** Ask for a file and the answer carries it as a card with a Download button: the model writes the content as text in a `file:<name>` block, the engine makes `.xlsx` (a sheet per Markdown table, numbers as numbers, the header bold and frozen) and `.docx` (headings, lists, tables, bold and italic) from it, and text formats download as written. Works with any model, small ones included, since no tool call is needed. The chat tells the model how only on turns that ask for a file; **Make files** in the parameters turns it off. Also for other clients: `POST /api/files/render?name=<file name>`.
+
 ## 0.10.30 — 2026-12-04
 
 ### Added
