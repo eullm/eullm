@@ -258,6 +258,45 @@ borders, page numbers. Those fonts cover the Latin alphabets of Western and
 Central Europe and `€`; a character outside them (Greek, Cyrillic, Chinese)
 comes out as `?` in a PDF, while the other formats keep every character.
 
+#### The look and the slides' layouts
+
+The model chooses how the file looks; the engine draws it, and nothing the
+model writes is run. A front matter at the top of the block, every key
+optional, sets the look of the Office and OpenDocument files and of the PDF:
+
+```text
+---
+theme: dark
+color: #0B6E4F
+font: Georgia
+---
+```
+
+`theme` (`tema`) is `light` or `dark` (`chiaro`, `scuro`); `color`
+(`colore`) is the accent of titles, bands and table headers; `background`
+(`sfondo`) a slide colour (the theme and the background are for
+presentations; documents and sheets stay on white); `font` (`carattere`)
+a font name, which the reader's computer must have (a PDF only tells serif from sans: Times or
+Helvetica). Colours are `#RRGGBB`, `#RGB` or a name (`blue`, `verde`,
+`teal`...). Without a front matter the look is EuLLM's: EU blue, gold,
+Calibri. Text on the accent is light or dark by the accent's brightness.
+
+In a presentation, a line `layout: <name>` under a slide's heading draws
+that slide another way:
+
+| Layout | Names | The slide |
+|---|---|---|
+| Cover | `cover`, `copertina` | the accent all over, the title large, its lines under it (the first slide, unless it says otherwise) |
+| Section | `section`, `sezione` | a divider: the title large on the accent |
+| Columns | `columns`, `colonne` | up to three columns side by side, each after a `###` heading |
+| Number | `number`, `numero`, `kpi` | the first line as a large figure, the rest as its caption |
+| Quote | `quote`, `citazione` | the `>` line large and in italics, the next line as its source |
+| Bars | `bars`, `barre`, `grafico` | a bar chart of the slide's table: labels from its first column, values from its first column of numbers |
+
+A slide without `layout:` is a title band and its points, tables under them.
+The layouts are drawn in PowerPoint files; an Impress file (`.odp`) takes the
+look but keeps the plain slide.
+
 The chat tells the model how to write a file only on the turns whose message
 asks for one (it names a format, "file", "Excel", "foglio", "download"...),
 since an instruction a question did not ask for has led small models astray.
