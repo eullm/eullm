@@ -286,6 +286,15 @@ body {
 .file-card.writing .file-card-meta {
   color: var(--warn);
 }
+.file-card-as {
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 13px;
+}
 .file-card-download {
   border: 1px solid var(--accent);
   background: transparent;
