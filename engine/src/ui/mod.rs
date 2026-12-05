@@ -253,7 +253,11 @@ fn text_asset(body: &'static str, content_type: &'static str) -> Response {
     (
         [
             (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "public, max-age=300"),
+            // Asked again on every load: with `max-age=300` a browser could
+            // keep the old app.js for five minutes after an update, and ask
+            // the model with the instructions of the version before. The
+            // page comes from the engine itself, so asking costs nothing.
+            (header::CACHE_CONTROL, "no-cache"),
             (header::CONTENT_SECURITY_POLICY, CSP),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "no-referrer"),

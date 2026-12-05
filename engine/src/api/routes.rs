@@ -1388,9 +1388,14 @@ struct Collected {
 
 // ── Web content injection ────────────────────────────────────────────────────
 
-/// If web browsing is enabled and the last user message contains URLs,
-/// fetch each URL and inject the content as a system-style message
-/// prepended to the conversation (before the last user turn).
+/// If web browsing is enabled and a user message contains URLs, fetch each
+/// URL and inject the content as a system-style message before the last
+/// user turn. The links are those of the latest user message that has any,
+/// not only of the last one: a page read on one turn was gone on the next,
+/// and Qwen4-35B-A3B, seeing its own earlier summary of eullm.eu with no
+/// page behind it, told the user that summary had been made up and that it
+/// could not browse (05-12-2026). Pages are kept a few minutes
+/// ([`tools::fetch_url`]), so the turns after a link do not fetch it again.
 ///
 /// Returns a new messages Vec with injected content, or the original unchanged.
 async fn inject_web_content(
@@ -1411,25 +1416,26 @@ async fn inject_web_content(
         ctx_size
     };
 
-    // Find last user message
-    let last_user_idx = messages
-        .iter()
-        .rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"));
-    let idx = match last_user_idx {
-        Some(i) => i,
-        None => return messages,
-    };
-
-    let user_text = messages[idx]
-        .get("content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let urls = tools::extract_urls(&user_text);
-    if urls.is_empty() {
+    let Some((idx, linked)) = linked_message(&messages) else {
         return messages;
-    }
+    };
+    let text_of = |i: usize| {
+        messages[i]
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let linked_text = text_of(linked);
+    let urls = tools::extract_urls(&linked_text);
+    let earlier = linked != idx;
+    // What the user asks now picks the passages of a long page, and the
+    // message that linked it says what the page was for.
+    let user_text = if earlier {
+        format!("{}\n{linked_text}", text_of(idx))
+    } else {
+        linked_text
+    };
 
     // Estimate prompt chars already used (rough: all messages joined)
     let existing_chars: usize = messages
@@ -1448,10 +1454,13 @@ async fn inject_web_content(
             .await
         {
             Ok((content, truncated)) => {
-                let note = if truncated {
-                    " [content truncated to fit context]"
-                } else {
-                    ""
+                let note = match (earlier, truncated) {
+                    (true, true) => {
+                        ", linked earlier in this conversation, truncated to fit context"
+                    }
+                    (true, false) => ", linked earlier in this conversation",
+                    (false, true) => " [content truncated to fit context]",
+                    (false, false) => "",
                 };
                 injections.push(format!("[Web content from {url}{note}]\n\n{content}"));
                 tracing::info!(
@@ -1492,6 +1501,21 @@ source URL when answering.\n\n---\n\n";
     });
     messages.insert(idx, web_message);
     messages
+}
+
+/// The last user message's index, and that of the latest user message
+/// with a link in it (the same one when the last has links); `None` when
+/// there is no user message or no user message links a page.
+fn linked_message(messages: &[Value]) -> Option<(usize, usize)> {
+    let is_user = |m: &Value| m.get("role").and_then(|v| v.as_str()) == Some("user");
+    let last = messages.iter().rposition(is_user)?;
+    let linked = messages[..=last].iter().rposition(|m| {
+        is_user(m)
+            && m.get("content")
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| !tools::extract_urls(t).is_empty())
+    })?;
+    Some((last, linked))
 }
 
 // ── Documents attached in the chat ───────────────────────────────────────────
@@ -5367,6 +5391,30 @@ fn format_done_event(
 mod api_chat_tools_tests {
     use super::*;
     use crate::inference::{ParsedChatMessage, ParsedToolCall};
+
+    /// A page linked on an earlier turn is read again on the turns after
+    /// it; the latest message with links wins, and no link means no fetch.
+    #[test]
+    fn the_latest_linked_message_is_found_on_later_turns() {
+        let user = |t: &str| json!({"role": "user", "content": t});
+        let assistant = |t: &str| json!({"role": "assistant", "content": t});
+        let chat = vec![
+            json!({"role": "system", "content": "https://not.a.user.message.example"}),
+            user("leggi https://www.eullm.eu"),
+            assistant("Ho letto https://other.example"),
+            user("ora fammi una presentazione"),
+        ];
+        assert_eq!(linked_message(&chat), Some((3, 1)));
+        let mut newer = chat.clone();
+        newer.push(assistant("ecco"));
+        newer.push(user("e https://example.org?"));
+        assert_eq!(linked_message(&newer), Some((5, 5)));
+        assert_eq!(
+            linked_message(&[user("ciao"), assistant("https://x.example")]),
+            None
+        );
+        assert_eq!(linked_message(&[]), None);
+    }
 
     /// The events of an SSE stream come out whole, whichever way the reads
     /// cut them, a character of several bytes included; `[DONE]` stays out.
