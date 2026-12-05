@@ -484,10 +484,20 @@ pub(crate) enum SlideLine {
     Code(String),
 }
 
-/// The slides of a Markdown text: a new one at each `#` or `##` heading and
-/// after each `---`, the heading its title. A deeper heading is a bold line;
-/// a table's rows become lines with their cells between `|`.
+/// The slides of a Markdown text: a new one after each `---` and at each
+/// title heading, the heading its title. Title headings are the `#` ones
+/// when there are two or more, else `#` and `##` (a document title over
+/// `##` slides): Qwen4-35B-A3B wrote `# Slide 1: EuLLM` with a `##` subtitle
+/// under it, and the subtitle made a slide of its own (05-12-2026). A
+/// "Slide 1:" before a title is left out. A deeper heading is a bold line; a
+/// table's rows become lines with their cells between `|`.
 pub(crate) fn slides(source: &str) -> Vec<Slide> {
+    let blocks = blocks(source);
+    let top = blocks
+        .iter()
+        .filter(|b| matches!(b, Block::Heading(1, _)))
+        .count();
+    let title_level = if top >= 2 { 1 } else { 2 };
     let mut out: Vec<Slide> = Vec::new();
     let mut current = Slide {
         title: String::new(),
@@ -504,12 +514,12 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
             ));
         }
     };
-    for block in blocks(source) {
+    for block in blocks {
         match block {
             Block::Rule => flush(&mut out, &mut current),
-            Block::Heading(level, text) if level <= 2 => {
+            Block::Heading(level, text) if level <= title_level => {
                 flush(&mut out, &mut current);
-                current.title = text;
+                current.title = slide_title(&text).to_string();
             }
             Block::Heading(_, text) => current.lines.push(SlideLine::Text(format!("**{text}**"))),
             Block::Paragraph(text) => current.lines.push(SlideLine::Text(text)),
@@ -537,6 +547,30 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
         out.push(current);
     }
     out
+}
+
+/// A slide's title without a "Slide 1:" or "Diapositiva 1 -" before it.
+fn slide_title(text: &str) -> &str {
+    // ASCII only, so that byte offsets in `lower` are the same in `text`.
+    let lower = text.to_ascii_lowercase();
+    for word in ["slide", "diapositiva", "folie", "diapo"] {
+        if let Some(rest) = lower.strip_prefix(word) {
+            let rest = rest.trim_start();
+            let digits = rest.chars().take_while(char::is_ascii_digit).count();
+            let after = rest[digits..].trim_start();
+            if digits > 0
+                && let Some(c) = after.chars().next()
+                && matches!(c, ':' | '.' | '-' | '–' | '—')
+            {
+                let cut = text.len() - after.len() + c.len_utf8();
+                let title = text[cut..].trim();
+                if !title.is_empty() {
+                    return title;
+                }
+            }
+        }
+    }
+    text
 }
 
 /// A piece of text with one style.
@@ -1058,6 +1092,29 @@ mod tests {
             slides[2].lines,
             [SlideLine::Text("Testo senza titolo".into())]
         );
+    }
+
+    #[test]
+    fn a_subtitle_under_a_slide_title_stays_on_its_slide() {
+        // As Qwen4-35B-A3B wrote it (05-12-2026).
+        let source =
+            "# Slide 1: EuLLM\n## Innovazione per il futuro\n\n# Slide 2: Chi siamo\n- Missione\n";
+        let slides = slides(source);
+        assert_eq!(slides.len(), 2);
+        assert_eq!(slides[0].title, "EuLLM");
+        assert_eq!(
+            slides[0].lines,
+            [SlideLine::Text("**Innovazione per il futuro**".into())]
+        );
+        assert_eq!(slides[1].title, "Chi siamo");
+        // One `#` title over `##` slides: the `##` make the slides.
+        let slides = super::slides("# Deck\n## Uno\n- a\n## Due\n- b\n");
+        assert_eq!(
+            slides.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
+            ["Deck", "Uno", "Due"]
+        );
+        assert_eq!(slide_title("Diapositiva 3 - Contatti"), "Contatti");
+        assert_eq!(slide_title("Slide show"), "Slide show");
     }
 
     #[test]

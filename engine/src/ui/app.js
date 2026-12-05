@@ -734,7 +734,9 @@
     "a ## heading with the sheet's name; for .docx, .odt or .pdf, the document in Markdown " +
     "(headings, lists, tables, **bold**); for .pptx or .odp, Markdown with a # heading per " +
     "slide, its points as a list; for a text format (.csv, .txt, .md, .json, .html, .svg, source " +
-    "code), the file itself. You can make files this way: do not say you cannot.";
+    "code), the file itself. Fill the file with real, complete content, never placeholders such " +
+    "as [insert ...]; what you do not know, say outside the block. You can make files this way: " +
+    "do not say you cannot.";
   const wantsFile = (text) =>
     /\b(files?|excel|xlsx?|csv|tsv|docx?|word|odt|ods|pdf|pptx?|powerpoint|slides?|foglio|fogli|spreadsheet|presentazion[ei]|presentation|scarica\w*|download\w*|json|html|svg|markdown|txt|datei|fichier|archivo|tableur|tabelle)\b/i
       .test(text);
@@ -746,25 +748,41 @@
     return `${h.toString(36)}-${s.length}`;
   };
   const fileExt = (name) => (name.match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
+  // The formats a card offers to save as: the one the model named, or any
+  // other, since a small model names a file wrongly now and then (qwen3-0.6b
+  // asked for a .pptx answered with "presentation.ele", 05-12-2026). An
+  // extension not in the list is offered as Markdown.
+  const SAVE_AS = ["xlsx", "ods", "docx", "odt", "pdf", "pptx", "odp", "csv", "md", "txt", "html", "json"];
+  const fileStem = (name) => name.replace(/\.[^.]*$/, "") || "file";
   function fileCard(f) {
     const key = fileKey(f.name, f.content);
     fileStore.set(key, f);
     const ext = fileExt(f.name);
     const kb = Math.max(1, Math.round(new Blob([f.content]).size / 1024));
     const meta = f.done ? `${ext.toUpperCase() || "FILE"} · ${kb} KB` : "writing…";
+    const chosen = SAVE_AS.includes(ext) ? ext : "md";
+    const options = [...new Set([ext, ...SAVE_AS])]
+      .filter(Boolean)
+      .map((x) => `<option value="${escapeHtml(x)}"${x === chosen ? " selected" : ""}>.${escapeHtml(x)}</option>`)
+      .join("");
     return `<div class="file-card${f.done ? "" : " writing"}" data-file="${key}">` +
       `<div class="file-card-head"><span class="file-card-name">${escapeHtml(f.name)}</span>` +
       `<span class="file-card-meta">${meta}</span>` +
-      (f.done ? `<button type="button" class="file-card-download">Download</button>` : "") +
+      (f.done
+        ? `<select class="file-card-as" aria-label="Save as">${options}</select>` +
+          `<button type="button" class="file-card-download">Download</button>`
+        : "") +
       `</div><details class="file-card-source"><summary>Content</summary>` +
       `<pre><code>${escapeHtml(f.content)}</code></pre></details></div>`;
   }
-  async function downloadFile(f) {
-    if (!MADE_FILES.includes(fileExt(f.name))) {
-      download(f.name, "text/plain;charset=utf-8", f.content);
+  /** The file `f` saved as `ext`: made by the engine, or its text. */
+  async function downloadFile(f, ext = fileExt(f.name)) {
+    const name = ext === fileExt(f.name) ? f.name : `${fileStem(f.name)}.${ext}`;
+    if (!MADE_FILES.includes(ext)) {
+      download(name, "text/plain;charset=utf-8", f.content);
       return;
     }
-    const r = await fetch(`/api/files/render?name=${encodeURIComponent(f.name)}`, withAuth({
+    const r = await fetch(`/api/files/render?name=${encodeURIComponent(name)}`, withAuth({
       method: "POST",
       headers: { "Content-Type": "text/plain; charset=utf-8" },
       body: f.content,
@@ -774,7 +792,7 @@
       throw new Error(e.error || `HTTP ${r.status}`);
     }
     const blob = await r.blob();
-    download(f.name, blob.type, blob);
+    download(name, blob.type, blob);
   }
 
   function renderContent(text, think = {}) {
@@ -1062,12 +1080,13 @@
   els.messages.addEventListener("click", async (e) => {
     const button = e.target.closest(".file-card-download");
     if (!button) return;
-    const f = fileStore.get(button.closest(".file-card")?.dataset.file);
+    const card = button.closest(".file-card");
+    const f = fileStore.get(card?.dataset.file);
     if (!f) return;
     button.disabled = true;
     button.textContent = "…";
     try {
-      await downloadFile(f);
+      await downloadFile(f, card.querySelector(".file-card-as")?.value);
       button.textContent = "Download";
       button.title = "";
     } catch (err) {
