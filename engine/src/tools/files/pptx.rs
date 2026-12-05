@@ -295,13 +295,17 @@ fn slide_xml(slide: &Slide, index: usize, total: usize, look: &Look) -> String {
     match layout {
         Layout::Cover | Layout::Section => cover(&mut d, slide, layout == Layout::Section),
         _ => {
-            band(&mut d, slide);
             match layout {
-                Layout::Columns => columns(&mut d, slide),
                 Layout::Number => figure(&mut d, slide),
                 Layout::Quote => quote(&mut d, slide),
-                Layout::Bars if bars(&mut d, slide) => {}
-                _ => content(&mut d, slide),
+                _ => {
+                    band(&mut d, slide);
+                    match layout {
+                        Layout::Columns => columns(&mut d, slide),
+                        Layout::Bars if bars(&mut d, slide) => {}
+                        _ => content(&mut d, slide),
+                    }
+                }
             }
             let n = d.para(
                 &format!("{} / {total}", index + 1),
@@ -458,55 +462,83 @@ fn columns(d: &mut Draw, slide: &Slide) {
     }
 }
 
-/// The first line as a large figure in the accent, the rest as its caption.
+/// A line's text; a table has none.
+fn line_text(line: &SlideLine) -> &str {
+    match line {
+        SlideLine::Bullet(t)
+        | SlideLine::Numbered(_, t)
+        | SlideLine::Text(t)
+        | SlideLine::Heading(t)
+        | SlideLine::Quote(t)
+        | SlideLine::Code(t) => t,
+        SlideLine::Table(_) => "",
+    }
+}
+
+/// Whether a title is a figure, `68%` or `1,31 €`: short, with a digit.
+/// Qwen4-35B-A3B put the number of a `number` slide in its title
+/// (05-12-2026).
+fn is_figure(title: &str) -> bool {
+    let t = title.trim();
+    t.chars().count() <= 16
+        && t.chars().any(|c| c.is_ascii_digit())
+        && t.split_whitespace().count() <= 3
+}
+
+/// Whether a title is the quote itself: in quotation marks, or too long
+/// for a title.
+fn is_quoted(title: &str) -> bool {
+    let t = title.trim();
+    t.starts_with(['"', '“', '«', '„', '\'']) || t.chars().count() > 80
+}
+
+/// A large figure in the accent and its caption: the figure is the title
+/// when the title is one (the slide then has no band), else the first line.
 fn figure(d: &mut Draw, slide: &Slide) {
     let look = d.look;
-    let mut lines = slide
+    let mut texts: Vec<&str> = slide
         .lines
         .iter()
-        .filter(|l| !matches!(l, SlideLine::Table(_)));
-    let figure = match lines.next() {
-        Some(
-            SlideLine::Bullet(t)
-            | SlideLine::Numbered(_, t)
-            | SlideLine::Text(t)
-            | SlideLine::Heading(t)
-            | SlideLine::Quote(t)
-            | SlideLine::Code(t),
-        ) => t.clone(),
-        _ => String::new(),
+        .filter(|l| !matches!(l, SlideLine::Table(_)))
+        .map(line_text)
+        .collect();
+    let (figure, top) = if is_figure(&slide.title) {
+        (slide.title.as_str(), 1_143_000)
+    } else {
+        band(d, slide);
+        let first = if texts.is_empty() {
+            ""
+        } else {
+            texts.remove(0)
+        };
+        (first, TOP + 182_880)
     };
-    let big = d.para(&figure, 8000, true, false, &look.accent, "ctr");
-    d.text(
-        (SIDE, TOP + 182_880, SLIDE_W - 2 * SIDE, 1_828_800),
-        &big,
-        "ctr",
-    );
-    let caption: String = lines
-        .map(|l| match l {
-            SlideLine::Bullet(t)
-            | SlideLine::Numbered(_, t)
-            | SlideLine::Text(t)
-            | SlideLine::Heading(t)
-            | SlideLine::Quote(t)
-            | SlideLine::Code(t) => d.para(t, 2400, false, false, &look.muted, "ctr"),
-            SlideLine::Table(_) => String::new(),
+    let big = d.para(figure, 8000, true, false, &look.accent, "ctr");
+    d.text((SIDE, top, SLIDE_W - 2 * SIDE, 1_828_800), &big, "ctr");
+    // The caption's first line under the figure in the text's colour, the
+    // others quieter.
+    let caption: String = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            if i == 0 {
+                d.para(t, 2800, true, false, &look.text, "ctr")
+            } else {
+                d.para(t, 2000, false, false, &look.muted, "ctr")
+            }
         })
         .collect();
+    let y = top + 2_011_680;
     d.text(
-        (
-            SIDE,
-            TOP + 2_194_560,
-            SLIDE_W - 2 * SIDE,
-            BOTTOM - TOP - 2_194_560,
-        ),
+        (SIDE + 457_200, y, SLIDE_W - 2 * SIDE - 914_400, BOTTOM - y),
         &caption,
         "t",
     );
 }
 
-/// The first quote (or line) large and in italics, the rest under it to
-/// the right, as its source.
+/// A quote large and in italics, the other lines under it to the right as
+/// its source. The quote is the slide's first `>` line, or its title when
+/// the title is one (the slide then has no band), or its first line.
 fn quote(d: &mut Draw, slide: &Slide) {
     let look = d.look;
     let lines: Vec<&SlideLine> = slide
@@ -514,62 +546,51 @@ fn quote(d: &mut Draw, slide: &Slide) {
         .iter()
         .filter(|l| !matches!(l, SlideLine::Table(_)))
         .collect();
-    let first = lines
-        .iter()
-        .position(|l| matches!(l, SlideLine::Quote(_)))
-        .unwrap_or(0);
-    let text = |l: &SlideLine| match l {
-        SlideLine::Bullet(t)
-        | SlideLine::Numbered(_, t)
-        | SlideLine::Text(t)
-        | SlideLine::Heading(t)
-        | SlideLine::Quote(t)
-        | SlideLine::Code(t) => t.clone(),
-        SlideLine::Table(_) => String::new(),
-    };
-    if let Some(line) = lines.get(first) {
-        let q = d.para(
-            &format!("“{}”", text(line)),
-            3200,
-            false,
-            true,
-            &look.text,
-            "ctr",
-        );
-        d.text(
+    let marked = lines.iter().position(|l| matches!(l, SlideLine::Quote(_)));
+    let (said, rest, top): (&str, Vec<&str>, u64) = match marked {
+        None if is_quoted(&slide.title) => (
+            slide.title.as_str(),
+            lines.iter().map(|l| line_text(l)).collect(),
+            685_800,
+        ),
+        _ => {
+            band(d, slide);
+            let first = marked.unwrap_or(0);
             (
-                SIDE + 457_200,
+                lines.get(first).map(|l| line_text(l)).unwrap_or(""),
+                lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != first)
+                    .map(|(_, l)| line_text(l))
+                    .collect(),
                 TOP + 274_320,
-                SLIDE_W - 2 * SIDE - 914_400,
-                2_743_200,
-            ),
+            )
+        }
+    };
+    let said = said
+        .trim()
+        .trim_matches(['"', '“', '”', '«', '»', '„', '\'']);
+    if !said.is_empty() {
+        let q = d.para(&format!("“{said}”"), 3200, false, true, &look.text, "ctr");
+        d.text(
+            (SIDE + 457_200, top, SLIDE_W - 2 * SIDE - 914_400, 2_743_200),
             &q,
             "ctr",
         );
     }
-    let rest: String = lines
+    let source: String = rest
         .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != first)
-        .map(|(_, l)| {
-            d.para(
-                &format!("— {}", text(l)),
-                2000,
-                false,
-                false,
-                &look.muted,
-                "r",
-            )
+        .filter(|t| !t.is_empty())
+        .map(|t| {
+            let t = t.trim_start_matches(['—', '–', '-', ' ']);
+            d.para(&format!("— {t}"), 2000, false, false, &look.muted, "r")
         })
         .collect();
+    let y = top + 2_926_080;
     d.text(
-        (
-            SIDE,
-            TOP + 3_200_400,
-            SLIDE_W - 2 * SIDE,
-            BOTTOM - TOP - 3_200_400,
-        ),
-        &rest,
+        (SIDE, y, SLIDE_W - 2 * SIDE, BOTTOM.saturating_sub(y)),
+        &source,
         "t",
     );
 }

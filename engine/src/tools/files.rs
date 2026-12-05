@@ -77,11 +77,11 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
             mime: XLSX,
         }),
         "docx" => Ok(Rendered {
-            bytes: bytes(docx(&blocks(source), &look))?,
+            bytes: bytes(docx(&document_blocks(source), &look))?,
             mime: DOCX,
         }),
         "odt" => Ok(Rendered {
-            bytes: bytes(odf::odt(&blocks(source), &look))?,
+            bytes: bytes(odf::odt(&document_blocks(source), &look))?,
             mime: odf::ODT_MIME,
         }),
         "ods" => Ok(Rendered {
@@ -97,7 +97,7 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
             mime: odf::ODP_MIME,
         }),
         "pdf" => Ok(Rendered {
-            bytes: pdf::pdf(&blocks(source), &look),
+            bytes: pdf::pdf(&document_blocks(source), &look),
             mime: pdf::PDF_MIME,
         }),
         other => match text_mime(other) {
@@ -556,6 +556,33 @@ pub(crate) enum SlideLine {
     Table(Vec<Vec<String>>),
 }
 
+/// The layout a line asks for, `layout: columns`, however the model
+/// dressed it: Qwen4-35B-A3B wrote `## layout: cover` under each title, a
+/// heading, and it was printed on the slides and in the PDF (05-12-2026).
+/// Bold, italics, code marks and an HTML comment around it are taken off.
+pub(crate) fn layout_line(text: &str) -> Option<Layout> {
+    let bare = |s: &str| {
+        s.trim_matches(|c: char| c.is_whitespace() || "*_`<>!-#".contains(c))
+            .to_string()
+    };
+    let line = bare(text);
+    let (key, name) = line.split_once(':')?;
+    if !bare(key).eq_ignore_ascii_case("layout") {
+        return None;
+    }
+    Layout::named(&bare(name))
+}
+
+/// A document's blocks without the slides' `layout:` lines, which a model
+/// that was asked for slides before may write in a document too.
+fn document_blocks(source: &str) -> Vec<Block> {
+    let kept: Vec<&str> = source
+        .lines()
+        .filter(|line| layout_line(line).is_none())
+        .collect();
+    blocks(&kept.join("\n"))
+}
+
 /// `source` with each line of plain text a paragraph of its own: on a
 /// slide a line is a line, and a `layout:` line, or a cover's subtitle
 /// over its date, ran into the next as one paragraph (05-12-2026). Code
@@ -619,6 +646,12 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
         }
     };
     for block in blocks {
+        if let Block::Heading(_, text) | Block::Paragraph(text) = &block
+            && let Some(layout) = layout_line(text)
+        {
+            current.layout = layout;
+            continue;
+        }
         match block {
             Block::Rule => flush(&mut out, &mut current),
             Block::Heading(level, text) if level <= title_level => {
@@ -626,14 +659,7 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
                 current.title = slide_title(&text).to_string();
             }
             Block::Heading(_, text) => current.lines.push(SlideLine::Heading(text)),
-            Block::Paragraph(text) => match text
-                .split_once(':')
-                .filter(|(key, _)| key.trim().eq_ignore_ascii_case("layout"))
-                .and_then(|(_, name)| Layout::named(name))
-            {
-                Some(layout) => current.layout = layout,
-                None => current.lines.push(SlideLine::Text(text)),
-            },
+            Block::Paragraph(text) => current.lines.push(SlideLine::Text(text)),
             Block::List { ordered, items } => {
                 for (i, item) in items.into_iter().enumerate() {
                     current.lines.push(if ordered {
@@ -1197,6 +1223,34 @@ mod tests {
             document.contains(r#"<w:rPr><w:b/></w:rPr><w:t xml:space="preserve">grassetto</w:t>"#)
         );
         assert!(part(&bytes, "word/styles.xml").contains(r#"w:styleId="Heading1""#));
+    }
+
+    #[test]
+    fn a_layout_is_read_however_the_model_dresses_it() {
+        for line in [
+            "layout: bars",
+            "## layout: bars",
+            "**layout:** bars",
+            "*Layout: Bars*",
+            "<!-- layout: bars -->",
+            "`layout: barre`",
+        ] {
+            assert_eq!(layout_line(line), Some(Layout::Bars), "{line}");
+        }
+        assert_eq!(layout_line("layout: whatever"), None);
+        assert_eq!(layout_line("Il layout: conta"), None);
+        let deck = slides("# Uno\n## layout: cover\nTesto\n# Due\n### layout: quote\n> Detto\n");
+        assert_eq!(deck[0].layout, Layout::Cover);
+        assert_eq!(deck[0].lines, [SlideLine::Text("Testo".into())]);
+        assert_eq!(deck[1].layout, Layout::Quote);
+        let doc = document_blocks("# Titolo\n## layout: cover\nlayout: bars\nTesto\n");
+        assert_eq!(
+            doc,
+            [
+                Block::Heading(1, "Titolo".into()),
+                Block::Paragraph("Testo".into())
+            ]
+        );
     }
 
     #[test]

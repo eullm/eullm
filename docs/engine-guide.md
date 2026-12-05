@@ -293,6 +293,10 @@ that slide another way:
 | Quote | `quote`, `citazione` | the `>` line large and in italics, the next line as its source |
 | Bars | `bars`, `barre`, `grafico` | a bar chart of the slide's table: labels from its first column, values from its first column of numbers |
 
+The line may be a heading (`## layout: cover`), bold or in an HTML comment; a
+document leaves it out. A `number` slide whose title is the figure
+(`# 68%`), or a `quote` slide whose title is the quote, shows it in place of
+the title band.
 A slide without `layout:` is a title band and its points, tables under them.
 The layouts are drawn in PowerPoint files; an Impress file (`.odp`) takes the
 look but keeps the plain slide.
