@@ -19,6 +19,7 @@
 //! anything on this path.
 
 pub mod documents;
+pub mod files;
 pub mod guard;
 
 /// Tokens reserved for the model's response (never consumed by injected content).
