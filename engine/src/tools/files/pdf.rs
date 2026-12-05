@@ -293,10 +293,14 @@ pub(super) fn pdf(blocks: &[Block], look: &Look) -> Vec<u8> {
                     2 => 15.0,
                     _ => 13.0,
                 };
-                pages.need(size * 3.0);
+                // The heading and two lines of what follows it on the same
+                // page: a heading at the foot of a page, its text on the next,
+                // came out of a deck turned into a PDF (05-12-2026).
+                let lines = wrap(text, size, TEXT_W, true, false);
+                pages.need(size * 0.9 + lines.len() as f32 * size * 1.25 + 2.0 * 14.5);
                 pages.y -= size * 0.6;
                 pages.page.push_str(&format!("{}\n", fill(&look.accent)));
-                for line in wrap(text, size, TEXT_W, true, false) {
+                for line in lines {
                     pages.line(&line, MARGIN, size, size * 1.25);
                 }
                 pages.page.push_str("0 g\n");
