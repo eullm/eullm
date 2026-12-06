@@ -1649,7 +1649,11 @@ the GH200 nodes of JUPITER (96 GB, FP8) are the place to try it if ever.
 r2l-k850-g1-opd200 against r2l, **with the note 15:5, p = 0.041, better**
 on both the strict and the lenient count; without the note 14:8, level.
 The first candidate significantly ahead of r2l on questions no training
-row was written from. The practical held-out is still to be compared.
+row was written from. **On the practical held-out it is behind: 41 of 70
+against r2l's 48, 0:7, p = 0.016 (lenient 1:8, p = 0.039), worse**, all of
+it on the practical kind. The development practical exam leaned the same
+way (7:12, not significant). The candidate reads statutes better and
+applies them to facts worse: it is not a plain promotion over r2l.
 
 **The recipe on more knowledge** (against r2l; closed book of 716):
 
@@ -1681,7 +1685,10 @@ k10 for 3 epochs, rank 16, at scale 0.5: q30-k10): closed book 199
 (Qwen3-30B-A3B alone: 166 on the older suite), devbig 7:37, no note 19:44,
 practical 11:33, all worse than r2l. It has none of r2l's open-book
 training, and the 8B stages before OPD fall the same way, so the next step
-is OPD with r2l teaching (`opd_train.py --student-device 0,1`, the 30B over
-two GPUs, two seeds), queued; three variants of the knowledge step (rank
+was to be OPD with r2l teaching (`opd_train.py --student-device 0,1`, the
+30B over two GPUs), but `opd_train.py` refuses it: r2l's tokenizer is not
+Qwen3-30B-A3B's, and the loss compares the two distributions token by
+token. The 30B's way to the open book is A1 (the open-book SFT on the MoE)
+or a teacher with its tokenizer; three variants of the knowledge step (rank
 64, lr 2e-4, seed 1) and five epochs (k11-q30) are packaged and examined
 as they end.
