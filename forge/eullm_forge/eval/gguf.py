@@ -289,7 +289,8 @@ class EullmServer:
                   timeout=self.start_timeout)
         except (urllib.error.URLError, OSError) as e:
             self.__exit__(None, None, None)
-            raise RuntimeError(f"eullm did not load {self.gguf.name}: {e}\n{self.log_tail()}")
+            raise RuntimeError(
+                f"eullm did not load {self.gguf.name}: {e}\n{self.log_tail()}") from e
         return self
 
     def complete_text(self, prompt: str, max_new_tokens: int) -> dict:
