@@ -12,8 +12,7 @@
 #    adapter at scale 0.5 merged and quantized on a GPU node, then the
 #    round's exams from the GGUF and the closed book on two GPUs, so the
 #    three variants and k11 are compared on the same exams as q30-k10
-# 3  OPD on the 30B, two seeds, r2l teaching: q30-k10 after the knowledge
-#    alone loses 7:37 on devbig, as the 8B stages before OPD do
+# 3  (removed) OPD on the 30B with r2l teaching: refused, the tokenizers differ
 #
 # Idempotent: run again, it queues only what is missing.
 cd "$WORK/eullm" || exit 1
@@ -56,20 +55,9 @@ for k in k10-q30-r64 k10-q30-lr2 k10-q30-s1 k11-q30; do
     NO_CDS=1 PKG_SBATCH="-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G" \
     CB_SBATCH="--gres=gpu:2 --cpus-per-task=16 --mem=240G" package "$n" "$M" "$s" | sed "s/^/$n: packaging /"
 done
-# 3. l'OPD sul 30B, due semi: r2l insegna il suo modo di rispondere a libro
-#    aperto a q30-k10, che dopo la sola conoscenza perde 7:37 su devbig come
-#    gli 8B prima dell'OPD (r2l-k1150 5:24); lo studente su due GPU, r2l
-#    sulla terza (opd_train.py --student-device 0,1)
-P30="-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G"
-if [ -s "$G/q30-k10/gguf/q30-k10-q4_k_m.gguf" ]; then
-    a=$(PKG_SBATCH=$P30 after_pkg q30-k10)
-    for sd in 0 1; do
-        m=q30-k10-opd200; [ "$sd" = 0 ] || m=q30-k10-opd200s$sd
-        OPD_SBATCH="--gres=gpu:3 --cpus-per-task=24 --mem=340G" OPD_STUDENT_GPUS=2 OPD_LINKS=10 \
-        NO_CDS=1 PKG_SBATCH=$P30 CB_SBATCH="--gres=gpu:2 --cpus-per-task=16 --mem=240G" \
-            opd "$m" "$G/q30-k10/merged" "$R" "--steps 200 --rank 16 --seed $sd" "$a" | sed "s/^/$m: packaging /"
-    done
-else
-    echo "!! q30-k10 has no GGUF yet: its OPD waits for the next run of this plan"
-fi
+# 3. (tolto) l'OPD sul 30B con r2l insegnante: opd_train.py la rifiuta, i
+#    tokenizer di r2l e di Qwen3-30B-A3B sono diversi e la perdita confronta
+#    le distribuzioni token per token (6-12-2026). La via del 30B al libro
+#    aperto va decisa: A1 (SFT a libro aperto sul MoE) o un insegnante con lo
+#    stesso tokenizer.
 squeue --me -h -o "%j" | sed "s/-[0-9]*$//" | grep -E "pilot|q30" | sort | uniq -c
