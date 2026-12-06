@@ -502,3 +502,12 @@ def test_the_cassazione_exam_labels_and_reads_citations_with_the_year(tmp_path, 
     assert "Cass. civ., n. 100/2021" in seen[0] and "Consiglio di Stato" not in seen[0]
     assert row["source_retrieved"] and row["source_cited"] and row["cited_ok"]
     assert all(r.startswith("snciv/") for r in row["context"])
+
+
+def test_a_large_student_is_spread_over_the_gpus_it_lists():
+    # 2026-12-06: a 30B student (61 GB in bf16) does not fit one 64 GB A100
+    mod = _load("opd_train")
+    assert mod.student_gpus("0,1") == [0, 1]
+    assert mod.student_gpus("2") == [2]
+    assert mod.student_gpus("cuda:0") is None
+    assert mod.student_gpus("cpu") is None

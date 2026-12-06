@@ -35,7 +35,8 @@ the whole ruling in front of it, always has more to say, and the student's
 answers grew from 174 tokens to the 384-token limit. A note asking the
 teacher to answer briefly keeps what it knows and drops the length.
 
-One process: the student on ``--student-device``, the teacher spread over
+One process: the student on ``--student-device`` (or spread over the GPUs it
+lists, "0,1", for a 30B student), the teacher spread over
 ``--teacher-devices`` (bf16 Qwen3-30B-A3B is 61 GB: two 64 GB A100s). The
 adapter, the optimizer and the step are saved every ``--save-every`` steps
 and on ``--stop-after``, and a run with the same --out carries on, so the
@@ -94,6 +95,15 @@ def with_note(messages: list[dict], note: str) -> list[dict]:
     return out
 
 
+def student_gpus(spec: str) -> list[int] | None:
+    """The GPUs a student is spread over, when ``--student-device`` lists
+    indices ("0,1": a 30B is 61 GB in bf16, more than one 64 GB A100 holds
+    with its adapter and optimizer); None for one device ("cuda:0", "cpu")."""
+    if "," not in spec and not spec.isdigit():
+        return None
+    return [int(g) for g in spec.split(",") if g.strip()]
+
+
 def answer_logits(model, prompt_ids: list[int], answer: list[int], device):
     """Logits that predict each answer token, [len(answer), V]."""
     import torch
@@ -116,7 +126,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--teacher", required=True)
     ap.add_argument("--prompts", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--student-device", default="cuda:0")
+    ap.add_argument("--student-device", default="cuda:0",
+                    help="cuda:N, cpu, or GPU indices (0,1) to spread a large student over")
     ap.add_argument("--teacher-devices", default="1,2",
                     help="GPU indices for the teacher, or 'cpu'")
     ap.add_argument("--rank", type=int, default=32)
@@ -165,8 +176,14 @@ def main(argv: list[str] | None = None) -> int:
 
     cuda = torch.cuda.is_available() and args.student_device != "cpu"
     dtype = torch.bfloat16 if cuda else torch.float32
-    sdev = torch.device(args.student_device if cuda else "cpu")
-    student = load_text_model(args.student, dtype=dtype).to(sdev)
+    sgpus = student_gpus(args.student_device) if cuda else None
+    if sgpus:
+        student = load_text_model(args.student, dtype=dtype, device_map="auto",
+                                  max_memory={g: "58GiB" for g in sgpus})
+        sdev = torch.device(f"cuda:{sgpus[0]}")      # where the inputs go: the embeddings
+    else:
+        sdev = torch.device(args.student_device if cuda else "cpu")
+        student = load_text_model(args.student, dtype=dtype).to(sdev)
     student.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     student.enable_input_require_grads()
     student = get_peft_model(student, LoraConfig(
@@ -249,7 +266,8 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     t_logits = answer_logits(teacher, tp, ans, tdev).to(sdev)
             s_logits = answer_logits(student, sp, ans, sdev)
-            loss = reverse_kl(s_logits, t_logits)
+            # a student spread over GPUs gives its logits on the last of them
+            loss = reverse_kl(s_logits, t_logits.to(s_logits.device))
             if not math.isfinite(loss.item()):
                 raise SystemExit(f"[opd] non-finite loss at step {step}: stopping, nothing saved")
             (loss / len(batch)).backward()
