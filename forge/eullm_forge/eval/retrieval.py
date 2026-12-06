@@ -256,7 +256,8 @@ class NormIndex:
         nums = named_articles(question)
         if not code or not nums:
             return []
-        hits = [(len(arts), i) for i, (r, arts) in enumerate(zip(self.records, self._arts, strict=True))
+        hits = [(len(arts), i)
+                for i, (r, arts) in enumerate(zip(self.records, self._arts, strict=True))
                 if r.get("code") == code and set(arts) & set(nums)]
         # A chunk that is the article itself before one that merely lists it
         # among many (an index); within an article, its chunks in order.
