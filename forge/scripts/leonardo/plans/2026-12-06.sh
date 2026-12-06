@@ -19,19 +19,25 @@
 cd "$WORK/eullm" || exit 1
 source forge/scripts/leonardo/lanes.sh && type stale_round >/dev/null && echo "lanes ok" || exit 1
 
-# 1. il pilota di Qwen4 come teacher
+# 1. il pilota di Qwen4 come teacher, come quello di Gemma: una corsa per
+#    stile, i primi 200 articoli, in <teacher-pilot>/qwen4/rewrites-<stile>.jsonl
+#    (la prima prova, con i due stili insieme, ne ha scritti 200 in tutto)
 Q4=/leonardo_scratch/fast/AIFAC_F02_1400/gguf/qwen4-35b-a3b/Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf
-PQ=$WORK/eullm_runs/memory/pilot-qwen4
-if queued eullm-pilot-qwen4; then
-    echo "pilot-qwen4: queued already"
-elif [ -s "$PQ/rewrites.jsonl" ] && [ "$(wc -l < "$PQ/rewrites.jsonl")" -ge 300 ]; then
-    echo "pilot-qwen4: written already ($(wc -l < "$PQ/rewrites.jsonl") rows)"
+TP=${TP:-$(find "$WORK/eullm_runs" -maxdepth 3 -type d -name teacher-pilot 2>/dev/null | head -1)}
+if [ -z "$TP" ] || [ ! -d "$TP/gemma" ]; then
+    echo "!! no teacher-pilot directory with gemma/ in it under $WORK/eullm_runs: TP=<dir> names it"
 elif [ ! -s "$Q4" ] || [ ! -x "$WORK/llama.cpp-latest/build-cuda/bin/llama-server" ]; then
     echo "!! pilot-qwen4: no GGUF at $Q4 or no llama-server in llama.cpp-latest"
 else
-    LCPP_DIR=$WORK/llama.cpp-latest LR_TEACHER=$Q4 LR_OUT=$PQ/rewrites.jsonl \
-    LR_ARGS="--styles caso,spiegazione --limit 200 --teacher qwen4-35b --parallel 16 --ctx 3072" \
-        sbatch --gres=gpu:1 --cpus-per-task=8 --mem=120G -J eullm-pilot-qwen4 "$L/sbatch_law_rewrites.slurm"
+    mkdir -p "$TP/qwen4"
+    for st in caso spiegazione; do
+        f=$TP/qwen4/rewrites-$st.jsonl
+        if queued "eullm-pilot-qwen4-$st"; then echo "pilot-qwen4-$st: queued already"; continue; fi
+        [ -s "$f" ] && [ "$(wc -l < "$f")" -ge 150 ] && { echo "pilot-qwen4-$st: $(wc -l < "$f") rows already"; continue; }
+        LCPP_DIR=$WORK/llama.cpp-latest LR_TEACHER=$Q4 LR_OUT=$f \
+        LR_ARGS="--styles $st --limit 200 --teacher qwen4-35b --parallel 16 --ctx 3072" \
+            sbatch --gres=gpu:1 --cpus-per-task=8 --mem=120G -J "eullm-pilot-qwen4-$st" "$L/sbatch_law_rewrites.slurm"
+    done
 fi
 
 # 2. ogni conoscenza del 30B impacchettata quando la sua catena finisce
