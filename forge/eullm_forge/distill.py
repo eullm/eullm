@@ -107,7 +107,8 @@ def _check_dependencies() -> None:
     try:
         import transformers  # noqa: F401
     except ImportError as e:
-        raise RuntimeError("transformers is required. Install with: pip install transformers") from e
+        raise RuntimeError(
+            "transformers is required. Install with: pip install transformers") from e
     if not torch.cuda.is_available():
         raise RuntimeError(
             "CUDA GPU is required for distillation. No CUDA device found. "
