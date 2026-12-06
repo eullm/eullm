@@ -1642,3 +1642,46 @@ for the cache on 4 A100 nodes), with a vLLM build for its CUDA: days of
 work and about a hundred node-hours to try, for a teacher not shown to beat
 Gemma's 6-7% on a corpus the checkers already filter. Closed on Leonardo;
 the GH200 nodes of JUPITER (96 GB, FP8) are the place to try it if ever.
+
+## 32. 2026-12-06: the candidate beats r2l on the held-out exam; more knowledge does not help; the 30B
+
+**Held-out statute exam** (233 questions, rubric v3, counts only):
+r2l-k850-g1-opd200 against r2l, **with the note 15:5, p = 0.041, better**
+on both the strict and the lenient count; without the note 14:8, level.
+The first candidate significantly ahead of r2l on questions no training
+row was written from. The practical held-out is still to be compared.
+
+**The recipe on more knowledge** (against r2l; closed book of 716):
+
+| | devbig | no note | practical | closed book |
+|---|---|---|---|---|
+| r2l-k850-g1-opd200 (the candidate) | 10:8 | 15:13 | 7:12 | 304 |
+| r2l-k1050-g1-opd200, seed 1 | 7:12, 8:18 | 9:17, 11:11 | 10:15, 8:12 | 275, 312 |
+| r2l-k1050-g1s1-opd200 (GRPO seed 1) | 8:10 | 11:16 | 3:14 (worse) | 290 |
+| r2l-k1150-g1-opd200, seed 1 (5 epochs) | 6:13, 7:12 | 11:13, 9:11 | 7:10, 7:15 | 217, 233 |
+| r2l-k850-g1-opd200-gp-opd200 (false premises) | 9:4 | 11:7 | 7:15 | — |
+
+* k10 (Qwen and all eight Gemma samples) does not beat k850 (Gemma alone):
+  the closed book is level or a little higher (275-312), devbig leans the
+  other way. **More of the same corpus is not the lever.**
+* **Five epochs cost 50-80 closed-book questions** against three
+  (k1150 217-233, k1050 275-312), with the open book no better.
+* The GRPO round on the corrected false premises gives no clear gain.
+* Before GRPO and OPD every stage still collapses on the open book
+  (r2l-k1150 5:24 and 11:60 without the note, r2l-k1050 10:22): the
+  recipe's last step is what brings it back, as in sections 21 and 30.
+
+**The 4B** (jpn17-k1150, the recipe on clean files): level with r2l, an 8B,
+on devbig (11:8; 18:6 without the note, p = 0.02 strict only). OPD with
+jpn17 as teacher took its closed book from 225 (g1) to 137 and 122: on the
+4B the teacher's way of answering costs what the knowledge stage gave.
+
+**The 30B, first step** (Qwen3-30B-A3B-Instruct-2507, knowledge LoRA on
+k10 for 3 epochs, rank 16, at scale 0.5: q30-k10): closed book 199
+(Qwen3-30B-A3B alone: 166 on the older suite), devbig 7:37, no note 19:44,
+practical 11:33, all worse than r2l. It has none of r2l's open-book
+training, and the 8B stages before OPD fall the same way, so the next step
+is OPD with r2l teaching (`opd_train.py --student-device 0,1`, the 30B over
+two GPUs, two seeds), queued; three variants of the knowledge step (rank
+64, lr 2e-4, seed 1) and five epochs (k11-q30) are packaged and examined
+as they end.
