@@ -228,9 +228,9 @@ class NormIndex:
             self._headings.append(heading)
         # By identity, the way search() tells its own hits apart, so a caller
         # holding a record can ask which articles it belongs to.
-        self._arts_of = {id(r): arts for r, arts in zip(self.records, self._arts)}
+        self._arts_of = {id(r): arts for r, arts in zip(self.records, self._arts, strict=True)}
         self._docs = []
-        for r, heading in zip(self.records, self._headings):
+        for r, heading in zip(self.records, self._headings, strict=True):
             doc = Counter(tokens(r.get("text", "")))
             for w in tokens(heading) * self.heading_boost:
                 doc[w] += 1
@@ -256,7 +256,7 @@ class NormIndex:
         nums = named_articles(question)
         if not code or not nums:
             return []
-        hits = [(len(arts), i) for i, (r, arts) in enumerate(zip(self.records, self._arts))
+        hits = [(len(arts), i) for i, (r, arts) in enumerate(zip(self.records, self._arts, strict=True))
                 if r.get("code") == code and set(arts) & set(nums)]
         # A chunk that is the article itself before one that merely lists it
         # among many (an index); within an article, its chunks in order.
