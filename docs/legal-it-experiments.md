@@ -1655,6 +1655,20 @@ it on the practical kind. The development practical exam leaned the same
 way (7:12, not significant). The candidate reads statutes better and
 applies them to facts worse: it is not a plain promotion over r2l.
 
+**What the development practical answers say** (`compare_graded.py --show
+5`, r2l-k850-g1-opd200 against r2l, 7:12; the held-out answers are not
+read). Of the five only r2l got right, four are the candidate answering
+from its own memory instead of the passages in front of it: the wrong comma
+of art. 1136 c.c. for the majority of art. 1120, art. 317 c.p. where art.
+165 governs the suspended sentence, the condition of art. 135-quater
+c.cons. without the repair of art. 135-bis, the RAPEX notice left out of
+art. 110. The fifth is a false "I cannot find the provision" where r2l
+cited art. 158 c.p.c. In a practical question the article is not named:
+retrieval brings the right text, and the knowledge the recipe added is
+what overrides it. The statute exams name the article, which is where the
+same knowledge helps (15:5 held-out). What to train next is reading what
+is retrieved when it disagrees with memory, not more memory.
+
 **The recipe on more knowledge** (against r2l; closed book of 716):
 
 | | devbig | no note | practical | closed book |
