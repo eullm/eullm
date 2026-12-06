@@ -85,7 +85,7 @@ remerge() {  # name
         { echo "!! $n: no start or no adapter to merge again" >&2; return 1; }
     dst=$F/grpo-merged/$n; mkdir -p "$dst"; [ -e "$G/$n/merged" ] || ln -s "$dst" "$G/$n/merged"
     # shellcheck disable=SC2046
-    sbatch --parsable $(cpu_part) -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
+    sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
         --wrap "source $WORK/eullm/forge/scripts/leonardo/env.sh && PYTHONPATH=$WORK/eullm/forge python -c 'import sys; from eullm_forge.identity import merge_identity_adapter as m; m(*sys.argv[1:])' $st $G/$n/adapter $dst"
 }
 
@@ -134,7 +134,9 @@ grpo() {  # name start links prompts [after] [extra grpo_train options]
 }
 
 # 6 links of on-policy distillation of <student> by <teacher>, then its
-# packaging, exams and closed book; prints the packaging job id
+# packaging, exams and closed book; prints the packaging job id. OPD_SBATCH:
+# the links' shape instead of two GPUs, OPD_LINKS their number (default 6) (a 30B student: three, with
+# OPD_STUDENT_GPUS=2; and PKG_SBATCH, NO_CDS, CB_SBATCH for its packaging)
 opd() {  # name student teacher opd-args [after]
     local m=$1 st=$2 te=$3 args=$4 after=${5:-} lo first
     stale_round "$m"
@@ -168,8 +170,8 @@ opd() {  # name student teacher opd-args [after]
     fi
     mkdir -p "$G/$m"; [ -e "$G/$m/prompts.jsonl" ] || cp "$P0" "$G/$m/prompts.jsonl"
     lo=$(OPD_STUDENT=$st OPD_TEACHER=$te OPD_PROMPTS=$G/$m/prompts.jsonl OPD_OUT=$G/$m OPD_ARGS="$args" \
-        bash "$L/submit_chain.sh" ${after:+--after $after} "$L/sbatch_opd.slurm" 6 -J "eullm-opd-$m" \
-        --gres=gpu:2 --cpus-per-task=16 --mem=240G | awk '/submitted/{id=$3} END{print id}')
+        bash "$L/submit_chain.sh" ${after:+--after $after} "$L/sbatch_opd.slurm" "${OPD_LINKS:-6}" -J "eullm-opd-$m" \
+        ${OPD_SBATCH:---gres=gpu:2 --cpus-per-task=16 --mem=240G} | awk '/submitted/{id=$3} END{print id}')
     [ -n "$lo" ] || { echo "!! $m: the OPD chain was not submitted" >&2; return 1; }
     AFTER=$lo GRPO_JUDGE_GGUF=$T bash "$L/submit_grpo_round.sh" "$m" "$st" 0 0 > "$G/$m/round.txt"
     [ -n "$(pkg_id "$m")" ] || { echo "!! $m: OPD queued but not packaged, see $G/$m/round.txt" >&2; return 1; }
