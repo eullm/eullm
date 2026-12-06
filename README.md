@@ -355,6 +355,13 @@ or read [CONTRIBUTING.md](CONTRIBUTING.md) to send code. If you run EuLLM on
 hardware we have not covered, [your report helps](docs/platforms.md#validation-and-testers).
 We follow the [Contributor Covenant](https://www.contributor-covenant.org/).
 
+**Thank you to the testers** who run EuLLM on hardware we cannot reach, and
+in particular to **[Peter Hickman](https://github.com/PeterHickman)**, who
+has tested every release since July 2026 on eight machines, from a
+Raspberry Pi 3B to a Mac mini M4 Pro, and whose reports found the bugs that
+macOS Intel and the quantized KV cache no longer have. What each tester
+found: [community testers](docs/platforms.md#validation-and-testers).
+
 ## Who's behind this
 
 EuLLM is built by **[I3K Technologies](https://i3k.eu)**, a Milan-based
