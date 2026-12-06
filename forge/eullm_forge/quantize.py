@@ -60,11 +60,11 @@ def _quantize_awq(model_path: str, config: QuantizeConfig) -> str:
     """
     try:
         from awq import AutoAWQForCausalLM
-    except ImportError:
+    except ImportError as e:
         raise RuntimeError(
             "AutoAWQ is required for AWQ quantization. "
             "Install with: pip install autoawq"
-        )
+        ) from e
     from transformers import AutoTokenizer
 
     logger.info("Loading model for AWQ quantization...")
@@ -104,11 +104,11 @@ def _quantize_gptq(model_path: str, config: QuantizeConfig) -> str:
     """
     try:
         from transformers import AutoModelForCausalLM, AutoTokenizer, GPTQConfig
-    except ImportError:
+    except ImportError as e:
         raise RuntimeError(
             "transformers with GPTQ support is required. "
             "Install with: pip install transformers auto-gptq"
-        )
+        ) from e
 
     from datasets import load_dataset
 
