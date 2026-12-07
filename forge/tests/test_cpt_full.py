@@ -27,3 +27,8 @@ def test_the_last_checkpoint_by_step_not_by_name(tmp_path):
         (tmp_path / f"checkpoint-{s}").mkdir()
     assert cf.last_checkpoint(tmp_path).endswith("checkpoint-1000")
     assert cf.last_checkpoint(tmp_path / "none") is None
+
+
+def test_warmup_is_a_number_of_steps():
+    # transformers 5 has no warmup_ratio: the smoke test of 2026-12-07 died on it
+    assert cf.warmup_steps(10) == 1 and cf.warmup_steps(5000) == 100
