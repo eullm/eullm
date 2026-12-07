@@ -113,7 +113,8 @@ baseline() {  # name hf-dir
     local n=$1 hf=$2 q
     # B_AFTER: a job that writes the model first (a training chain's last link)
     [ -f "$hf/config.json" ] || [ -n "${B_AFTER:-}" ] || { echo "!! $n: no model at $hf" >&2; return 1; }
-    mkdir -p "$G/$n"; [ -e "$G/$n/merged" ] || ln -s "$hf" "$G/$n/merged"
+    # -L too: the link to a model still being trained points to nothing yet
+    mkdir -p "$G/$n"; [ -e "$G/$n/merged" ] || [ -L "$G/$n/merged" ] || ln -s "$hf" "$G/$n/merged"
     # queued or done already; a round.txt whose jobs were cancelled (the
     # heartbeat cancels what waits on a failed link) is submitted again
     if grep -q "exams only" "$G/$n/round.txt" 2>/dev/null &&
