@@ -65,6 +65,11 @@ def last_checkpoint(ckpt: Path) -> str | None:
     return str(cps[-1]) if cps else None
 
 
+def warmup_steps(total: int, share: float = 0.02) -> int:
+    """2% of the run's optimizer steps, at least one."""
+    return max(1, round(total * share))
+
+
 def decoder_layer_class(model) -> str:
     """The class name of the model's decoder layers, FSDP's wrapping unit."""
     for name, mod in model.named_modules():
@@ -146,15 +151,22 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[cpt] step {state.global_step}/{state.max_steps} "
                       f"loss {last.get('loss', float('nan')):.4f}", flush=True)
 
+    # warmup as a number of steps: transformers 5 has no warmup_ratio (the
+    # smoke test of 2026-12-07 died on it), and an integer reads the same in 4
+    world = int(os.environ.get("WORLD_SIZE", "1"))
+    per_epoch = -(-len(order) // (a.batch * a.grad_accum * world))
+    total = a.max_steps if a.max_steps > 0 else int(per_epoch * a.epochs)
     targs = TrainingArguments(
         output_dir=str(a.out / "ckpt"), per_device_train_batch_size=a.batch,
         gradient_accumulation_steps=a.grad_accum, learning_rate=a.lr,
         num_train_epochs=a.epochs, max_steps=a.max_steps, lr_scheduler_type="cosine",
-        warmup_ratio=0.02, weight_decay=0.0, bf16=True, gradient_checkpointing=True,
+        warmup_steps=warmup_steps(total), weight_decay=0.0, bf16=True,
         logging_steps=10, save_steps=a.save_steps, save_total_limit=2, report_to=[],
         seed=a.seed, dataloader_num_workers=2, remove_unused_columns=False,
         fsdp="full_shard auto_wrap",
-        fsdp_config={"transformer_layer_cls_to_wrap": [layer], "use_orig_params": True,
+        # FSDP2, transformers 5's default; activation checkpointing in the FSDP
+        # config, not gradient_checkpointing (a redundant all-gather with FSDP)
+        fsdp_config={"transformer_layer_cls_to_wrap": [layer], "activation_checkpointing": True,
                      "state_dict_type": "SHARDED_STATE_DICT"},
     )
     trainer = Trainer(model=model, args=targs, train_dataset=Rows(), callbacks=[StopAfter()])

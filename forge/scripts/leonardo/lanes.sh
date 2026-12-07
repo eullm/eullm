@@ -114,7 +114,12 @@ baseline() {  # name hf-dir
     # B_AFTER: a job that writes the model first (a training chain's last link)
     [ -f "$hf/config.json" ] || [ -n "${B_AFTER:-}" ] || { echo "!! $n: no model at $hf" >&2; return 1; }
     mkdir -p "$G/$n"; [ -e "$G/$n/merged" ] || ln -s "$hf" "$G/$n/merged"
-    grep -q "exams only" "$G/$n/round.txt" 2>/dev/null && { echo "$n: examined or queued already"; return 0; }
+    # queued or done already; a round.txt whose jobs were cancelled (the
+    # heartbeat cancels what waits on a failed link) is submitted again
+    if grep -q "exams only" "$G/$n/round.txt" 2>/dev/null &&
+       { [ -s "$G/$n/gguf/$n-q4_k_m.gguf" ] || queued "eullm-package-$n" || queued "eullm-exam-$n"; }; then
+        echo "$n: examined or queued already"; return 0
+    fi
     if [ -s "$G/$n/gguf/$n-q4_k_m.gguf" ]; then
         # shellcheck disable=SC2046
         q=$(sbatch --parsable $(cpu_part) -t 00:01:00 -J "eullm-ready-$n" --wrap true)
