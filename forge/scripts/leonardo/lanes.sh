@@ -78,7 +78,8 @@ stale_round() {  # name
 }
 
 # the merged weights of a packaged round, made again from its adapter and
-# its START when the scratch's cleanup removed them (submit_grpo_round.sh
+# its START when the scratch's cleanup removed them, and its START's own
+# round first when that is gone too (submit_grpo_round.sh
 # prunes packaged rounds' merged weights once the scratch is 80% full):
 # prints the id of the job that writes them, nothing when they are there
 remerge() {  # name
@@ -88,11 +89,19 @@ remerge() {  # name
     st=$(cat "$G/$n/start" 2>/dev/null)
     [ -n "$st" ] && [ -e "$G/$n/adapter/adapter_config.json" ] ||
         { echo "!! $n: no start or no adapter to merge again" >&2; return 1; }
-    [ -e "$st/config.json" ] ||
-        { echo "!! $n: its start $st is gone too: merge that first (remerge of its round)" >&2; return 1; }
+    # its start removed too: merged again first, up the chain as far as needed
+    # (every round since 2026-10-15 records its start, so the chain reaches a
+    # base model or a kept copy); this merge waits for that one
+    local up="" r
+    if [ ! -e "$st/config.json" ]; then
+        case "$st" in "$G"/*/merged) r=${st#"$G"/}; r=${r%/merged}
+            up=$(remerge "$r") || return 1 ;;
+        *) echo "!! $n: its start $st is gone and is not a round's: nothing to merge it from" >&2; return 1 ;;
+        esac
+    fi
     dst=$F/grpo-merged/$n; mkdir -p "$dst"; [ -e "$G/$n/merged" ] || ln -s "$dst" "$G/$n/merged"
     # shellcheck disable=SC2046
-    sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
+    sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} ${up:+-d afterok:$up} -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
         --wrap "source $WORK/eullm/forge/scripts/leonardo/env.sh && PYTHONPATH=$WORK/eullm/forge python -c 'import sys; from eullm_forge.identity import merge_identity_adapter as m; m(*sys.argv[1:])' $st $G/$n/adapter $dst"
 }
 
