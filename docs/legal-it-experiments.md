@@ -1706,3 +1706,28 @@ token. The 30B's way to the open book is A1 (the open-book SFT on the MoE)
 or a teacher with its tokenizer; three variants of the knowledge step (rank
 64, lr 2e-4, seed 1) and five epochs (k11-q30) are packaged and examined
 as they end.
+
+## 33. 2026-12-07: Qwen4-35B-A3B as a corpus teacher, and where the merged weights went
+
+**Qwen4-35B-A3B** (Apache 2.0, released 2026-12-03, served by a llama.cpp
+build of 2026-12-04) wrote the pilot's 200 cases and 200 explanations
+(`teacher-pilot/qwen4`; 13 and 4 rejected) and went through the same three
+checkers. Rows flagged by all three: **cases 36/179 (20%), explanations
+27/188 (14%)**. Gemma 4 31B's 7% and 6% were flagged by two checkers,
+a looser bar than three, so Qwen4 is at least three times Gemma's error.
+Qwen3-30B-A3B, the old teacher, was at 47% and 71%. Qwen4 is far better than
+the old teacher but no rival to Gemma, which stays the corpus teacher. Its
+3B active parameters still apply the rules to the facts, as section 24
+found of Qwen3-30B. Qwen4 cannot be an OPD teacher yet either: its weights
+need transformers 5.26, not in the shared venv.
+
+**The 9B left out of C3.** The trained 9B chain of October (`jg`, `jp`,
+`jp2-q35-9b`) has its adapters, but neither merged weights nor a GGUF, in
+the Fast Lane area or in the Playground's. Its rounds predate the `start`
+file, and no log names their starting model, so it cannot be merged again.
+The merged weights of finished rounds are removed by our own cleanup
+(`prune_merged`, the scratch at or above 80%), not by Leonardo: the
+Playground's scratch still holds merged models of September and October.
+The starting models the plans use (r2l, jpn17) are not round directories,
+so the cleanup never removes them, and the Playground's scratch has a
+second copy of each.
