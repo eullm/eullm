@@ -12,7 +12,8 @@
 #   PS_PROMPTS  GRPO rows of practical questions (required; several, space-separated)
 #   PS_OUT      pairs JSONL (required)
 #   PS_TEACHER  teacher GGUF (default Gemma 4 31B Q8_0, the corpus's teacher)
-#   PS_JUDGE    judge GGUF (default the exams' and GRPO's, Qwen3-30B-A3B-Instruct-2507 Q8_0)
+#   PS_JUDGE    judge GGUF (default the exams' and GRPO's, Qwen3-30B-A3B-Instruct-2507 Q8_0,
+#               on the fast scratch, else on $WORK)
 #   PS_ARGS     more practical_sft.py options (--n, --temperature, --limit)
 #   PS_REPO     checkout to run (default: the one this file was submitted from)
 #
@@ -41,7 +42,13 @@ source "$REPO/forge/scripts/leonardo/env.sh"
 
 F=/leonardo_scratch/fast/$(basename "$WORK")
 TEACHER="${PS_TEACHER:-$F/models/gemma-4-31b-gguf/gemma-4-31B-it-Q8_0.gguf}"
-JUDGE="${PS_JUDGE:-$WORK/gguf/qwen3-30b-a3b-instruct-2507/qwen3-30b-a3b-instruct-2507-q8_0.gguf}"
+# the judge lives on the fast scratch, as lanes.sh's $T (the first run of
+# 2026-12-07 looked for it on $WORK and every link died at the check)
+JQ=qwen3-30b-a3b-instruct-2507/qwen3-30b-a3b-instruct-2507-q8_0.gguf
+JUDGE="${PS_JUDGE:-}"
+if [ -z "$JUDGE" ]; then
+    for d in "$F/gguf" "$WORK/gguf"; do [ -s "$d/$JQ" ] && { JUDGE="$d/$JQ"; break; }; done
+fi
 OUT="${PS_OUT:-}"
 # shellcheck disable=SC2206
 PROMPTS=(${PS_PROMPTS:-})
