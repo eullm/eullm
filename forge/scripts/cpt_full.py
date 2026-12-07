@@ -70,12 +70,29 @@ def warmup_steps(total: int, share: float = 0.02) -> int:
     return max(1, round(total * share))
 
 
-def decoder_layer_class(model) -> str:
-    """The class name of the model's decoder layers, FSDP's wrapping unit."""
+def layer_classes(model) -> list[str]:
+    """The class names of every stack of layers in the model, FSDP's wrapping units.
+
+    Every stack, not the first one found: Ministral 3 is an image-text model,
+    its vision tower's layers come first in ``named_modules``, and wrapping
+    only those left the whole language model one unit, gathered whole on
+    every GPU (the smoke test of 2026-12-07 ran out of memory at 62 GB).
+    """
+    seen: list[str] = []
     for name, mod in model.named_modules():
-        if name.endswith("layers.0"):
-            return type(mod).__name__
-    raise SystemExit("[cpt] no decoder layers found to wrap")
+        if name.endswith("layers.0") and type(mod).__name__ not in seen:
+            seen.append(type(mod).__name__)
+    if not seen:
+        raise SystemExit("[cpt] no decoder layers found to wrap")
+    return seen
+
+
+def wrapped_share(model, classes: list[str]) -> float:
+    """The share of the model's parameters inside a module of ``classes``."""
+    total = sum(p.numel() for p in model.parameters())
+    inside = sum(p.numel() for m in model.modules() if type(m).__name__ in classes
+                 for p in m.parameters())
+    return inside / max(1, total)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -139,13 +156,22 @@ def main(argv: list[str] | None = None) -> int:
             return {"input_ids": ids, "labels": ids.clone()}
 
     model = load_text_model(a.model, dtype=torch.bfloat16)
-    layer = decoder_layer_class(model)
+    layers = layer_classes(model)
+    share = wrapped_share(model, layers)
+    # the embeddings and the head are the rest; under 70% a stack is missing
+    # and the run would gather it whole on every GPU
+    if share < 0.7:
+        raise SystemExit(f"[cpt] only {share:.0%} of the weights in {layers}: a stack is missing")
 
     class StopAfter(TrainerCallback):
         def on_step_end(self, args, state, control, **kw):
             if a.stop_after and time.monotonic() - t0 > a.stop_after:
                 control.should_save = True
                 control.should_training_stop = True
+            if state.global_step == 1 and rank == 0:
+                print(f"[cpt] peak memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB "
+                      f"of {torch.cuda.get_device_properties(0).total_memory / 2**30:.0f}",
+                      flush=True)
             if state.global_step % 10 == 0 and rank == 0 and state.log_history:
                 last = state.log_history[-1]
                 print(f"[cpt] step {state.global_step}/{state.max_steps} "
@@ -161,19 +187,20 @@ def main(argv: list[str] | None = None) -> int:
         gradient_accumulation_steps=a.grad_accum, learning_rate=a.lr,
         num_train_epochs=a.epochs, max_steps=a.max_steps, lr_scheduler_type="cosine",
         warmup_steps=warmup_steps(total), weight_decay=0.0, bf16=True,
-        logging_steps=10, save_steps=a.save_steps, save_total_limit=2, report_to=[],
+        logging_steps=10, save_steps=a.save_steps, save_total_limit=1, report_to=[],
         seed=a.seed, dataloader_num_workers=2, remove_unused_columns=False,
         fsdp="full_shard auto_wrap",
         # FSDP2, transformers 5's default; activation checkpointing in the FSDP
         # config, not gradient_checkpointing (a redundant all-gather with FSDP)
-        fsdp_config={"transformer_layer_cls_to_wrap": [layer], "activation_checkpointing": True,
+        fsdp_config={"transformer_layer_cls_to_wrap": layers, "activation_checkpointing": True,
                      "state_dict_type": "SHARDED_STATE_DICT"},
     )
     trainer = Trainer(model=model, args=targs, train_dataset=Rows(), callbacks=[StopAfter()])
     resume = last_checkpoint(a.out / "ckpt")
     if rank == 0:
-        print(f"[cpt] {layer} wrapped, resume from {resume or 'the start'}; "
-              f"loaded in {time.monotonic() - t0:.0f} s", flush=True)
+        print(f"[cpt] {', '.join(layers)} wrapped ({share:.0%} of the weights), "
+              f"resume from {resume or 'the start'}; loaded in {time.monotonic() - t0:.0f} s",
+              flush=True)
     t1 = time.monotonic()
     trainer.train(resume_from_checkpoint=resume)
     st = trainer.state

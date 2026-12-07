@@ -60,6 +60,9 @@ for f in "${DATA[@]}" "${REPLAY[@]}"; do [ -s "$f" ] || { echo "[cpt] missing $f
 [ "$fail" -eq 0 ] || exit 1
 if [ -e "$OUT/DONE" ]; then echo "[cpt] $OUT is done"; exit 0; fi
 
+# fewer fragments between the gathered layers (PyTorch's own advice in the
+# out-of-memory error of the smoke test, 2026-12-07)
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 N="${SLURM_NNODES:-1}"
 MASTER="$(scontrol show hostnames "${SLURM_JOB_NODELIST:-$(hostname)}" | head -1)"
 PORT=$((29500 + ${SLURM_JOB_ID:-0} % 1000))

@@ -32,3 +32,33 @@ def test_the_last_checkpoint_by_step_not_by_name(tmp_path):
 def test_warmup_is_a_number_of_steps():
     # transformers 5 has no warmup_ratio: the smoke test of 2026-12-07 died on it
     assert cf.warmup_steps(10) == 1 and cf.warmup_steps(5000) == 100
+
+
+def test_every_stack_of_layers_is_wrapped_the_language_model_too():
+    # Ministral 3: the vision tower's layers come first; wrapping only them
+    # left the language model whole on every GPU (out of memory, 2026-12-07)
+    torch = __import__("pytest").importorskip("torch")
+    nn = torch.nn
+
+    class VisionLayer(nn.Linear):
+        pass
+
+    class DecoderLayer(nn.Linear):
+        pass
+
+    class Stack(nn.Module):
+        def __init__(self, cls, n, d):
+            super().__init__()
+            self.layers = nn.ModuleList(cls(d, d) for _ in range(n))
+
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.vision_tower = Stack(VisionLayer, 2, 4)
+            self.language_model = Stack(DecoderLayer, 4, 32)
+            self.lm_head = nn.Linear(32, 8)
+
+    m = Model()
+    assert cf.layer_classes(m) == ["VisionLayer", "DecoderLayer"]
+    assert cf.wrapped_share(m, cf.layer_classes(m)) > 0.9
+    assert cf.wrapped_share(m, ["VisionLayer"]) < 0.1     # the smoke test's wrapping
