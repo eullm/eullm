@@ -199,6 +199,13 @@ seems to change (`docs/cineca/fastlane-plan.md`, "Il primo giorno").
    It has a 1 TB quota of its own, full on 2026-10-24 with merged GRPO
    rounds: check it too (`df -h`, never `cindata`, hours old).
    See the runbook's "Storage".
+   **A round's merged weights are disposable; its adapter and its `start`
+   are not.** Our cleanup (`prune_merged`) removes packaged rounds' merged
+   weights from the scratch. `remerge` (lanes.sh) rebuilds them from the
+   adapter and the recorded start, up the chain as far as needed, so no
+   copy is kept per round. A round without `start` cannot be rebuilt: the
+   trained 9B of October was lost that way (experiments log, section 33).
+   The starting models every plan uses are kept on `$WORK/models-keep`.
 7. **Every submission is idempotent and gated:** it checks the inputs exist
    and that the same chain is not already queued, and stops at the first
    failed check, so running it twice cannot duplicate jobs.

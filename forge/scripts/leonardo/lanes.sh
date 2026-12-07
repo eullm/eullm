@@ -24,6 +24,11 @@ E=$WORK/eval
 C=$E/closed-book-answers
 R=$F/grpo-merged/r2l-steps-8b-quote
 S4=$F/grpo-merged/jpn17-q35-4b-p6deny
+# the starting models, from the copy kept on $WORK when the scratch's is gone
+# (copied on 2026-12-07; the scratch is not purged by Leonardo, but its
+# merged weights are what our own cleanup removes)
+[ -e "$R/config.json" ] || R=$WORK/models-keep/r2l-steps-8b-quote
+[ -e "$S4/config.json" ] || S4=$WORK/models-keep/jpn17-q35-4b-p6deny
 P0=$G/r2l-k50-g1-opd/prompts.jsonl
 T=$F/gguf/qwen3-30b-a3b-instruct-2507/qwen3-30b-a3b-instruct-2507-q8_0.gguf
 
@@ -73,7 +78,8 @@ stale_round() {  # name
 }
 
 # the merged weights of a packaged round, made again from its adapter and
-# its START when the scratch's cleanup removed them (submit_grpo_round.sh
+# its START when the scratch's cleanup removed them, and its START's own
+# round first when that is gone too (submit_grpo_round.sh
 # prunes packaged rounds' merged weights once the scratch is 80% full):
 # prints the id of the job that writes them, nothing when they are there
 remerge() {  # name
@@ -83,12 +89,43 @@ remerge() {  # name
     st=$(cat "$G/$n/start" 2>/dev/null)
     [ -n "$st" ] && [ -e "$G/$n/adapter/adapter_config.json" ] ||
         { echo "!! $n: no start or no adapter to merge again" >&2; return 1; }
-    [ -e "$st/config.json" ] ||
-        { echo "!! $n: its start $st is gone too: merge that first (remerge of its round)" >&2; return 1; }
+    # its start removed too: merged again first, up the chain as far as needed
+    # (every round since 2026-10-15 records its start, so the chain reaches a
+    # base model or a kept copy); this merge waits for that one
+    local up="" r
+    if [ ! -e "$st/config.json" ]; then
+        case "$st" in "$G"/*/merged) r=${st#"$G"/}; r=${r%/merged}
+            up=$(remerge "$r") || return 1 ;;
+        *) echo "!! $n: its start $st is gone and is not a round's: nothing to merge it from" >&2; return 1 ;;
+        esac
+    fi
     dst=$F/grpo-merged/$n; mkdir -p "$dst"; [ -e "$G/$n/merged" ] || ln -s "$dst" "$G/$n/merged"
     # shellcheck disable=SC2046
-    sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
+    sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} ${up:+-d afterok:$up} -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
         --wrap "source $WORK/eullm/forge/scripts/leonardo/env.sh && PYTHONPATH=$WORK/eullm/forge python -c 'import sys; from eullm_forge.identity import merge_identity_adapter as m; m(*sys.argv[1:])' $st $G/$n/adapter $dst"
+}
+
+# an untrained model sat like a packaged round, for a baseline: its GGUF
+# Q4_K_M made from the HF weights (PKG_SBATCH for where), then the round's
+# exams (devbig with and without the note, practical, traps, case law) and
+# the closed book, all labelled <name> beside every round's
+baseline() {  # name hf-dir
+    local n=$1 hf=$2 q
+    [ -f "$hf/config.json" ] || { echo "!! $n: no model at $hf" >&2; return 1; }
+    mkdir -p "$G/$n"; [ -e "$G/$n/merged" ] || ln -s "$hf" "$G/$n/merged"
+    grep -q "exams only" "$G/$n/round.txt" 2>/dev/null && { echo "$n: examined or queued already"; return 0; }
+    if [ -s "$G/$n/gguf/$n-q4_k_m.gguf" ]; then
+        # shellcheck disable=SC2046
+        q=$(sbatch --parsable $(cpu_part) -t 00:01:00 -J "eullm-ready-$n" --wrap true)
+    else
+        # shellcheck disable=SC2046
+        q=$(sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} -t 04:00:00 -J "eullm-package-$n" -o "$G/$n/package-%j.out" \
+            --wrap "source $L/env.sh && GGUF_NAME=$n LCPP_SKIP_UPDATE=1 bash $WORK/eullm/forge/scripts/quantize_to_gguf.sh $hf $G/$n/gguf && rm -f $G/$n/gguf/$n-f16.gguf")
+    fi
+    [ -n "$q" ] || { echo "!! $n: the GGUF job was not submitted" >&2; return 1; }
+    PACKAGED=$q GRPO_JUDGE_GGUF=$T bash "$L/submit_grpo_round.sh" "$n" "$hf" 0 0 > "$G/$n/round.txt"
+    closed_book "$n" "$q"
+    echo "$n: GGUF $q, exams queued"
 }
 
 # a serial job that writes $G/<name>/adapter scaled from <adapter> once
