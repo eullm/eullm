@@ -83,6 +83,8 @@ remerge() {  # name
     st=$(cat "$G/$n/start" 2>/dev/null)
     [ -n "$st" ] && [ -e "$G/$n/adapter/adapter_config.json" ] ||
         { echo "!! $n: no start or no adapter to merge again" >&2; return 1; }
+    [ -e "$st/config.json" ] ||
+        { echo "!! $n: its start $st is gone too: merge that first (remerge of its round)" >&2; return 1; }
     dst=$F/grpo-merged/$n; mkdir -p "$dst"; [ -e "$G/$n/merged" ] || ln -s "$dst" "$G/$n/merged"
     # shellcheck disable=SC2046
     sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
