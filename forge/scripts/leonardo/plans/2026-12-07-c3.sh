@@ -37,6 +37,8 @@ echo "k8: $(echo "$K8" | wc -w) files"
 # 9B: knowledge on jp2-q35-9b (merged again first if the scratch removed it)
 S9=$G/jp2-q35-9b/merged
 a=$(after_pkg jp2-q35-9b)
+# packaged under an older name, or never: merged again from its adapter and start
+[ -e "$S9/config.json" ] || [ -n "$a" ] || a=$(remerge jp2-q35-9b)
 # it also teaches the 9B's OPD, days later: a round with no GGUF whose start
 # it is keeps the scratch's cleanup (prune_merged) off its merged weights
 mkdir -p "$G/keep-jp2-q35-9b" && readlink -f "$S9" > "$G/keep-jp2-q35-9b/start"
