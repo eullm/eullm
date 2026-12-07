@@ -24,6 +24,11 @@ E=$WORK/eval
 C=$E/closed-book-answers
 R=$F/grpo-merged/r2l-steps-8b-quote
 S4=$F/grpo-merged/jpn17-q35-4b-p6deny
+# the starting models, from the copy kept on $WORK when the scratch's is gone
+# (copied on 2026-12-07; the scratch is not purged by Leonardo, but its
+# merged weights are what our own cleanup removes)
+[ -e "$R/config.json" ] || R=$WORK/models-keep/r2l-steps-8b-quote
+[ -e "$S4/config.json" ] || S4=$WORK/models-keep/jpn17-q35-4b-p6deny
 P0=$G/r2l-k50-g1-opd/prompts.jsonl
 T=$F/gguf/qwen3-30b-a3b-instruct-2507/qwen3-30b-a3b-instruct-2507-q8_0.gguf
 
