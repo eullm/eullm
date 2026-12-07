@@ -1,0 +1,77 @@
+#!/bin/bash
+# Continued pretraining of every weight (cpt_full.py) over whole nodes: one
+# torchrun per node, four ranks each, rendezvous on the first node, FSDP over
+# all of them. NCCL takes the InfiniBand with GPUDirect (B0, 2026-12-04).
+#
+#   CPT_MODEL=$WORK/models/Ministral-3-14B-Instruct-2512 CPT_OUT=$WORK/eullm_runs/cpt/m14-k10 \
+#   CPT_DATA="<corpus files>" CPT_REPLAY=<rendered open-book pairs> \
+#       bash forge/scripts/leonardo/submit_chain.sh \
+#       forge/scripts/leonardo/sbatch_cpt_full.slurm 12 -N 2 -J eullm-cpt-m14
+#
+# A 14B with AdamW needs two nodes, an 8B one (-N). Each two-hour link
+# resumes from the last checkpoint and stops cleanly before its time; a link
+# that finds the run done (CPT_OUT/DONE) exits at once.
+#
+# Whole nodes by construction: listed in tests/test_leonardo_job_shape.py's
+# WHOLE_NODE.
+#
+# Settable:
+#   CPT_MODEL   starting model, HF directory (required)
+#   CPT_OUT     run directory (required)
+#   CPT_DATA    corpus files, space-separated (required)
+#   CPT_REPLAY  open-book pairs rendered as text, space-separated (optional)
+#   CPT_ARGS    more cpt_full.py options (--epochs, --lr, --max-steps, --replay-share)
+#   CPT_REPO    checkout to run (default: the one this file was submitted from)
+#
+#SBATCH --job-name=eullm-cpt
+#SBATCH --partition=boost_usr_prod
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=32
+#SBATCH --gres=gpu:4
+#SBATCH --exclusive
+#SBATCH --mem=480G
+#SBATCH --time=02:00:00
+#SBATCH --output=logs/%x-%j.out
+
+set -uo pipefail
+SELF="$(scontrol show job "${SLURM_JOB_ID:-0}" 2>/dev/null |
+        sed -n 's/.*Command=\([^ ]*\).*/\1/p' | head -1)"
+if [ -n "${CPT_REPO:-}" ]; then
+    REPO="$CPT_REPO"
+elif [ -n "$SELF" ] && [ -f "$SELF" ]; then
+    REPO="$(cd "$(dirname "$SELF")/../../.." && pwd)"
+else
+    REPO="${EULLM_REPO:-$WORK/eullm}"
+fi
+# shellcheck disable=SC1091
+source "$REPO/forge/scripts/leonardo/env.sh"
+
+OUT="${CPT_OUT:-}"
+fail=0
+[ -f "${CPT_MODEL:-}/config.json" ] || { echo "[cpt] no model at '${CPT_MODEL:-}'" >&2; fail=1; }
+[ -n "$OUT" ] || { echo "[cpt] CPT_OUT is required" >&2; fail=1; }
+# shellcheck disable=SC2206
+DATA=(${CPT_DATA:-})
+# shellcheck disable=SC2206
+REPLAY=(${CPT_REPLAY:-})
+[ "${#DATA[@]}" -gt 0 ] || { echo "[cpt] CPT_DATA is required" >&2; fail=1; }
+for f in "${DATA[@]}" "${REPLAY[@]}"; do [ -s "$f" ] || { echo "[cpt] missing $f" >&2; fail=1; }; done
+[ "$fail" -eq 0 ] || exit 1
+if [ -e "$OUT/DONE" ]; then echo "[cpt] $OUT is done"; exit 0; fi
+
+N="${SLURM_NNODES:-1}"
+MASTER="$(scontrol show hostnames "${SLURM_JOB_NODELIST:-$(hostname)}" | head -1)"
+PORT=$((29500 + ${SLURM_JOB_ID:-0} % 1000))
+echo "[cpt] repo $REPO ($(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?')), $N node(s), model $CPT_MODEL"
+
+# shellcheck disable=SC1091
+source "$REPO/forge/scripts/leonardo/heartbeat.sh"
+heartbeat_start
+
+# shellcheck disable=SC2086
+srun --nodes="$N" --ntasks="$N" --ntasks-per-node=1 --gres=gpu:4 --cpus-per-task=32 \
+    python -m torch.distributed.run --nnodes="$N" --nproc-per-node=4 \
+        --rdzv-backend=c10d --rdzv-endpoint="$MASTER:$PORT" --rdzv-id="${SLURM_JOB_ID:-0}" \
+        "$REPO/forge/scripts/cpt_full.py" --model "$CPT_MODEL" --out "$OUT" \
+        --data "${DATA[@]}" ${REPLAY[*]:+--replay ${REPLAY[*]}} --stop-after 6300 ${CPT_ARGS:-}

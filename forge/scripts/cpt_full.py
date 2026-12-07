@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Continued pretraining of every weight on the statute corpus, with replay, over FSDP.
+
+    torchrun --nnodes N --nproc-per-node 4 ... forge/scripts/cpt_full.py \\
+        --model $WORK/models/Ministral-3-14B-Instruct-2512 \\
+        --data $CL/v3s/program.jsonl $CL/gemma-ok/rewrites-*.jsonl ... \\
+        --replay $WORK/eullm_runs/memory-replay/openbook-v06.text.jsonl --replay-share 0.3 \\
+        --out $WORK/eullm_runs/cpt/m14-k8 --epochs 4 --lr 1e-5
+
+The PI's aim of 2026-12-07 is a model that knows the statutes by heart. The
+LoRA knowledge adapters, merged at half scale for three epochs, took the
+closed book from about 215 to 304 of 716. Knowing by heart takes every
+weight, more epochs, and the corpus in every form. The knowledge stage
+also costs the way of answering (experiments log, sections 15-16 and 32),
+so ``--replay`` mixes the open-book pairs rendered as text into every
+epoch: ``--replay-share`` of the rows. A 70/30 mix kept instruction
+following in the on-policy distillation report (docs/research/
+context-faithfulness.md).
+
+FSDP full sharding over every GPU of the job (the Trainer's ``fsdp``), each
+decoder layer a unit, activation checkpointing, bf16. A 14B with AdamW is
+about 220 GB of state: two nodes, or one node for an 8B. The corpus is
+tokenised and packed once (ngram_train.py's reader and packer, cached in
+``--out``). Checkpoints every ``--save-steps``; a link stops cleanly at
+``--stop-after`` seconds and the next resumes from the last checkpoint.
+At the end the whole model is written to ``<out>/merged``, a model like any
+other, and ``<out>/DONE``. Logs loss and tokens a second, never a text.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_NG = Path(__file__).resolve().parent / "ngram_train.py"
+
+
+def _ngram():
+    spec = importlib.util.spec_from_file_location("ngram_train", _NG)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def mixed_order(n_main: int, n_replay: int, share: float, seed: int) -> list[tuple[int, int]]:
+    """Every main row once, and replay rows (cycled) so they are ``share`` of the
+    whole, shuffled together: ``(source, index)`` pairs, 0 the corpus, 1 the replay."""
+    import random
+    order = [(0, i) for i in range(n_main)]
+    if n_replay and share > 0:
+        want = round(n_main * share / (1 - share))
+        order += [(1, i % n_replay) for i in range(want)]
+    random.Random(seed).shuffle(order)
+    return order
+
+
+def last_checkpoint(ckpt: Path) -> str | None:
+    cps = sorted(ckpt.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
+    return str(cps[-1]) if cps else None
+
+
+def decoder_layer_class(model) -> str:
+    """The class name of the model's decoder layers, FSDP's wrapping unit."""
+    for name, mod in model.named_modules():
+        if name.endswith("layers.0"):
+            return type(mod).__name__
+    raise SystemExit("[cpt] no decoder layers found to wrap")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--data", nargs="+", type=Path, required=True, help="JSONL with a text field")
+    ap.add_argument("--replay", nargs="*", type=Path, default=[],
+                    help="open-book pairs rendered as text (memory-replay/*.text.jsonl)")
+    ap.add_argument("--replay-share", type=float, default=0.3)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--seq-len", type=int, default=2048)
+    ap.add_argument("--epochs", type=float, default=4)
+    ap.add_argument("--lr", type=float, default=1e-5)
+    ap.add_argument("--batch", type=int, default=1, help="rows per GPU per step")
+    ap.add_argument("--grad-accum", type=int, default=8)
+    ap.add_argument("--save-steps", type=int, default=200)
+    ap.add_argument("--max-steps", type=int, default=-1, help="for the smoke test")
+    ap.add_argument("--stop-after", type=float, default=0, help="seconds, then save and exit")
+    ap.add_argument("--seed", type=int, default=0)
+    a = ap.parse_args(argv)
+
+    import numpy as np
+    import torch
+    from transformers import AutoTokenizer, Trainer, TrainerCallback, TrainingArguments
+
+    from eullm_forge.identity import load_text_model
+
+    rank = int(os.environ.get("RANK", "0"))
+    t0 = time.monotonic()
+    if (a.out / "DONE").exists():
+        if rank == 0:
+            print("[cpt] finished already", flush=True)
+        return 0
+    a.out.mkdir(parents=True, exist_ok=True)
+    ng = _ngram()
+    tok = AutoTokenizer.from_pretrained(a.model)
+    # rank 0 tokenises and caches; the others wait for the cache, then read it
+    main_cache = a.out / f"rows-{a.seq_len}.npy"
+    rep_cache = a.out / f"replay-{a.seq_len}.npy"
+    if rank == 0:
+        rows, _ = ng.tokenized_rows(tok, a.data, a.seq_len, main_cache)
+        rep = ng.tokenized_rows(tok, a.replay, a.seq_len, rep_cache)[0] if a.replay else None
+        (a.out / "rows.ready").write_text("ok", encoding="utf-8")
+    else:
+        while not (a.out / "rows.ready").exists():
+            time.sleep(10)
+        rows = np.load(main_cache)
+        rep = np.load(rep_cache) if a.replay else None
+    order = mixed_order(len(rows), 0 if rep is None else len(rep), a.replay_share, a.seed)
+    if rank == 0:
+        print(f"[cpt] {len(rows):,} corpus rows and {0 if rep is None else len(rep):,} replay rows "
+              f"of {a.seq_len} tokens; {len(order):,} an epoch", flush=True)
+
+    class Rows(torch.utils.data.Dataset):
+        def __len__(self):
+            return len(order)
+
+        def __getitem__(self, i):
+            src, j = order[i]
+            ids = torch.from_numpy((rows if src == 0 else rep)[j].astype(np.int64))
+            return {"input_ids": ids, "labels": ids.clone()}
+
+    model = load_text_model(a.model, dtype=torch.bfloat16)
+    layer = decoder_layer_class(model)
+
+    class StopAfter(TrainerCallback):
+        def on_step_end(self, args, state, control, **kw):
+            if a.stop_after and time.monotonic() - t0 > a.stop_after:
+                control.should_save = True
+                control.should_training_stop = True
+            if state.global_step % 10 == 0 and rank == 0 and state.log_history:
+                last = state.log_history[-1]
+                print(f"[cpt] step {state.global_step}/{state.max_steps} "
+                      f"loss {last.get('loss', float('nan')):.4f}", flush=True)
+
+    targs = TrainingArguments(
+        output_dir=str(a.out / "ckpt"), per_device_train_batch_size=a.batch,
+        gradient_accumulation_steps=a.grad_accum, learning_rate=a.lr,
+        num_train_epochs=a.epochs, max_steps=a.max_steps, lr_scheduler_type="cosine",
+        warmup_ratio=0.02, weight_decay=0.0, bf16=True, gradient_checkpointing=True,
+        logging_steps=10, save_steps=a.save_steps, save_total_limit=2, report_to=[],
+        seed=a.seed, dataloader_num_workers=2, remove_unused_columns=False,
+        fsdp="full_shard auto_wrap",
+        fsdp_config={"transformer_layer_cls_to_wrap": [layer], "use_orig_params": True,
+                     "state_dict_type": "SHARDED_STATE_DICT"},
+    )
+    trainer = Trainer(model=model, args=targs, train_dataset=Rows(), callbacks=[StopAfter()])
+    resume = last_checkpoint(a.out / "ckpt")
+    if rank == 0:
+        print(f"[cpt] {layer} wrapped, resume from {resume or 'the start'}; "
+              f"loaded in {time.monotonic() - t0:.0f} s", flush=True)
+    t1 = time.monotonic()
+    trainer.train(resume_from_checkpoint=resume)
+    st = trainer.state
+    if rank == 0 and st.global_step:
+        toks = (st.global_step - int((resume or "-0").split("-")[-1])) * a.batch * a.grad_accum \
+            * a.seq_len * int(os.environ.get("WORLD_SIZE", "1"))
+        print(f"[cpt] {toks / max(1.0, time.monotonic() - t1):,.0f} tokens a second", flush=True)
+    finished = st.global_step >= st.max_steps
+    if finished:
+        trainer.accelerator.state.fsdp_plugin.set_state_dict_type("FULL_STATE_DICT")
+        trainer.save_model(str(a.out / "merged"))
+        if rank == 0:
+            tok.save_pretrained(str(a.out / "merged"))
+            (a.out / "DONE").write_text(json.dumps({"steps": st.global_step}), encoding="utf-8")
+            print(f"[cpt] done: {a.out / 'merged'}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

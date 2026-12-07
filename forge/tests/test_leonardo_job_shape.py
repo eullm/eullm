@@ -47,6 +47,7 @@ WHOLE_NODE = {
     "sbatch_phase2_split_graze.slurm": "split-node teacher/student, four GPUs",
     "sbatch_rpc_rewrites.slurm": "a 1T teacher (605 GB) over four whole nodes, llama.cpp RPC",
     "sbatch_allreduce_bench.slurm": "B0: all-reduce between whole nodes, 1 to 8, the multi-node measure promised",
+    "sbatch_cpt_full.slurm": "every weight of an 8B-14B over FSDP: one node for an 8B, two for a 14B",
 }
 
 
