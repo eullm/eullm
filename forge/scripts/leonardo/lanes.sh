@@ -111,7 +111,8 @@ remerge() {  # name
 # the closed book, all labelled <name> beside every round's
 baseline() {  # name hf-dir
     local n=$1 hf=$2 q
-    [ -f "$hf/config.json" ] || { echo "!! $n: no model at $hf" >&2; return 1; }
+    # B_AFTER: a job that writes the model first (a training chain's last link)
+    [ -f "$hf/config.json" ] || [ -n "${B_AFTER:-}" ] || { echo "!! $n: no model at $hf" >&2; return 1; }
     mkdir -p "$G/$n"; [ -e "$G/$n/merged" ] || ln -s "$hf" "$G/$n/merged"
     grep -q "exams only" "$G/$n/round.txt" 2>/dev/null && { echo "$n: examined or queued already"; return 0; }
     if [ -s "$G/$n/gguf/$n-q4_k_m.gguf" ]; then
@@ -119,7 +120,7 @@ baseline() {  # name hf-dir
         q=$(sbatch --parsable $(cpu_part) -t 00:01:00 -J "eullm-ready-$n" --wrap true)
     else
         # shellcheck disable=SC2046
-        q=$(sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} -t 04:00:00 -J "eullm-package-$n" -o "$G/$n/package-%j.out" \
+        q=$(sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} ${B_AFTER:+-d afterany:$B_AFTER} -t 04:00:00 -J "eullm-package-$n" -o "$G/$n/package-%j.out" \
             --wrap "source $L/env.sh && GGUF_NAME=$n LCPP_SKIP_UPDATE=1 bash $WORK/eullm/forge/scripts/quantize_to_gguf.sh $hf $G/$n/gguf && rm -f $G/$n/gguf/$n-f16.gguf")
     fi
     [ -n "$q" ] || { echo "!! $n: the GGUF job was not submitted" >&2; return 1; }
