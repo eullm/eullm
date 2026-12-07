@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Practical cases solved step by step by a large teacher, kept when a judge passes them.
+
+    python forge/scripts/practical_sft.py \\
+        --prompts $WORK/eullm_runs/grpo/prompts-practical.jsonl \\
+        --serve $F/models/gemma-4-31b-gguf/gemma-4-31B-it-Q8_0.gguf --gpus 0,1 \\
+        --judge-serve $T --judge-gpus 2 --n 2 --out $WORK/eullm_runs/reasoning/pratica-sft.jsonl
+
+What the student lacks (experiments log, section 32) is applying the law to
+facts: on the practical held-out it answers from memory and overrides the
+passage retrieval put in front of it. The data it has never seen is the
+reasoning itself. Each practical question (make_practical_prompts.py rows:
+the open-book prompt with the retrieved texts, a reference answer and a
+rubric) is put to the teacher with a jurist's directive: relevant facts,
+the applicable provisions cited exactly as the texts give them, the
+application of each element to the facts, the conclusion, and an honest
+"the texts do not contain it" when they do not. ``--n`` answers are drawn;
+the judge (the one GRPO and the exams use, `JudgeReward`) grades each
+against the reference and rubric, and the best answer graded correct
+becomes a pair. The pair's instruction is the open-book prompt as the exams
+ask it, without the directive, so the student learns the reasoning from
+the answers rather than from an instruction it will never be given.
+
+Output: ``{"instruction", "output"}`` pairs for stage3_sft.py, with the id,
+the teacher and the grade beside them. Every attempt's grades (no text) go
+to ``<out>.log.jsonl``, which is also how a rerun skips what is done.
+Prints counts only, never a question or an answer.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import sys
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+DIRECTIVE = (
+    "Sei un giurista italiano esperto (avvocato o giudice). Rispondi alla domanda usando "
+    "soltanto i testi normativi riportati, con questo ragionamento in quattro passi:\n"
+    "1. Fatti rilevanti: i fatti del caso che contano per la risposta.\n"
+    "2. Norme applicabili: gli articoli e i commi che si applicano, citati esattamente come "
+    "compaiono nei testi riportati, con il numero del testo tra parentesi quadre.\n"
+    "3. Applicazione ai fatti: per ciascun elemento della norma, se ricorre nel caso e perché.\n"
+    "4. Conclusione: la risposta chiara alla domanda.\n"
+    "Se i testi riportati non contengono la norma che risolve la questione, dillo "
+    "chiaramente e non citare articoli a memoria. Non inventare numeri di articolo, commi, "
+    "termini o pene."
+)
+JUDGED = frozenset({"pratica"})
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8") as f:
+        return [json.loads(x) for x in f if x.strip()]
+
+
+def user_text(row: dict) -> str:
+    """The open-book prompt of a GRPO row (its last user message)."""
+    msgs = [m for m in row.get("prompt") or [] if m.get("role") == "user"]
+    return msgs[-1]["content"] if msgs else ""
+
+
+def best_correct(answers: list[str], grades: list[float | None]) -> tuple[str, float] | None:
+    """The answer to keep: graded correct (1.0); among those, the shortest,
+    since a longer answer is not a better one and the judge leans to length."""
+    ok = [(len(a), a, g) for a, g in zip(answers, grades) if g == 1.0 and a.strip()]
+    if not ok:
+        return None
+    _, a, g = min(ok)
+    return a, g
+
+
+def process(row: dict, ask: Callable[[list[dict]], str],
+            grade: Callable[[str, str, str, str], float | None], n: int) -> dict:
+    """Ask the teacher ``n`` times, grade each answer, return the pair and the log row."""
+    prompt = user_text(row)
+    msgs = [{"role": "system", "content": DIRECTIVE}, {"role": "user", "content": prompt}]
+    answers, grades = [], []
+    for _ in range(n):
+        try:
+            a = ask(msgs)
+        except Exception:  # noqa: BLE001 - a teacher error is a missing answer, not a crash
+            a = ""
+        answers.append(a)
+        grades.append(grade(row.get("question", ""), row.get("reference", ""), a,
+                            row.get("rubric", "")) if a.strip() else None)
+    best = best_correct(answers, grades)
+    log = {"id": row.get("id"), "grades": grades, "kept": best is not None,
+           "chars": [len(a) for a in answers]}
+    pair = None
+    if best is not None:
+        pair = {"instruction": prompt, "output": best[0], "id": row.get("id"),
+                "tipo": row.get("tipo"), "code": row.get("code"), "articolo": row.get("articolo"),
+                "grade": best[1]}
+    return {"pair": pair, "log": log}
+
+
+def chat(url: str, msgs: list[dict], max_tokens: int, temperature: float,
+         timeout: float = 900.0) -> str:
+    body = {"messages": msgs, "temperature": temperature, "max_tokens": max_tokens,
+            "repeat_penalty": 1.0, "think": False,
+            "chat_template_kwargs": {"enable_thinking": False}}
+    req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions",
+                                 data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        reply = json.loads(r.read())
+    return ((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--prompts", nargs="+", type=Path, required=True,
+                    help="GRPO rows (make_practical_prompts.py); only kind 'pratica' is used")
+    ap.add_argument("--out", type=Path, required=True, help="pairs JSONL (appended)")
+    ap.add_argument("--url", action="append", default=[], help="teacher server(s) already up")
+    ap.add_argument("--serve", help="teacher GGUF: one llama-server per --gpus entry")
+    ap.add_argument("--gpus", default="0", help="with --serve: e.g. 0,1 (one server each)")
+    ap.add_argument("--judge-url", help="judge server already up")
+    ap.add_argument("--judge-serve", help="judge GGUF, started on --judge-gpus")
+    ap.add_argument("--judge-gpus", default="2")
+    ap.add_argument("--llama-server", help="llama-server binary (default as in legal_eval.py)")
+    ap.add_argument("--parallel", type=int, default=8, help="requests in flight per server")
+    ap.add_argument("--ctx", type=int, default=8192, help="context per request (tokens)")
+    ap.add_argument("--n", type=int, default=2, help="answers drawn per question")
+    ap.add_argument("--max-tokens", type=int, default=1200)
+    ap.add_argument("--temperature", type=float, default=0.7)
+    ap.add_argument("--teacher", default="", help="name recorded in every pair")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--stop-after", type=float, default=0, help="seconds, then stop cleanly")
+    a = ap.parse_args(argv)
+
+    rows = [r for p in a.prompts for r in read_jsonl(p) if r.get("tipo") in JUDGED]
+    log_path = a.out.with_suffix(".log.jsonl")
+    done = {r.get("id") for r in read_jsonl(log_path)}
+    todo = [r for r in rows if r.get("id") not in done]
+    if a.limit:
+        todo = todo[:max(0, a.limit - len(done))]
+    print(f"[psft] {len(rows):,} practical prompts, {len(done):,} done already, "
+          f"{len(todo):,} to do", flush=True)
+    if not todo:
+        return 0
+
+    from eullm_forge.eval.gguf import LlamaServer
+    from eullm_forge.rl.judge_reward import JudgeReward
+
+    t0 = time.monotonic()
+    with contextlib.ExitStack() as stack:
+        urls = list(a.url)
+        if a.serve:
+            for g in a.gpus.split(","):
+                srv = stack.enter_context(LlamaServer(
+                    a.serve, binary=a.llama_server, parallel=a.parallel, ctx_per_slot=a.ctx,
+                    devices=g, log_path=a.out.parent / f"teacher-gpu{g}.log"))
+                urls.append(srv.url)
+        judge_url = a.judge_url
+        if a.judge_serve:
+            jsrv = stack.enter_context(LlamaServer(
+                a.judge_serve, binary=a.llama_server, parallel=a.parallel, ctx_per_slot=a.ctx,
+                devices=a.judge_gpus, log_path=a.out.parent / "judge.log"))
+            judge_url = jsrv.url
+        if not urls or not judge_url:
+            raise SystemExit("[psft] a teacher (--url/--serve) and a judge "
+                             "(--judge-url/--judge-serve) are both needed")
+        print(f"[psft] {len(urls)} teacher server(s), judge up after "
+              f"{time.monotonic() - t0:.0f} s", flush=True)
+        judge = JudgeReward(judge_url, parallel=a.parallel)
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+
+        def one(i_row):
+            i, row = i_row
+            url = urls[i % len(urls)]
+            return process(row, lambda m: chat(url, m, a.max_tokens, a.temperature),
+                           judge.grade, a.n)
+
+        kept = asked = 0
+        with ThreadPoolExecutor(max_workers=a.parallel * len(urls)) as pool, \
+                a.out.open("a", encoding="utf-8") as fo, log_path.open("a", encoding="utf-8") as fl:
+            for res in pool.map(one, enumerate(todo)):
+                asked += 1
+                fl.write(json.dumps(res["log"]) + "\n")
+                if res["pair"]:
+                    res["pair"]["teacher"] = a.teacher
+                    fo.write(json.dumps(res["pair"], ensure_ascii=False) + "\n")
+                    kept += 1
+                if asked % 50 == 0:
+                    fo.flush()
+                    fl.flush()
+                    mins = (time.monotonic() - t0) / 60
+                    print(f"[psft] {asked:,} asked, {kept:,} kept in {mins:.1f} min "
+                          f"(judge unscored {judge.unscored})", flush=True)
+                if a.stop_after and time.monotonic() - t0 > a.stop_after:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    break
+    print(f"[psft] {asked:,} asked, {kept:,} kept ({kept / max(1, asked):.0%}) -> {a.out}",
+          flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
