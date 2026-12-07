@@ -181,6 +181,7 @@ opd() {  # name student teacher opd-args [after]
 
 # a knowledge adapter (ngram_train.py, LoRA) of <links> links on <base>,
 # with the closed book at scales 0.5 and 1.0 behind it; prints the last link.
+# KN_AFTER: a job the first link waits for (the remerge of its base);
 # KN_SBATCH: more sbatch options for the links (a larger base: "--gres=gpu:3
 # --cpus-per-task=24 --mem=340G"), KN_EXAM_SBATCH the same for its exams
 knowledge() {  # name base links "data files" [ngram args]
@@ -197,7 +198,7 @@ knowledge() {  # name base links "data files" [ngram args]
         echo "!! $n: its links ran out before the end, $links more" >&2
     fi
     j=$(NG_MODEL=$base NG_MODE=lora NG_OUT=$A/$n NG_DATA="$data" NG_ARGS="$args" \
-        bash "$L/submit_chain.sh" "$L/sbatch_ngram_train.slurm" "$links" -J "eullm-$n" ${KN_SBATCH:-} | awk '/submitted/{id=$3} END{print id}')
+        bash "$L/submit_chain.sh" ${KN_AFTER:+--after $KN_AFTER} "$L/sbatch_ngram_train.slurm" "$links" -J "eullm-$n" ${KN_SBATCH:-} | awk '/submitted/{id=$3} END{print id}')
     for sc in 0.5 1.0; do
         t=s${sc/./}
         EXAM_ITEMS=$E/closed-book.jsonl EXAM_OUT=$C EXAM_ARGS="--adapter-scale $sc" EXAM_MODELS="cb-$n-$t=$base" \
