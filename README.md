@@ -14,7 +14,7 @@
   <a href="#three-things-to-know">Three things to know</a> ·
   <a href="#decisions-in-milliseconds-all-local">Decisions</a> ·
   <a href="#runs-everywhere-from-an-arm-board-to-a-supercomputer">Runs everywhere</a> ·
-  <a href="#eullm-at-a-glance">At a glance</a> ·
+  <a href="#features">Features</a> ·
   <a href="#models-trained-for-your-needs">Your own models</a> ·
   <a href="#documentation">Docs</a> ·
   <a href="https://eullm.eu">Website</a>
@@ -23,7 +23,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue" alt="License" />
   <img src="https://img.shields.io/badge/EU%20AI%20Act-Designed%20for%20compliance-gold" alt="EU AI Act" />
-  <img src="https://img.shields.io/badge/Engine-v0.9.1-2ea44f" alt="Engine status" />
+  <img src="https://img.shields.io/badge/Engine-v0.10.40-2ea44f" alt="Engine status" />
   <img src="https://img.shields.io/badge/Forge%20%2B%20Hub-Early%20development-orange" alt="Forge/Hub status" />
   <a href="https://github.com/eullm/eullm/actions/workflows/ci.yml"><img src="https://github.com/eullm/eullm/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://doi.org/10.5281/zenodo.20412979"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.20412979.svg" alt="DOI" /></a>
@@ -73,10 +73,13 @@ curl http://localhost:11434/v1/chat/completions \
 ```
 
 The chat UI comes with `eullm run` and with
-`eullm serve` alike (`--no-ui` turns it off). Its sidebar keeps your recent
-chats (in the browser only) and opens the **Model hub** (the models on this
-machine, and Hugging Face's GGUF models to download, each judged against your
-VRAM and RAM). Beside the chat: the
+`eullm serve` alike (`--no-ui` turns it off). Attach documents (PDF, Word,
+Excel, PowerPoint, LibreOffice, text) and images, and ask for a file: the
+model writes it and the chat hands you an Excel sheet, a Word document, a
+PowerPoint deck or a PDF to download. Its sidebar keeps your recent chats (in
+the browser only: searched, exported and imported there) and opens the
+**Model hub** (the models on this machine, and Hugging Face's GGUF models to
+download, each judged against your VRAM and RAM). Beside the chat: the
 **Parameters** panel (system prompt, reasoning, temperature, top P/K, min P,
 repeat penalty, seed), the **Monitor** (requests, speed, CPU, memory, and each
 GPU's load, VRAM, temperature, power and PCIe traffic over the last two
@@ -96,7 +99,7 @@ which to use, with startup scripts to copy.
 | 🌍 **From the edge to HPC** | The same engine on a Raspberry Pi, a 35B MoE at 10.8 tokens/s on an ARM board's CPU alone, Qwen3-8B at 1,065 tokens/s across 16 requests on a desktop RTX 5070 Ti, and the EuroHPC supercomputers Leonardo, LUMI and JUPITER: CUDA, ROCm, Vulkan, Metal and CPU builds. [Where it runs](#runs-everywhere-from-an-arm-board-to-a-supercomputer) |
 | ⚡ **A decision mode: `/v1/systemone`** | The model gives the probability of every option and generates nothing: 64 questions about a page in 0.66 s on one RTX 5070 Ti, the same answer bit for bit, and every decision in the local audit trail. [Decisions in milliseconds](#decisions-in-milliseconds-all-local) |
 
-The full list of features, with the numbers and where each comes from, is in [EuLLM at a glance](#eullm-at-a-glance).
+Every feature, in a line each and with a link to its details, is in [Features](#features).
 
 ## Decisions in milliseconds, all local
 
@@ -147,33 +150,81 @@ Details, and who tested what:
 [benchmarks](docs/benchmarks.md) · [LUMI](docs/lumi/allocation-plan.md) ·
 [JUPITER](docs/jupiter/dossier.md#51-eullm-engine-on-gh200-deliverable-5).
 
-## EuLLM at a glance
+## Features
 
-| | |
-|---|---|
-| ⚡ **Decisions in milliseconds** | 64 questions about a page in 0.66 s, about 10 ms each, on one RTX 5070 Ti. The model gives the probability of every option and generates nothing. |
-| 🎯 **A RAG gate that knows when to stop** | On Italian law it tells whether the retrieved text can answer: AUROC 0.90 against 0.79 for embeddings, and 2.5× fewer good answers blocked (Jev-Style 2B). |
-| 🔁 **The same question, the same answer** | A decision does not move with the other questions asked beside it: bit for bit, checked on CPU and GPU. |
-| 🧾 **Decisions you can audit, correct and learn from** | Every decision has an id in the local audit trail. Mark it right or wrong, keep a private trace, and train your own decision model with Forge. |
-| 🐘 **A 125B model on a 16 GB GPU** | Qwen3.8-Flash-Next (125B, 6B active, IQ2_XS) writes 69 tokens/s on an RTX 5070 Ti with 64 GB of RAM: about 3× the usual split, and a 30,000-token prompt is read about 6× faster (1,570 tokens/s). |
-| 🚀 **Up to 62% faster answers** | `--mtp` lets the model draft its own next tokens: +62% on code, +27% on prose with Qwen3.5-9B. |
-| 👥 **A long prompt never freezes the others** | With two slots, an 8,000-token prompt is read in 1.5 s while another answer keeps streaming; its longest pause is 108 ms. |
-| 📈 **Sixteen users, one GPU** | Continuous batching: Qwen3-8B writes 1,065 tokens/s across 16 concurrent requests on one desktop RTX 5070 Ti, 8× one request alone, and 1,434 on one GH200 (EuroHPC JUPITER). |
-| 🧠 **Several models, one server** | Chat models, an embedder and a decision model stay loaded side by side, each sized to the VRAM the others leave. |
-| 🖥️ **A chat and a live monitor, built in** | Open `http://localhost:11435/`: a chat with its history kept in your browser, each answer's speed and the model's reasoning, every sampling setting, a **Model hub** to find, download and manage models, and a Monitor with every request, GPU load, VRAM, temperature and power as they happen, and their history minute by minute (30 days by default) with the peaks. Nothing to install, nothing sent anywhere. |
-| 📂 **Your model folders, used as they are** | Point `EULLM_MODEL_LIBRARIES` at LM Studio's folder or a Hugging Face cache: every GGUF in it, at any depth, runs by name, and nothing in it is moved or changed. |
-| 🔌 **A drop-in for Ollama and OpenAI** | The same API on port 11434: Open WebUI, LangChain, n8n and any OpenAI client work unchanged. |
-| 🔒 **Nothing leaves your machine** | No telemetry, no external API. Every answer and every decision goes to a local audit trail: model, tokens, timing, never the text. |
-| 🌍 **From an ARM board to a supercomputer** | A 35B MoE at 10.8 tokens/s on an ARM board's CPU alone; tested on EuroHPC Leonardo, LUMI and JUPITER. |
-| 🎓 **Models trained for your domain** | EuLLM Forge turns a large open model into a small specialist you own. Italian law comes first: `legal-it-8b` is a Mistral model trained on EuroHPC Leonardo, European end to end. |
+Each line says what a feature does; the link goes to the details and to
+where each number was measured.
 
-Where each number comes from: [decisions](docs/engine-guide.md#decisions-without-generation-v1systemone-new-in-v0720) ·
-[RAG gate](docs/reflex-roadmap.md#rag-gate-italian-legal-set--rtx-5070-ti-jev-style-2b) ·
-[MoE on small GPUs](docs/engine-guide.md#writing-faster-the-expert-cache---moe-cache-experimental) ·
-[MTP](docs/engine-guide.md#speculative-decoding-with-the-models-mtp-head---mtp-n) ·
-[long prompts](docs/roadmap-engine-0.7-1.0.md) ·
-[batching](docs/benchmarks.md#data-centre-gpus-october-2026) · [ARM and EuroHPC](docs/platforms.md).
-The expert cache needs one CUDA GPU and is experimental.
+### Run models
+
+| | | |
+|---|---|---|
+| 📦 **One binary, any GGUF model** | `eullm run` starts a model and the chat; `eullm serve` a server that loads models on request. A local file, a Hugging Face name or the catalog; Qwen, Mistral, Gemma, DeepSeek and every other architecture llama.cpp reads, Qwen4 included | [Quick start](docs/quickstart.md) |
+| 📂 **Your model folders, as they are** | `EULLM_MODEL_LIBRARIES` points at LM Studio's folder or a Hugging Face cache: every GGUF in it runs by name, and nothing in it is moved | [Model libraries](docs/engine.md#model-libraries-and-eullm-import) |
+| 🧠 **Several models, one server** | Chat models, an embedder and a decision model loaded side by side, each sized to the VRAM the others leave; `model: "auto"` lets a decision model pick the one for each request | [Several models](docs/engine.md#several-models-at-once) · [auto](docs/engine.md#model-auto-the-decision-model-chooses-the-model) |
+| 🖼️ **Images and audio as input** | Vision models read and describe images; audio is experimental upstream | [Multimodal](docs/engine-guide.md#multimodal-vision--audio-new-in-v060) |
+| 🔎 **Embeddings for RAG** | An embedding model beside the chat model, on `/api/embed` and `/v1/embeddings` | [Embeddings](docs/engine.md#text-embeddings-and-the-embedding-slot) |
+| 🎛️ **Fine-tuning on your own text** | `eullm finetune` trains a small model's weights on a text file, on the GPU or CPU the engine runs on, and writes a new GGUF | [Fine-tuning](docs/engine-guide.md#fine-tuning-on-your-own-text-eullm-finetune) |
+
+### Speed and memory
+
+| | | |
+|---|---|---|
+| 📈 **Sixteen users, one GPU** | Continuous batching: Qwen3-8B writes 1,065 tokens/s across 16 requests on one RTX 5070 Ti, 8× one request alone, and 1,434 on one GH200 | [Benchmarks](docs/benchmarks.md#data-centre-gpus-october-2026) |
+| 👥 **A long prompt never freezes the others** | With two slots, an 8,000-token prompt is read in 1.5 s while another answer keeps streaming; its longest pause is 108 ms | [Engine roadmap](docs/roadmap-engine-0.7-1.0.md) |
+| 🐘 **A 125B MoE model on a 16 GB GPU** | The expert cache keeps the experts used most in VRAM: Qwen3.8-Flash-Next (125B, IQ2_XS) writes 69 tokens/s on an RTX 5070 Ti, about 3× the usual split. Experimental, one CUDA or ROCm GPU | [Expert cache](docs/engine-guide.md#writing-faster-the-expert-cache---moe-cache-experimental) |
+| 📏 **Sized to your VRAM** | The engine measures the free VRAM and places the layers, the experts and the context itself; `--fit-strict` refuses rather than offload | [Options](docs/engine.md#eullm-run-model-options) |
+| 🚀 **Up to 62% faster answers** | `--mtp` lets the model draft its own next tokens: +62% on code, +27% on prose with Qwen3.5-9B | [MTP](docs/engine-guide.md#speculative-decoding-with-the-models-mtp-head---mtp-n) |
+| 🗜️ **Longer contexts in the same memory** | Quantized KV cache (q8_0, q5_0, q4_0), with a key cache that would break answers raised to one that holds | [KV cache](docs/engine.md#kv-cache-quantization) |
+| ♻️ **The next turn starts where the last ended** | The KV cache of a conversation is reused across turns, hybrid models included | [KV-cache reuse](docs/engine-guide.md#kv-cache-reuse) |
+| 🔀 **Two cards of different vendors** | An NVIDIA and an AMD or Intel card in one machine, through CUDA and Vulkan together | [Two vendors](docs/engine-guide.md#two-cards-of-different-vendors-cudavulkan) |
+
+### Work with the tools you have
+
+| | | |
+|---|---|---|
+| 🔌 **Ollama, OpenAI and Anthropic APIs** | The same API on port 11434: Open WebUI, LangChain, n8n and any OpenAI client work unchanged | [Clients](docs/engine-guide.md#works-with-the-clients-you-already-have) |
+| 💻 **Coding agents: Claude Code, OpenCode** | `/v1/messages` speaks Anthropic's API, so Claude Code runs on a local model; OpenCode works on `/v1/chat/completions` | [Claude Code](docs/engine-guide.md#claude-code-and-anthropics-api-v1messages-new-in-01020) |
+| 🛠️ **Tool calls** | `tools` on the OpenAI, Ollama and Anthropic endpoints; each model's calls read in its own format | [Tools](docs/engine.md#tools) |
+| 🧩 **JSON answers** | `format: "json"` constrains the answer to valid JSON | [JSON](docs/engine.md#constrained-json-decoding-format-json) |
+| 🌐 **Links read for the model** | With `--web`, a page linked in a message is fetched and given to the model, on that turn and the ones after; by default only https pages on public addresses | [Web](docs/engine-guide.md#web-tool-hardening-new-in-v0636) |
+
+### Decisions
+
+| | | |
+|---|---|---|
+| ⚡ **Decisions in milliseconds** | `/v1/systemone`: the model gives the probability of every option and generates nothing; 64 questions about a page in 0.66 s on one RTX 5070 Ti | [Decisions](docs/engine-guide.md#decisions-without-generation-v1systemone-new-in-v0720) |
+| 🔁 **The same question, the same answer** | A decision does not move with the other questions asked beside it: bit for bit, on CPU and GPU | [Decisions](docs/engine.md#decisions-v1systemone-and-the-decision-slot) |
+| 🎯 **A RAG gate that knows when to stop** | On Italian law it tells whether the retrieved text can answer: AUROC 0.90 against 0.79 for embeddings (Jev-Style 2B) | [RAG gate](docs/reflex-roadmap.md#rag-gate-italian-legal-set--rtx-5070-ti-jev-style-2b) |
+| 🧾 **Decisions you can audit and correct** | Every decision has an id in the audit trail; mark it right or wrong, keep a private trace, set rules on the server, and train your own decision model with Forge | [Feedback](docs/engine.md#feedback-post-v1systemonefeedback) · [Policy](docs/engine.md#a-server-side-decision-policy-eullm_decision_policy) |
+
+### The chat in the browser
+
+| | | |
+|---|---|---|
+| 🖥️ **A chat, built in** | `http://localhost:11435/`: every sampling setting, the model's reasoning, each answer's speed; edit a message, regenerate an answer; chats kept in your browser, searched, exported and imported | [Quick start](docs/quickstart.md) |
+| 📎 **Documents in the chat** | PDF, Word, Excel, PowerPoint, LibreOffice and text files attached to a message, read on the server, nothing kept | [Documents](docs/engine.md#documents-in-a-conversation) |
+| 📄 **Files made by the model** | Ask for an Excel sheet, a Word document, a PowerPoint deck, a PDF or their LibreOffice twins: the model writes the content and picks the look and each slide's layout (cover, columns, a big figure, a quote, a bar chart), the engine makes the file. Any model, no tool call, no code run | [Files](docs/engine-guide.md#files-from-the-chat-excel-word-csv-and-more-new-in-01040) |
+| 🗂️ **A Model hub** | The models on this machine and Hugging Face's GGUF models, each judged against your VRAM and RAM, downloaded and managed from the page | [Hugging Face search](docs/engine.md#get-apihfsearch) |
+| 📊 **A live Monitor with history** | Every request, GPU load, VRAM, temperature and power as they happen, and minute by minute for 30 days; `/metrics` for Prometheus | [Monitor](docs/engine.md#get-apimonitorhistory) · [metrics](docs/engine.md#get-metrics) |
+
+### Security and records
+
+| | | |
+|---|---|---|
+| 🔒 **Nothing leaves your machine** | No telemetry, no external API | [Privacy](docs/privacy.md) |
+| 📜 **An audit trail** | Every answer and every decision recorded locally: model, tokens, timing, the key used, never the text; designed for the EU AI Act's record-keeping | [Audit trail](docs/engine.md#audit-trail) |
+| 🔑 **Who may use it** | API keys with quotas, allowed networks, allowed browser origins | [Security](docs/engine-guide.md#security) |
+| 🛡️ **Models only the administrator changes** | With `EULLM_ADMIN_KEY`, downloading, deleting and unloading models need the admin key | [Managed server](docs/engine.md#a-managed-server-eullm_admin_key) |
+
+### Everywhere it runs
+
+| | | |
+|---|---|---|
+| 🌍 **From an ARM board to a supercomputer** | Linux, macOS and Windows; CUDA, ROCm, Vulkan, Metal and CPU builds; a 35B MoE at 10.8 tokens/s on an ARM board's CPU alone; tested on EuroHPC Leonardo, LUMI and JUPITER | [Platforms](docs/platforms.md) |
+| 🔄 **Updates itself** | `eullm update` downloads the release for your build and checks its checksum | [Update](docs/engine.md#eullm-update---check) |
+| 🌙 **A background service** | `--daemon`, or a systemd unit from the quick start | [Daemon](docs/engine-guide.md#run-it-as-a-daemon-background-service) |
+| 🧱 **A library to build on** | Programs can compile their own binary on the engine and add to its routes and its chat | [Library](docs/engine.md#building-on-the-engine-the-eullm_engine-library) |
 
 ## Why EuLLM
 
@@ -181,8 +232,9 @@ The expert cache needs one CUDA GPU and is experimental.
   machine: no telemetry, no external API, and every answer and decision
   written to a local audit trail (model, tokens, timing, never the text),
   designed for the EU AI Act's record-keeping.
-- **A drop-in replacement.** The Ollama and OpenAI APIs on port 11434:
-  Open WebUI, LangChain, n8n and any OpenAI client work unchanged.
+- **A drop-in replacement.** The Ollama, OpenAI and Anthropic APIs on port
+  11434: Open WebUI, LangChain, n8n, Claude Code, OpenCode and any OpenAI
+  client work unchanged.
 - **Fast where it counts.** Continuous batching serves 16 users at once at
   1,065 tok/s on a desktop RTX 5070 Ti and 1,434 tok/s on one GH200; quantized
   KV cache for long contexts; images and audio as input; large MoE models on
@@ -221,7 +273,10 @@ and [the roadmap](docs/roadmap.md) says what is ready and what is next. **Want o
 
 | | Status |
 |---|---|
-| **Engine**: inference, Ollama and OpenAI APIs, continuous batching, quantized KV cache, audit trail, chat UI; llama.cpp 1.0 | ✅ Ready, v0.9.1 |
+| **Engine**: inference, Ollama, OpenAI and Anthropic APIs, continuous batching, quantized KV cache, audit trail, chat UI; llama.cpp b13001 (Qwen4) | ✅ Ready, v0.10.40 |
+| **Files from the chat**: Excel, Word, PowerPoint, PDF and LibreOffice files made by the model, with the look and slide layouts it chooses | ✅ New in v0.10.40 |
+| **Claude Code and Anthropic's API** (`/v1/messages`), tool calls streamed | ✅ Since v0.10.20 |
+| **Chat UI**: documents in a message, edit and regenerate, search, export and import; Monitor history and `/metrics` | ✅ Since v0.9.20 and v0.9.10 |
 | **Chat UI**: Monitor (requests, GPU, CPU, memory), Parameters panel; on `eullm serve` too | ✅ Since v0.8.5 |
 | **Chat UI**: sidebar with the chats kept in the browser, Model hub (models on this machine, Hugging Face downloads), About | ✅ New in v0.8.6 |
 | **Model libraries** (`EULLM_MODEL_LIBRARIES`): other programs' model folders, read only | ✅ Since v0.8.0 |
@@ -299,6 +354,13 @@ reports are all welcome: open an [issue](https://github.com/eullm/eullm/issues),
 or read [CONTRIBUTING.md](CONTRIBUTING.md) to send code. If you run EuLLM on
 hardware we have not covered, [your report helps](docs/platforms.md#validation-and-testers).
 We follow the [Contributor Covenant](https://www.contributor-covenant.org/).
+
+**Thank you to the testers** who run EuLLM on hardware we cannot reach, and
+in particular to **[Peter Hickman](https://github.com/PeterHickman)**, who
+has tested every release since July 2026 on eight machines, from a
+Raspberry Pi 3B to a Mac mini M4 Pro, and whose reports found the bugs that
+macOS Intel and the quantized KV cache no longer have. What each tester
+found: [community testers](docs/platforms.md#validation-and-testers).
 
 ## Who's behind this
 

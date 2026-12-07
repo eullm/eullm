@@ -19,6 +19,7 @@
 //! anything on this path.
 
 pub mod documents;
+pub mod files;
 pub mod guard;
 
 /// Tokens reserved for the model's response (never consumed by injected content).
@@ -87,9 +88,55 @@ pub fn extract_urls(text: &str) -> Vec<String> {
 /// `policy` decides what may be fetched at all — see [`guard`]. Callers on the
 /// request path should pass the policy resolved once at startup rather than
 /// re-reading the environment per request.
+///
+/// A page fetched in the last [`PAGE_TTL`] is answered from memory: a link
+/// stays in the conversation, and every turn after it reads the page again
+/// (`inject_web_content`), so a chat about one site would otherwise fetch it
+/// on every message. At most [`PAGES_KEPT`] pages are kept; failures are not.
 pub async fn fetch_url(url: &str, policy: &guard::WebPolicy) -> Result<String, String> {
+    if let Some(text) = kept_page(url) {
+        return Ok(text);
+    }
     let body = guard::fetch_text(url, policy).await?;
-    Ok(html_to_text(&body))
+    let text = html_to_text(&body);
+    keep_page(url, &text);
+    Ok(text)
+}
+
+/// How long a fetched page is reused.
+const PAGE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+/// How many fetched pages are kept at once.
+const PAGES_KEPT: usize = 16;
+
+type Pages = std::collections::HashMap<String, (std::time::Instant, String)>;
+
+fn pages() -> &'static std::sync::Mutex<Pages> {
+    static PAGES: std::sync::OnceLock<std::sync::Mutex<Pages>> = std::sync::OnceLock::new();
+    PAGES.get_or_init(Default::default)
+}
+
+fn kept_page(url: &str) -> Option<String> {
+    let pages = pages().lock().ok()?;
+    pages
+        .get(url)
+        .filter(|(at, _)| at.elapsed() < PAGE_TTL)
+        .map(|(_, text)| text.clone())
+}
+
+fn keep_page(url: &str, text: &str) {
+    let Ok(mut pages) = pages().lock() else {
+        return;
+    };
+    pages.retain(|_, (at, _)| at.elapsed() < PAGE_TTL);
+    if pages.len() >= PAGES_KEPT
+        && let Some(oldest) = pages
+            .iter()
+            .min_by_key(|(_, (at, _))| *at)
+            .map(|(u, _)| u.clone())
+    {
+        pages.remove(&oldest);
+    }
+    pages.insert(url.to_string(), (std::time::Instant::now(), text.to_string()));
 }
 
 // ── HTML → plain text ─────────────────────────────────────────────────────────

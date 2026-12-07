@@ -87,6 +87,7 @@
     settingsSeed: $("settings-seed"),
     settingsThink: $("settings-think"),
     settingsMath: $("settings-math"),
+    settingsFiles: $("settings-files"),
     messages: $("messages"),
     form: $("chat-form"),
     input: $("input"),
@@ -182,6 +183,9 @@
     // Math rendering ON by default. Heuristics protect currency-looking `$NN`
     // patterns; user can disable from settings if false positives appear.
     math: true,
+    // The model is told how to write a file to download, on the turns that
+    // ask for one (see FILE_INSTRUCTION).
+    files: true,
   };
 
   // The panel's values are kept in this browser (not the conversation, which
@@ -713,6 +717,91 @@
     contentEl.append(...fresh.childNodes);
   }
 
+  // ── Files the model writes ───────────────────────────────────────────
+  // A ```file:<name> block in an answer is a file: a card with a download.
+  // The text formats are the block itself; the others the engine makes from
+  // it (POST /api/files/render, `tools::files`): Excel and Calc from
+  // Markdown tables or CSV; Word, Writer and PDF from Markdown; PowerPoint
+  // and Impress from Markdown slides.
+  const MADE_FILES = ["xlsx", "ods", "docx", "odt", "pdf", "pptx", "odp"];
+  // What the model is told, on the turns that ask for a file (`wantsFile`):
+  // never on others, since an instruction a question did not ask for has
+  // sent small models astray (see `settings.system`).
+  const FILE_INSTRUCTION =
+    "To give the user a file, write its whole content in a fenced code block whose info string " +
+    "is file: and the file name, for example ```file:report.xlsx — the chat turns the block into " +
+    "a download. In the block write: for .xlsx or .ods, a Markdown table per sheet, each after " +
+    "a ## heading with the sheet's name; for .docx, .odt or .pdf, the document in Markdown " +
+    "(headings, lists, tables, **bold**); for .pptx or .odp, Markdown with a # heading per " +
+    "slide, its points as a list. Under a slide's heading a line layout: NAME picks its design: " +
+    "cover, section (a divider), columns (each column after a ### heading), number (the first " +
+    "line a large figure such as 63%, the next its caption), quote (a > line, then its source), " +
+    "bars (a chart drawn from a Markdown table of labels and numbers); without it the slide is " +
+    "a title and points, the first one a cover. Vary the layouts to suit the content. For an " +
+    "office file or a PDF you may choose its look in a front matter at the top of the block: " +
+    "---, then theme: light or dark, color: #RRGGBB (the accent), font: a font name, then ---; " +
+    "leave it out for the default look. For a text format (.csv, .txt, .md, .json, .html, .svg, source " +
+    "code), the file itself. Fill the file with real, complete content, never placeholders such " +
+    "as [insert ...]; what you do not know, say outside the block. You can make files this way: " +
+    "do not say you cannot.";
+  const wantsFile = (text) =>
+    /\b(files?|excel|xlsx?|csv|tsv|docx?|word|odt|ods|pdf|pptx?|powerpoint|slides?|foglio|fogli|spreadsheet|presentazion[ei]|presentation|scarica\w*|download\w*|json|html|svg|markdown|txt|datei|fichier|archivo|tableur|tabelle)\b/i
+      .test(text);
+  const fileStore = new Map();
+  const fileKey = (name, content) => {
+    let h = 5381;
+    const s = `${name}\u0000${content}`;
+    for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+    return `${h.toString(36)}-${s.length}`;
+  };
+  const fileExt = (name) => (name.match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
+  // The formats a card offers to save as: the one the model named, or any
+  // other, since a small model names a file wrongly now and then (qwen3-0.6b
+  // asked for a .pptx answered with "presentation.ele", 05-12-2026). An
+  // extension not in the list is offered as Markdown.
+  const SAVE_AS = ["xlsx", "ods", "docx", "odt", "pdf", "pptx", "odp", "csv", "md", "txt", "html", "json"];
+  const fileStem = (name) => name.replace(/\.[^.]*$/, "") || "file";
+  function fileCard(f) {
+    const key = fileKey(f.name, f.content);
+    fileStore.set(key, f);
+    const ext = fileExt(f.name);
+    const kb = Math.max(1, Math.round(new Blob([f.content]).size / 1024));
+    const meta = f.done ? `${ext.toUpperCase() || "FILE"} · ${kb} KB` : "writing…";
+    const chosen = SAVE_AS.includes(ext) ? ext : "md";
+    const options = [...new Set([ext, ...SAVE_AS])]
+      .filter(Boolean)
+      .map((x) => `<option value="${escapeHtml(x)}"${x === chosen ? " selected" : ""}>.${escapeHtml(x)}</option>`)
+      .join("");
+    return `<div class="file-card${f.done ? "" : " writing"}" data-file="${key}">` +
+      `<div class="file-card-head"><span class="file-card-name">${escapeHtml(f.name)}</span>` +
+      `<span class="file-card-meta">${meta}</span>` +
+      (f.done
+        ? `<select class="file-card-as" aria-label="Save as">${options}</select>` +
+          `<button type="button" class="file-card-download">Download</button>`
+        : "") +
+      `</div><details class="file-card-source"><summary>Content</summary>` +
+      `<pre><code>${escapeHtml(f.content)}</code></pre></details></div>`;
+  }
+  /** The file `f` saved as `ext`: made by the engine, or its text. */
+  async function downloadFile(f, ext = fileExt(f.name)) {
+    const name = ext === fileExt(f.name) ? f.name : `${fileStem(f.name)}.${ext}`;
+    if (!MADE_FILES.includes(ext)) {
+      download(name, "text/plain;charset=utf-8", f.content);
+      return;
+    }
+    const r = await fetch(`/api/files/render?name=${encodeURIComponent(name)}`, withAuth({
+      method: "POST",
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+      body: f.content,
+    }));
+    if (!r.ok) {
+      const e = await r.json().catch(() => ({}));
+      throw new Error(e.error || `HTTP ${r.status}`);
+    }
+    const blob = await r.blob();
+    download(name, blob.type, blob);
+  }
+
   function renderContent(text, think = {}) {
     // 1a. Pull out Gemma 4 channel-thought blocks, then Qwen3 <think> blocks.
     // Gemma 4 12B emits  `<|channel>thought\n[reasoning]<channel|>[final]`
@@ -738,6 +827,18 @@
       thinkHtml += thinkBlock(inner, false, think);
       return "";
     });
+
+    // 1c. Files the model wrote (```file:<name> blocks): the closed ones, and
+    //     while streaming the one still being written. Taken out before the
+    //     escape, so that the download has the text as written; put back as
+    //     cards after the Markdown pass (step 7).
+    const files = [];
+    const fileName = (name) => name.trim().split(/[\\/]/).pop();
+    const fileMark = (f) => `\n\n\u0001FILE${files.push(f) - 1}\u0001\n\n`;
+    text = text.replace(/```file:([^\n`]+)\n([\s\S]*?)\n?```/g, (_, name, content) =>
+      fileMark({ name: fileName(name), content, done: true }));
+    text = text.replace(/```file:([^\n`]+)\n([\s\S]*)$/, (_, name, content) =>
+      fileMark({ name: fileName(name), content, done: false }));
 
     // The blank lines a model writes after its reasoning would show as a gap
     // under the folded block.
@@ -768,6 +869,10 @@
 
     // 6. Restore code spans.
     body = body.replace(/CODE(\d+)/g, (_, i) => stash[parseInt(i, 10)]);
+
+    // 7. The files, as cards.
+    // A card is a block: the line breaks around its mark would show as gaps.
+    body = body.replace(/\n*\u0001FILE(\d+)\u0001\n*/g, (_, i) => fileCard(files[parseInt(i, 10)]));
 
     return thinkHtml + body;
   }
@@ -977,6 +1082,27 @@
     if (e.deltaY < 0) letGoOfBottom();
   }, { passive: true });
   els.messages.addEventListener("mousedown", letGoOfBottom);
+  // A file card's download: the text as written, or the file the engine
+  // makes from it. A failure says why on the button.
+  els.messages.addEventListener("click", async (e) => {
+    const button = e.target.closest(".file-card-download");
+    if (!button) return;
+    const card = button.closest(".file-card");
+    const f = fileStore.get(card?.dataset.file);
+    if (!f) return;
+    button.disabled = true;
+    button.textContent = "…";
+    try {
+      await downloadFile(f, card.querySelector(".file-card-as")?.value);
+      button.textContent = "Download";
+      button.title = "";
+    } catch (err) {
+      button.textContent = "Failed — retry";
+      button.title = err.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
   els.messages.addEventListener("touchstart", letGoOfBottom, { passive: true });
   document.addEventListener("keydown", (e) => {
     const typing = e.target instanceof HTMLElement && e.target.closest("textarea, input, select");
@@ -1285,7 +1411,12 @@
 
     try {
       const messagesToSend = [];
-      if (settings.system) messagesToSend.push({ role: "system", content: settings.system });
+      // One system message, at the start: many chat templates take no other.
+      const lastAsk = [...history].reverse().find((m) => m.role === "user");
+      const askText = typeof lastAsk?.content === "string" ? lastAsk.content : "";
+      const fileTurn = settings.files && wantsFile(askText);
+      const system = [settings.system, fileTurn ? FILE_INSTRUCTION : ""].filter(Boolean).join("\n\n");
+      if (system) messagesToSend.push({ role: "system", content: system });
       messagesToSend.push(...toApiMessages(history));
       // A conversation still carrying attachments goes to /api/chat (Ollama
       // NDJSON, `images: [base64]` on each message that has one — image and
@@ -1847,6 +1978,7 @@
     els.settingsSeed.value = settings.seed ?? "";
     els.settingsThink.checked = settings.think;
     els.settingsMath.checked = settings.math;
+    els.settingsFiles.checked = settings.files;
   }
 
   for (const s of sliders) {
@@ -1865,6 +1997,7 @@
     saveSettings();
   });
   els.settingsThink.addEventListener("change", () => { settings.think = els.settingsThink.checked; saveSettings(); });
+  els.settingsFiles.addEventListener("change", () => { settings.files = els.settingsFiles.checked; saveSettings(); });
   els.settingsMath.addEventListener("change", () => {
     settings.math = els.settingsMath.checked;
     saveSettings();

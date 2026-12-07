@@ -259,6 +259,71 @@ body {
   border: 0;
 }
 
+/* A file the model wrote: a card with a download (app.js, fileCard). */
+.file-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  margin: 8px 0;
+  padding: 10px 12px;
+  white-space: normal;
+}
+.file-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.file-card-name {
+  font-weight: 600;
+  word-break: break-all;
+}
+.file-card-meta {
+  color: var(--text-faint);
+  font-size: 12px;
+  flex: 1;
+}
+.file-card.writing .file-card-meta {
+  color: var(--warn);
+}
+.file-card-as {
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 13px;
+}
+.file-card-download {
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 4px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+.file-card-download:hover {
+  background: var(--accent);
+  color: var(--bg);
+}
+.file-card-download:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.file-card-source summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 12px;
+  margin-top: 6px;
+}
+.file-card-source pre {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre;
+}
+
 .msg-meta {
   font-size: 12px;
   color: var(--text-faint);

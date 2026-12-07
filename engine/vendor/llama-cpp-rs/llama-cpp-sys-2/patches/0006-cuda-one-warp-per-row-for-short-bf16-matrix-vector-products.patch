@@ -7,10 +7,10 @@ the new kernel gives each row to a warp (8 rows to a block), with no shared memo
 in a different order. GGML_CUDA_MMVF_SHORT_ROWS=0 restores the generic kernel.
 
 diff --git a/ggml/src/ggml-cuda/mmvf.cu b/ggml/src/ggml-cuda/mmvf.cu
-index dbc84c224..2b7c2812a 100644
+index 600c92a8f..59e9357da 100644
 --- a/ggml/src/ggml-cuda/mmvf.cu
 +++ b/ggml/src/ggml-cuda/mmvf.cu
-@@ -565,6 +565,78 @@ void launch_mul_mat_vec_f_cuda(
+@@ -573,6 +573,78 @@ void launch_mul_mat_vec_f_cuda(
      }
  }
  
@@ -49,13 +49,13 @@ index dbc84c224..2b7c2812a 100644
 +    return on;
 +}
 +
-+template <typename T>
++template <typename T, typename T_y>
 +static bool mul_mat_vec_f_try_short_rows(
-+        const T * x, const float * y, const int32_t * ids, const ggml_cuda_mm_fusion_args_device & fusion, float * dst,
++        const T * x, const T_y * y, const int32_t * ids, const ggml_cuda_mm_fusion_args_device & fusion, float * dst,
 +        const int64_t ncols, const int64_t nrows, const int64_t ncols_dst, const int64_t stride_row,
 +        const int64_t nchannels_x, const int64_t nchannels_dst, const int64_t nsamples_x, const int64_t nsamples_dst,
 +        cudaStream_t stream) {
-+    if constexpr (std::is_same_v<T, nv_bfloat16>) {
++    if constexpr (std::is_same_v<T, nv_bfloat16> && std::is_same_v<T_y, float>) {
 +        const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr;
 +        if (ids || has_fusion || ncols_dst != 1 || nchannels_x != 1 || nchannels_dst != 1 || nsamples_x != 1 || nsamples_dst != 1 ||
 +            nrows < 4096 || ncols % 64 != 0 || ncols > 512 || stride_row % 2 != 0 ||
@@ -86,14 +86,14 @@ index dbc84c224..2b7c2812a 100644
 +    }
 +}
 +
- template <typename T, typename type_acc>
+ template <typename T, typename type_acc, typename T_y>
  static void mul_mat_vec_f_cuda_switch_ncols_dst(
-         const T * x, const float * y, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst,
-@@ -577,6 +649,11 @@ static void mul_mat_vec_f_cuda_switch_ncols_dst(
+         const T * x, const T_y * y, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst,
+@@ -585,6 +657,11 @@ static void mul_mat_vec_f_cuda_switch_ncols_dst(
  
      const bool has_ids = ids != nullptr;
  
-+    if (mul_mat_vec_f_try_short_rows<T>(x, y, ids, fusion, dst, ncols, nrows, ncols_dst, stride_row,
++    if (mul_mat_vec_f_try_short_rows<T, T_y>(x, y, ids, fusion, dst, ncols, nrows, ncols_dst, stride_row,
 +                                        nchannels_x, nchannels_dst, nsamples_x, nsamples_dst, stream)) {
 +        return;
 +    }

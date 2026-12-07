@@ -47,16 +47,16 @@ def _check_dependencies() -> None:
     """Check that required GPU dependencies are available."""
     try:
         import torch
-    except ImportError:
+    except ImportError as e:
         raise RuntimeError(
             "PyTorch is required for pruning. Install with: pip install torch"
-        )
+        ) from e
     try:
         import transformers  # noqa: F401
-    except ImportError:
+    except ImportError as e:
         raise RuntimeError(
             "transformers is required for pruning. Install with: pip install transformers"
-        )
+        ) from e
     if not torch.cuda.is_available():
         raise RuntimeError(
             "CUDA GPU is required for pruning. No CUDA device found. "

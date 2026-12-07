@@ -234,6 +234,91 @@ not, before any stream opens, as Ollama answers its own full queue. It used
 to be a `200` whose only line was the error when streaming, and a `500`
 without.
 
+### Files from the chat: Excel, Word, CSV and more (new in 0.10.40)
+
+Ask the chat for a file ("make me an Excel sheet of...", "write it as a Word
+document") and the answer carries it as a card with a **Download** button.
+The model writes the file's content as text, in a fenced block whose info
+string is `file:` and the name (```` ```file:sales.xlsx ````), and works with
+any model, small ones included: no tool call is needed.
+
+| Extension | What the model writes in the block | Made by |
+|---|---|---|
+| `.xlsx` `.ods` | A Markdown table per sheet, each after a `## Sheet name` heading, or CSV | the engine |
+| `.docx` `.odt` `.pdf` | Markdown: headings, paragraphs, lists, tables, code, `**bold**`, `*italic*` | the engine |
+| `.pptx` `.odp` | Markdown, a slide per `#` or `##` heading (or between `---` lines), its points as a list | the engine |
+| `.csv` `.txt` `.md` `.json` `.html` `.svg`, source code | The file itself | the browser |
+
+In an Excel file numbers are written as numbers (`1200,50` and `1200.50`
+alike), values with leading zeros stay text (codes, postcodes), the first
+row is bold and frozen, and each column is as wide as its text. The Office
+and OpenDocument files are written by the engine itself, the PDF too, with
+the standard fonts every reader has (Helvetica, Courier): A4, tables with
+borders, page numbers. Those fonts cover the Latin alphabets of Western and
+Central Europe and `€`; a character outside them (Greek, Cyrillic, Chinese)
+comes out as `?` in a PDF, while the other formats keep every character.
+What models often put in titles has a stand-in in a PDF: `->` for an arrow,
+`>=` for `≥`, a space for a narrow space, `|` for the blocks of a bar drawn
+in text; an emoji is left out.
+
+#### The look and the slides' layouts
+
+The model chooses how the file looks; the engine draws it, and nothing the
+model writes is run. A front matter at the top of the block, every key
+optional, sets the look of the Office and OpenDocument files and of the PDF:
+
+```text
+---
+theme: dark
+color: #0B6E4F
+font: Georgia
+---
+```
+
+`theme` (`tema`) is `light` or `dark` (`chiaro`, `scuro`); `color`
+(`colore`) is the accent of titles, bands and table headers; `background`
+(`sfondo`) a slide colour (the theme and the background are for
+presentations; documents and sheets stay on white); `font` (`carattere`)
+a font name, which the reader's computer must have (a PDF only tells serif from sans: Times or
+Helvetica). Colours are `#RRGGBB`, `#RGB` or a name (`blue`, `verde`,
+`teal`...). Without a front matter the look is EuLLM's: EU blue, gold,
+Calibri. Text on the accent is light or dark by the accent's brightness.
+
+In a presentation, a line `layout: <name>` under a slide's heading draws
+that slide another way:
+
+| Layout | Names | The slide |
+|---|---|---|
+| Cover | `cover`, `copertina` | the accent all over, the title large, its lines under it (the first slide, unless it says otherwise) |
+| Section | `section`, `sezione` | a divider: the title large on the accent |
+| Columns | `columns`, `colonne` | up to three columns side by side, each after a `###` heading |
+| Number | `number`, `numero`, `kpi` | the first line as a large figure, the rest as its caption |
+| Quote | `quote`, `citazione` | the `>` line large and in italics, the next line as its source |
+| Bars | `bars`, `barre`, `grafico` | a bar chart of the slide's table: labels from its first column, values from its first column of numbers |
+
+The line may be a heading (`## layout: cover`), bold or in an HTML comment; a
+document leaves it out. A `number` slide whose title is the figure
+(`# 68%`), or a `quote` slide whose title is the quote, shows it in place of
+the title band.
+A slide without `layout:` is a title band and its points, tables under them.
+The layouts are drawn in PowerPoint files; an Impress file (`.odp`) takes the
+look but keeps the plain slide.
+
+The chat tells the model how to write a file only on the turns whose message
+asks for one (it names a format, "file", "Excel", "foglio", "download"...),
+since an instruction a question did not ask for has led small models astray.
+**Make files** in the chat's parameters turns it off.
+
+Other clients can make the same files: `POST /api/files/render?name=<file
+name>` with the text as the body answers the file, with its media type and a
+`Content-Disposition` for the download. Nothing is kept on the server; the
+text is limited to 4 MB.
+
+```bash
+printf '## Sales\n| Month | EUR |\n|---|---|\n| January | 1200 |\n' |
+  curl -s --data-binary @- -o sales.xlsx 'http://localhost:11434/api/files/render?name=sales.xlsx'
+```
+
 ### `max_tokens`/`num_predict` and `seed`: two defaults that silently diverged from Ollama
 
 A community report on a text-based tool-calling client (Cline, via the
@@ -1372,7 +1457,7 @@ Key features:
 - **GPU acceleration** — NVIDIA CUDA, Apple Metal, AMD ROCm and Vulkan; which build was tested on what, and by whom, is in [platforms](platforms.md)
 - **Ollama-compatible API** — same endpoints, same port
 - **OpenAI-compatible API** — works with Open WebUI, LangChain, n8n, any standard client
-- **Transparent web browsing** (`--web`) — put a URL in any message and the engine fetches the page, strips HTML, selects relevant content, and injects it into the prompt before inference. No function calling, no orchestrator, no model changes required — works with any GGUF model regardless of whether it supports tool use.
+- **Transparent web browsing** (`--web`) — put a URL in any message and the engine fetches the page, strips HTML, selects relevant content, and injects it into the prompt before inference. The page stays in the conversation: the turns after the link read it again (from memory for ten minutes, then fetched anew). No function calling, no orchestrator, no model changes required — works with any GGUF model regardless of whether it supports tool use.
 - **Built-in audit trail** for every answer and decision: who, when, which model, how many tokens, never the text
 - **Quantized KV cache** — standard llama.cpp Q4_0/Q5_0/Q5_1/Q8_0 KV types reduce memory ~2-4× at some quality cost (`--cache-type-k q8_0 --cache-type-v q4_0`). Keep the **key** cache at q8_0. A 4-bit key cache combined with flash attention (on by default) produces incoherent output — not gracefully degraded text, actual word salad — reproduced on Metal, x86 CPU and ARM CPU during [#140](https://github.com/eullm/eullm/issues/140). The engine raises the key cache to q8_0 for you and says so. Without flash attention (`--no-flash-attn`) q4_0 keys are just as broken, and since 0.10.10 are raised too; q4_1 keys there ran one answer in 18 to the token limit over 5,390 runs on qwen3-0.6b, and since 0.10.30 are raised as well. q5_0 is the smallest key cache that has held. Without flash attention the value cache is f16, since llama.cpp quantizes values only with flash attention. We also tested the experimental TurboQuant approach (see [Research](research.md))
 - **Daemon mode** (`--daemon`) — detaches into the background with PID file + log file, freeing the terminal; `kill $(cat /tmp/eullm.pid)` stops it gracefully. See [Run it as a daemon](#run-it-as-a-daemon-background-service)

@@ -207,6 +207,7 @@ pub fn api_routes() -> Router<S> {
         .route("/hf/search", get(hf_search))
         .route("/hf/repo", get(hf_repo))
         .route("/documents/extract", post(extract_document))
+        .route("/files/render", post(render_file))
 }
 
 /// `GET /api/hf/search?q=<text>&limit=<n>&sort=<order>` — search the
@@ -1387,9 +1388,14 @@ struct Collected {
 
 // ── Web content injection ────────────────────────────────────────────────────
 
-/// If web browsing is enabled and the last user message contains URLs,
-/// fetch each URL and inject the content as a system-style message
-/// prepended to the conversation (before the last user turn).
+/// If web browsing is enabled and a user message contains URLs, fetch each
+/// URL and inject the content as a system-style message before the last
+/// user turn. The links are those of the latest user message that has any,
+/// not only of the last one: a page read on one turn was gone on the next,
+/// and Qwen4-35B-A3B, seeing its own earlier summary of eullm.eu with no
+/// page behind it, told the user that summary had been made up and that it
+/// could not browse (05-12-2026). Pages are kept a few minutes
+/// ([`tools::fetch_url`]), so the turns after a link do not fetch it again.
 ///
 /// Returns a new messages Vec with injected content, or the original unchanged.
 async fn inject_web_content(
@@ -1410,25 +1416,26 @@ async fn inject_web_content(
         ctx_size
     };
 
-    // Find last user message
-    let last_user_idx = messages
-        .iter()
-        .rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"));
-    let idx = match last_user_idx {
-        Some(i) => i,
-        None => return messages,
-    };
-
-    let user_text = messages[idx]
-        .get("content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let urls = tools::extract_urls(&user_text);
-    if urls.is_empty() {
+    let Some((idx, linked)) = linked_message(&messages) else {
         return messages;
-    }
+    };
+    let text_of = |i: usize| {
+        messages[i]
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let linked_text = text_of(linked);
+    let urls = tools::extract_urls(&linked_text);
+    let earlier = linked != idx;
+    // What the user asks now picks the passages of a long page, and the
+    // message that linked it says what the page was for.
+    let user_text = if earlier {
+        format!("{}\n{linked_text}", text_of(idx))
+    } else {
+        linked_text
+    };
 
     // Estimate prompt chars already used (rough: all messages joined)
     let existing_chars: usize = messages
@@ -1447,10 +1454,13 @@ async fn inject_web_content(
             .await
         {
             Ok((content, truncated)) => {
-                let note = if truncated {
-                    " [content truncated to fit context]"
-                } else {
-                    ""
+                let note = match (earlier, truncated) {
+                    (true, true) => {
+                        ", linked earlier in this conversation, truncated to fit context"
+                    }
+                    (true, false) => ", linked earlier in this conversation",
+                    (false, true) => " [content truncated to fit context]",
+                    (false, false) => "",
                 };
                 injections.push(format!("[Web content from {url}{note}]\n\n{content}"));
                 tracing::info!(
@@ -1491,6 +1501,21 @@ source URL when answering.\n\n---\n\n";
     });
     messages.insert(idx, web_message);
     messages
+}
+
+/// The last user message's index, and that of the latest user message
+/// with a link in it (the same one when the last has links); `None` when
+/// there is no user message or no user message links a page.
+fn linked_message(messages: &[Value]) -> Option<(usize, usize)> {
+    let is_user = |m: &Value| m.get("role").and_then(|v| v.as_str()) == Some("user");
+    let last = messages.iter().rposition(is_user)?;
+    let linked = messages[..=last].iter().rposition(|m| {
+        is_user(m)
+            && m.get("content")
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| !tools::extract_urls(t).is_empty())
+    })?;
+    Some((last, linked))
 }
 
 // ── Documents attached in the chat ───────────────────────────────────────────
@@ -1567,6 +1592,82 @@ async fn extract_document(
             Err((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": e }))))
         }
     }
+}
+
+/// `POST /api/files/render?name=<file name>`, the file's content as text in
+/// the body: the file, made in the format its name's extension says, for
+/// the chat to offer as a download (an answer's ```` ```file:<name> ```` block).
+/// EuLLM's own endpoint; nothing is kept on the server. See `tools::files`
+/// for the formats and how each is written as text.
+async fn render_file(
+    Query(q): Query<ExtractQuery>,
+    body: axum::body::Bytes,
+) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
+    let name = q.name.unwrap_or_default();
+    let refuse = |status: StatusCode, error: String| (status, Json(json!({ "error": error })));
+    if body.len() > tools::files::MAX_SOURCE_BYTES {
+        return Err(refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "the content is {} KB; the largest accepted is {} KB",
+                body.len() / 1024,
+                tools::files::MAX_SOURCE_BYTES / 1024
+            ),
+        ));
+    }
+    let source = String::from_utf8(body.to_vec()).map_err(|_| {
+        refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the content is not UTF-8 text".into(),
+        )
+    })?;
+    let file_name = name.clone();
+    let rendered = tokio::task::spawn_blocking(move || tools::files::render(&file_name, &source))
+        .await
+        .map_err(|e| {
+            refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the file could not be made: {e}"),
+            )
+        })?
+        .map_err(|e| refuse(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    tracing::info!(
+        "File made: {} ({} KB)",
+        rendered.mime,
+        rendered.bytes.len() / 1024
+    );
+    axum::response::Response::builder()
+        .header(header::CONTENT_TYPE, rendered.mime)
+        .header(header::CONTENT_DISPOSITION, content_disposition(&name))
+        .body(Body::from(rendered.bytes))
+        .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+/// `Content-Disposition` for a download named `name`: an ASCII fallback, and
+/// the name itself percent-encoded in `filename*` (RFC 6266).
+fn content_disposition(name: &str) -> String {
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let ascii: String = leaf
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = leaf
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
 /// The text of a message's `content`: a string, or OpenAI's array of parts.
@@ -5290,6 +5391,30 @@ fn format_done_event(
 mod api_chat_tools_tests {
     use super::*;
     use crate::inference::{ParsedChatMessage, ParsedToolCall};
+
+    /// A page linked on an earlier turn is read again on the turns after
+    /// it; the latest message with links wins, and no link means no fetch.
+    #[test]
+    fn the_latest_linked_message_is_found_on_later_turns() {
+        let user = |t: &str| json!({"role": "user", "content": t});
+        let assistant = |t: &str| json!({"role": "assistant", "content": t});
+        let chat = vec![
+            json!({"role": "system", "content": "https://not.a.user.message.example"}),
+            user("leggi https://www.eullm.eu"),
+            assistant("Ho letto https://other.example"),
+            user("ora fammi una presentazione"),
+        ];
+        assert_eq!(linked_message(&chat), Some((3, 1)));
+        let mut newer = chat.clone();
+        newer.push(assistant("ecco"));
+        newer.push(user("e https://example.org?"));
+        assert_eq!(linked_message(&newer), Some((5, 5)));
+        assert_eq!(
+            linked_message(&[user("ciao"), assistant("https://x.example")]),
+            None
+        );
+        assert_eq!(linked_message(&[]), None);
+    }
 
     /// The events of an SSE stream come out whole, whichever way the reads
     /// cut them, a character of several bytes included; `[DONE]` stays out.
