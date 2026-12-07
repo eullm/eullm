@@ -15,7 +15,7 @@
 #
 #   students  4B  jpn17 (Qwen3.5-4B line)       on k8: is k8-jpn17 there? used whole
 #             8B  r2l (Ministral 8B line)       r2l-k850 exists: the matrix's anchor
-#             9B  jp2-q35-9b (Qwen3.5-9B line)  new
+#             9B  left out: its trained chain cannot be merged again
 #   size      8B with LoRA rank 32 and 256 instead of the default sizing (about
 #             150 for the 0.41B parameters of the n-gram table it matches)
 #   (the 30B joins when A1 has answered whether it reads at all)
@@ -34,20 +34,10 @@ K8=$(python3 -c "import json,sys; print(\" \".join(json.load(open(sys.argv[1], e
 ls $K8 >/dev/null || { echo "!! a k8 file is missing"; exit 1; }
 echo "k8: $(echo "$K8" | wc -w) files"
 
-# 9B: knowledge on jp2-q35-9b (merged again first if the scratch removed it)
-S9=$G/jp2-q35-9b/merged
-a=$(after_pkg jp2-q35-9b)
-# packaged under an older name, or never: merged again from its adapter and start
-[ -e "$S9/config.json" ] || [ -n "$a" ] || a=$(remerge jp2-q35-9b)
-# it also teaches the 9B's OPD, days later: a round with no GGUF whose start
-# it is keeps the scratch's cleanup (prune_merged) off its merged weights
-mkdir -p "$G/keep-jp2-q35-9b" && readlink -f "$S9" > "$G/keep-jp2-q35-9b/start"
-if [ -e "$S9/config.json" ] || [ -n "$a" ]; then
-    k=$(KN_AFTER=$a knowledge k8-q9 "$S9" 30 "$K8" "--epochs 3 --lr 1e-4")
-    recipe q9-k850 "$A/k8-q9/adapter" "$S9" "$P7" "$S9" 200 "$k"
-else
-    echo "!! 9B: no jp2-q35-9b weights and nothing to merge them from"
-fi
+# 9B: left out. The trained 9B chain (jg, jp, jp2-q35-9b, October) kept
+# neither its merged weights nor the start of each round, so it cannot be
+# merged again; only the untrained Qwen3.5-9B is there, not a peer of the
+# trained 4B and 8B (2026-12-07).
 
 # 4B: jpn17 on the same corpus
 if [ -d "$A/k8-jpn17" ]; then k=""; else k=$(knowledge k8-jpn17 "$S4" 30 "$K8" "--epochs 3 --lr 1e-4"); fi
