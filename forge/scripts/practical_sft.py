@@ -35,6 +35,7 @@ import json
 import sys
 import time
 import urllib.request
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
@@ -61,6 +62,16 @@ def read_jsonl(path: Path) -> list[dict]:
         return []
     with path.open(encoding="utf-8") as f:
         return [json.loads(x) for x in f if x.strip()]
+
+
+def in_shard(row_id: str, shard: str) -> bool:
+    """Whether ``row_id`` falls in ``shard`` ("K/N", K from 0): the same row in
+    the same shard on every machine and every run, so N chains split the
+    questions without overlapping. An empty shard keeps every row."""
+    if not shard:
+        return True
+    k, n = (int(x) for x in shard.split("/"))
+    return zlib.crc32(str(row_id).encode("utf-8")) % n == k
 
 
 def user_text(row: dict) -> str:
@@ -137,11 +148,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--teacher", default="", help="name recorded in every pair")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--stop-after", type=float, default=0, help="seconds, then stop cleanly")
+    ap.add_argument("--shard", default="", help="K/N: only the questions of shard K of N, "
+                    "so N chains share the work without overlap")
+    ap.add_argument("--done-from", nargs="*", type=Path, default=[],
+                    help="other attempt logs whose questions are done (a run split later)")
     a = ap.parse_args(argv)
 
-    rows = [r for p in a.prompts for r in read_jsonl(p) if r.get("tipo") in JUDGED]
+    rows = [r for p in a.prompts for r in read_jsonl(p)
+            if r.get("tipo") in JUDGED and in_shard(r.get("id"), a.shard)]
     log_path = a.out.with_suffix(".log.jsonl")
-    done = {r.get("id") for r in read_jsonl(log_path)}
+    done = {r.get("id") for lp in [log_path, *a.done_from] for r in read_jsonl(lp)}
     todo = [r for r in rows if r.get("id") not in done]
     if a.limit:
         todo = todo[:max(0, a.limit - len(done))]

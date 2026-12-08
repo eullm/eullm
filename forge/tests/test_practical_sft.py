@@ -40,3 +40,26 @@ def test_nothing_is_kept_without_a_correct_grade_and_errors_are_missing_answers(
     assert out["pair"] is None and out["log"]["grades"] == [None, None]
     out = ps.process(ROW, lambda m: "art. 317", lambda *a: 0.5, n=1)
     assert out["pair"] is None and out["log"]["kept"] is False
+
+
+def test_shards_split_the_questions_without_overlap():
+    ids = [f"norm-pratica-{i}" for i in range(300)]
+    parts = [{i for i in ids if ps.in_shard(i, f"{k}/3")} for k in range(3)]
+    assert set().union(*parts) == set(ids)
+    assert sum(len(p) for p in parts) == len(ids)          # each in exactly one
+    assert all(len(p) > 50 for p in parts)                 # and roughly even
+    assert all(ps.in_shard(i, "") for i in ids)
+
+
+def test_a_shard_skips_what_the_old_run_did(tmp_path, capsys):
+    import json
+    prompts = tmp_path / "p.jsonl"
+    rows = [{"id": f"q{i}", "tipo": "pratica"} for i in range(40)]
+    prompts.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    old_log = tmp_path / "old.log.jsonl"
+    old_log.write_text("".join(json.dumps({"id": r["id"]}) + "\n" for r in rows),
+                       encoding="utf-8")
+    # every question done by the old run: nothing to do, no server started
+    assert ps.main(["--prompts", str(prompts), "--out", str(tmp_path / "s1.jsonl"),
+                    "--shard", "1/3", "--done-from", str(old_log)]) == 0
+    assert "0 to do" in capsys.readouterr().out
