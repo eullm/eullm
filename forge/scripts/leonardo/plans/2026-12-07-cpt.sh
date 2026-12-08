@@ -6,8 +6,11 @@
 #
 #   cd $WORK/eullm && git pull -q && bash forge/scripts/leonardo/plans/2026-12-07-cpt.sh
 #
-# 0  smoke test: ten steps of r2l on one node in the debug QOS, checkpoint
-#    and final save included; the real runs start only after it succeeds
+# 0  smoke test: ten steps of r2l in the debug QOS, checkpoint and final
+#    save included; since 2026-12-08 in two jobs, the first stopping after
+#    one step as a link does, the second resuming from its checkpoint (the
+#    resume was not tested, and the 8B's second link died on it). The real
+#    runs start only after both succeed
 # 1  8B: r2l (Ministral 3 8B with its open-book training), three GPUs of a
 #    node, 16 links (the whole-node chain of 12-07 had no planned start
 #    after 14 hours, and is cancelled here with what waits on it)
@@ -27,24 +30,24 @@ M14=$WORK/models/Ministral-3-14B-Instruct-2512
 C=$WORK/eullm_runs/cpt; mkdir -p "$C"
 [ -n "$D10" ] && [ -s "$RP" ] || { echo "!! corpus or replay file missing"; exit 1; }
 
-# 0. la prova
+# 0. la prova: un passo, salvataggio, poi la ripresa fino a dieci
 s=""
-if [ ! -e "$C/smoke-r2l/DONE" ]; then
-    if queued eullm-cpt-smoke; then s=$(squeue --me -h -n eullm-cpt-smoke -o %i | tail -1)
+if [ ! -e "$C/smoke2-r2l/DONE" ]; then
+    if queued eullm-cpt-smoke2b; then s=$(squeue --me -h -n eullm-cpt-smoke2b -o %i | tail -1)
     else
-        s=$(CPT_MODEL=$R CPT_OUT=$C/smoke-r2l CPT_DATA="$D10" CPT_REPLAY=$RP \
-            CPT_ARGS="--max-steps 10 --save-steps 5" \
-            sbatch --parsable --qos=boost_qos_dbg -t 00:30:00 -J eullm-cpt-smoke "$L/sbatch_cpt_full.slurm")
+        sa=$(CPT_MODEL=$R CPT_OUT=$C/smoke2-r2l CPT_DATA="$D10" CPT_REPLAY=$RP \
+            CPT_ARGS="--max-steps 10 --save-steps 100 --stop-after 1" \
+            sbatch --parsable --qos=boost_qos_dbg -t 00:30:00 -J eullm-cpt-smoke2a "$L/sbatch_cpt_full.slurm")
+        s=$(CPT_MODEL=$R CPT_OUT=$C/smoke2-r2l CPT_DATA="$D10" CPT_REPLAY=$RP \
+            CPT_ARGS="--max-steps 10 --save-steps 100" \
+            sbatch --parsable --qos=boost_qos_dbg -t 00:30:00 -d "afterok:$sa" -J eullm-cpt-smoke2b "$L/sbatch_cpt_full.slurm")
     fi
-    echo "smoke test: $s"
+    echo "smoke test, stop and resume: $s"
 fi
-# a chain queued in another shape than asked, cancelled with every job that
-# waits on it (its packaging, its exams, the closed book), so that it is
-# submitted again below in the new shape
-reshape() {  # name gres
-    local n=$1 want=$2 ids dep j
-    squeue --me -h -n "eullm-cpt-$n" -o %b | grep -q . || return 0
-    squeue --me -h -n "eullm-cpt-$n" -o %b | grep -qv "$want" || return 0
+# a chain cancelled with every job that waits on it (its packaging, its
+# exams, the closed book), so that it is submitted again below
+cancel_chain() {  # name: the chain and every job that waits on it
+    local n=$1 ids dep j
     ids=$(squeue --me -h -n "eullm-cpt-$n,eullm-package-cpt-$n,eullm-exam-cpt-$n" -o %i | tr "\n" " ")
     # and what waits on those, down to the judges of the exams
     for _ in 1 2 3; do
@@ -55,9 +58,25 @@ reshape() {  # name gres
         ids=$(echo $ids | tr " " "\n" | sort -u | tr "\n" " ")
     done
     # shellcheck disable=SC2086
-    scancel $ids && echo "$n: chain in the old shape cancelled ($(echo $ids | wc -w) jobs)"
+    [ -n "$(echo $ids)" ] || return 0
+    # shellcheck disable=SC2086
+    scancel $ids && echo "$n: chain cancelled ($(echo $ids | wc -w) jobs)"
     for _ in $(seq 12); do queued "eullm-cpt-$n" || break; sleep 5; done
 }
+reshape() {  # name gres: a chain queued in another shape than asked
+    squeue --me -h -n "eullm-cpt-$1" -o %b | grep -q . || return 0
+    squeue --me -h -n "eullm-cpt-$1" -o %b | grep -qv "$2" || return 0
+    cancel_chain "$1"
+}
+# a run whose checkpoints predate the frozen vision tower (2026-12-08) cannot
+# resume from them: its chain is cancelled and it starts again from step 0
+fresh() {  # name
+    [ -e "$C/$1/frozen-v2" ] && return 0
+    cancel_chain "$1"
+    [ -d "$C/$1/ckpt" ] && rm -rf "$C/$1/ckpt" && echo "$1: old checkpoints removed"
+    mkdir -p "$C/$1" && touch "$C/$1/frozen-v2"
+}
+fresh r2l-k10
 reshape r2l-k10 "gpu:3"
 reshape m14-k10 "gpu:3"
 

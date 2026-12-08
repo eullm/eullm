@@ -1826,3 +1826,15 @@ recipe (OPD included) applies to it unchanged.
 the four epochs, about 22 hours of training, 13-14 two-hour links of the
 16 queued. The 14B moves to three GPUs on each of two nodes as well
 (about 41 GiB a GPU): its two whole nodes had no planned start either.
+
+**The 8B's second link could not resume** (2026-12-08, job 66683136, after
+the first had trained 779 steps in 1 h 49): `Missing key in checkpoint
+state_dict: optimizer.state.model.vision_tower.patch_conv.weight.step`.
+Ministral 3's vision tower was trainable but text never reaches it, so it
+had no gradient and AdamW kept no state for it; the checkpoint was saved
+without that state and the resume asked for it. The smoke test had checked
+a save, never a resume. Now the parts text never reaches are frozen (out of
+the optimizer, kept in bf16), the smoke test runs as two jobs, one stopping
+after a step as a link does and one resuming from its checkpoint, and the
+8B starts again from step 0 behind it: the 779 steps (about 5.5 GPU-hours)
+are lost, since checkpoints of the old layout may not load into the new.
