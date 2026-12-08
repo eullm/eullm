@@ -1766,3 +1766,38 @@ it), 1.2 TB base models. Mistral Large 4's GGUF (564 GB, closed on
 Leonardo in section 31) was removed from `$WORK` and Mistral Small 4's
 (118 GB) from the scratch, both downloadable again: `$WORK` back to 732 GB
 free. With the chains queued, 43 GPUs ran and 852 waited.
+
+## 35. 2026-12-08: the 14B candidates untrained, and the first reasoning pairs
+
+**The bases as they are** (no training of ours; rubric v3, devbig of 472
+and practical dev of 145, correct answers; r2l is the trained 8B of
+October, from Ministral-3-8B):
+
+| | devbig | no note | practical |
+|---|---:|---:|---:|
+| r2l (trained 8B) | 449 | 442 | 87 |
+| Gemma 4 12B-it (base-g12) | 433 | 401 | 69 |
+| Ministral-3-14B-Instruct (base-m14) | 420 | 405 | 46 |
+| Qwen3-14B (base-q14) | 415 | 403 | 70 |
+| Phi-4 (base-phi4) | 400 | 385 | -- |
+| Ministral-3-8B-Instruct (base-m8, r2l's base) | 381 | 374 | 66 |
+
+Against r2l every base is worse, as expected of models with none of our
+training; the measure is the start. On the statute exam every 12-14B
+starts 34-52 answers above the 8B r2l was made from (training took that
+8B from 381 to 449), so a trained 12-14B has room above r2l. On the
+practical exam only Gemma 12B and Qwen3-14B start above the 8B base, and
+Ministral 14B's 46 is read before it is believed (section on graders:
+a number decides nothing until the answers are read). The closed book
+of the bases was not found under its labels and is looked for next.
+
+**The reasoning pairs** (practical_sft.py, Gemma 4 31B solving, the exam
+judge keeping the answers graded right): A, October's practical prompts,
+367 kept of 552 (66%); C, Gemma's new questions, 726 kept of 1,263
+done (57%), 1,648 still to do. 1,093 pairs so far.
+
+**The 8B CPT moves to three GPUs.** Its whole-node chain had no planned
+start 14 hours after submission. Over three GPUs an 8B with AdamW is
+about 42 GiB a GPU (32 measured over four), the shape that starts within
+the hour; 16 links instead of 12, since three GPUs do three quarters of
+the work a link. The 14B keeps two whole nodes.
