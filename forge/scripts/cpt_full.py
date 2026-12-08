@@ -87,6 +87,28 @@ def layer_classes(model) -> list[str]:
     return seen
 
 
+#: parts of an image-text model that text alone never reaches
+NOT_TEXT = ("vision_tower", "multi_modal_projector", "vision_model", "embed_vision",
+            "audio_tower", "embed_audio")
+
+
+def freeze_not_text(model) -> int:
+    """Freeze the parameters text training never reaches; their number.
+
+    Trainable, they get no gradient, so AdamW keeps no state for them; the
+    checkpoint is saved without it, and resuming asks for it: the second link
+    of the 8B's CPT died on ``optimizer.state.model.vision_tower.patch_conv.
+    weight.step`` (2026-12-08). Frozen, they stay out of the optimizer and in
+    bf16 (FSDP2 asks one dtype of the trainable parameters of a unit only).
+    """
+    n = 0
+    for name, p in model.named_parameters():
+        if any(f".{k}." in f".{name}." for k in NOT_TEXT) and p.requires_grad:
+            p.requires_grad_(False)
+            n += p.numel()
+    return n
+
+
 def wrapped_share(model, classes: list[str]) -> float:
     """The share of the model's parameters inside a module of ``classes``."""
     total = sum(p.numel() for p in model.parameters())
@@ -156,6 +178,9 @@ def main(argv: list[str] | None = None) -> int:
             return {"input_ids": ids, "labels": ids.clone()}
 
     model = load_text_model(a.model, dtype=torch.bfloat16)
+    frozen = freeze_not_text(model)
+    if rank == 0 and frozen:
+        print(f"[cpt] {frozen / 1e6:,.0f}M parameters outside the text model frozen", flush=True)
     layers = layer_classes(model)
     share = wrapped_share(model, layers)
     # the embeddings and the head are the rest; under 70% a stack is missing

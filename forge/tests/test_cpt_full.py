@@ -62,3 +62,30 @@ def test_every_stack_of_layers_is_wrapped_the_language_model_too():
     assert cf.layer_classes(m) == ["VisionLayer", "DecoderLayer"]
     assert cf.wrapped_share(m, cf.layer_classes(m)) > 0.9
     assert cf.wrapped_share(m, ["VisionLayer"]) < 0.1     # the smoke test's wrapping
+
+
+def test_the_parts_text_never_reaches_are_frozen():
+    # trainable without a gradient, they had no optimizer state, and the
+    # second link of the 8B could not resume (2026-12-08)
+    torch = __import__("pytest").importorskip("torch")
+    nn = torch.nn
+
+    class Inner(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.vision_tower = nn.Linear(4, 4)
+            self.multi_modal_projector = nn.Linear(4, 4)
+            self.language_model = nn.Linear(4, 4)
+
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = Inner()
+            self.lm_head = nn.Linear(4, 4)
+
+    m = Model()
+    assert cf.freeze_not_text(m) == 40
+    trainable = {n for n, p in m.named_parameters() if p.requires_grad}
+    assert trainable == {"model.language_model.weight", "model.language_model.bias",
+                         "lm_head.weight", "lm_head.bias"}
+    assert cf.freeze_not_text(m) == 0                       # once is enough
