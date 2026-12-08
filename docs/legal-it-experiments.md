@@ -1731,3 +1731,38 @@ Playground's scratch still holds merged models of September and October.
 The starting models the plans use (r2l, jpn17) are not round directories,
 so the cleanup never removes them, and the Playground's scratch has a
 second copy of each.
+
+## 34. 2026-12-07: full-weight CPT, the smoke test, and the space it needs
+
+The PI's aim of the day is a model that knows the statutes by heart and
+reasons like a lawyer or a judge: an 8B, or a 14B if the 8B cannot. The
+LoRA knowledge step took the closed book from about 215 to 304 of 716, and
+more epochs of it cost the open book (section 32). Every weight is the next
+step: `cpt_full.py`, continued pretraining over FSDP on D10 (the verified
+Qwen rows and all eight Gemma samples, clean), four epochs at lr 1e-5, with
+30% of the open-book pairs rendered as text mixed into every epoch so the
+way of answering is kept. Plan `2026-12-07-cpt.sh`: r2l on one node
+(`cpt-r2l-k10`, 12 links), Ministral-3-14B-Instruct on two (`cpt-m14-k10`,
+16 links), each converted and examined when its chain ends.
+
+**The smoke test failed twice before it passed.** First on `warmup_ratio`,
+which transformers 5 no longer has. Then out of memory on all four GPUs
+(62 GB each): the script wrapped the first `layers.0` it found, and in
+Ministral 3, an image-text model, that is the vision tower's. The whole
+language model stayed one FSDP unit, gathered on every GPU. Every stack of
+layers is now wrapped, and a run with under 70% of its weights in wrapped
+layers stops before training. The third smoke test (job 66616290, ten
+steps on one node) passed: 88% of the weights wrapped, **peak memory 32 GiB
+of 63** at the first step, checkpoints and the final save written (the
+merged 8B is 34 GB, fp32). Its 3,123 tokens a second include three saves
+in ten steps; the first link of the 8B gives the real speed.
+
+**Space.** A checkpoint of the 8B with AdamW's state is 97 GB, and two
+exist for a moment at each save. `$WORK` was at 5.0 of 5.0 TB: 1.8 TB is
+`archive-1147` (the Playground's `$WORK` and fast scratch, each 1 TB,
+copied on 24-25 October), 696 GB `playground-1147` (its heavy weights,
+copied on 28 November, so it overlaps the archive without being a copy of
+it), 1.2 TB base models. Mistral Large 4's GGUF (564 GB, closed on
+Leonardo in section 31) was removed from `$WORK` and Mistral Small 4's
+(118 GB) from the scratch, both downloadable again: `$WORK` back to 732 GB
+free. With the chains queued, 43 GPUs ran and 852 waited.
