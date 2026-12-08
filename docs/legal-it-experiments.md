@@ -1846,3 +1846,9 @@ steps. Its checkpoint has the old layout too, and the 14B restarts from
 step 0 behind the same smoke test (about 11 GPU-hours lost). Its loss read
 0.26 at step 400 where the 8B's read 0.71 at step 120; to be looked at
 when both have run longer, before reading anything into it.
+
+**The reasoning pairs split over six chains** (plan `2026-12-08-psft-
+shards.sh`): with 15 GPUs running, the questions A and C have left (1,648
+each) go to three chains apiece (`practical_sft.py --shard K/3`, skipping
+what the single chains did), so the pairs are ready when the CPT ends
+instead of a day after it.
