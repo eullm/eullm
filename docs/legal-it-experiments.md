@@ -1852,3 +1852,11 @@ shards.sh`): with 15 GPUs running, the questions A and C have left (1,648
 each) go to three chains apiece (`practical_sft.py --shard K/3`, skipping
 what the single chains did), so the pairs are ready when the CPT ends
 instead of a day after it.
+
+**Correction, the same evening.** A and C had nothing left: their prompt
+files hold 552 and 1,263 practical questions (the judge prompts are mixed
+in first, and only the practical ones are asked), every one already asked.
+The 1,648 "left" were lines of the files, not questions. The six shard
+chains are cancelled; new questions from seeds 3 and 4 (plan
+`2026-12-08-psft-more.sh`), each solved by three shard chains, give the
+next pairs.
