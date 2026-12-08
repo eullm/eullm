@@ -158,6 +158,12 @@ seems to change (`docs/cineca/fastlane-plan.md`, "Il primo giorno").
    between 06:05 and 06:54. So multi-node work submitted in the evening runs
    the next morning, and on a day like that 3-GPU links can be longer than
    2 h; `docs/cineca/fastlane-infrastruttura.md` keeps the series.
+   On 7-8 December even the night was not enough: whole-node CPT chains
+   (1 and 2 nodes, 2 h links) had no planned start after 14 hours while
+   3-GPU jobs started in minutes. **A whole node is not a shape to plan
+   on**: a job that needs more than three GPUs' memory spreads over three
+   GPUs of two nodes (`sbatch_cpt_full.slurm -N 2`), or keeps its optimizer
+   state on the node's memory, and asks for whole nodes only as an option.
 2. **Three GPUs, 24 cores, 340 GB — all three numbers — for a part of a
    node.** Four GPUs or 32 cores make the job exclusive: ask for that only
    when the whole node is meant (rule 1), never by accident through the
