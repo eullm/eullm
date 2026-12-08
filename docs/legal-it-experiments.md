@@ -1838,3 +1838,11 @@ the optimizer, kept in bf16), the smoke test runs as two jobs, one stopping
 after a step as a link does and one resuming from its checkpoint, and the
 8B starts again from step 0 behind it: the 779 steps (about 5.5 GPU-hours)
 are lost, since checkpoints of the old layout may not load into the new.
+
+The 14B's first link had started meanwhile, on three GPUs of two nodes
+(job 66687100, lrdn0856 and lrdn1220): 423 steps in 1 h 49, 14.4 s a step
+of 48 rows, about 6,800 tokens a second, so about 20 hours for its 5,136
+steps. Its checkpoint has the old layout too, and the 14B restarts from
+step 0 behind the same smoke test (about 11 GPU-hours lost). Its loss read
+0.26 at step 400 where the 8B's read 0.71 at step 120; to be looked at
+when both have run longer, before reading anything into it.

@@ -77,6 +77,7 @@ fresh() {  # name
     mkdir -p "$C/$1" && touch "$C/$1/frozen-v2"
 }
 fresh r2l-k10
+fresh m14-k10
 reshape r2l-k10 "gpu:3"
 reshape m14-k10 "gpu:3"
 
