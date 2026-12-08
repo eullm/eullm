@@ -19,8 +19,8 @@ context-faithfulness.md).
 
 FSDP full sharding over every GPU of the job (the Trainer's ``fsdp``), each
 decoder layer a unit, activation checkpointing, bf16. A 14B with AdamW is
-about 220 GB of state: two nodes, or one node for an 8B. The corpus is
-tokenised and packed once (ngram_train.py's reader and packer, cached in
+about 220 GB of state: two whole nodes; an 8B fits three GPUs of one. The
+corpus is tokenised and packed once (ngram_train.py's reader and packer, cached in
 ``--out``). Checkpoints every ``--save-steps``; a link stops cleanly at
 ``--stop-after`` seconds and the next resumes from the last checkpoint.
 At the end the whole model is written to ``<out>/merged``, a model like any
