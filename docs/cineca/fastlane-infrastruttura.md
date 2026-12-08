@@ -184,6 +184,33 @@ su messaggi da 1 GiB:
 Da 4 nodi in su la banda resta a ~48 GB/s, quella delle schede di rete di
 un nodo: aggiungere nodi non la peggiora.
 
+## 7-8 dicembre 2026: i nodi interi non partono
+
+Per l'addestramento di tutti i pesi (la CPT, `cpt_full.py`) avevamo chiesto
+nodi interi: uno per l'8B, due per il 14B. **Dopo 14 ore in coda nessuno dei
+due aveva una partenza prevista** (`squeue --start`: N/A, motivo
+`Priority`), mentre i lavori da 3 GPU partivano in pochi minuti e ne
+avevamo 43 in esecuzione. È la stessa cosa vista il 4 novembre (regola 1 di
+`forge/CLAUDE.md`), ma questa volta anche la notte non è bastata: la sera
+del 4 novembre i nodi interi erano partiti dopo 9,5-10 ore, ora dopo 14 non
+avevano nemmeno una data.
+
+In pratica, su Leonardo il nodo intero è quasi mai utilizzabile per un
+lavoro che deve partire in giornata. Quello che abbiamo fatto:
+* **l'8B su 3 GPU di un nodo** (8-12-2026): lo stato dell'ottimizzatore
+  diviso su tre schede invece di quattro, circa 42 GiB per scheda su 64. È
+  partito subito: 7,7 secondi a passo, circa 6.400 token al secondo, un
+  quarto più lento del nodo intero, ma in corsa invece che in coda;
+* **il 14B su 3 GPU di due nodi**, circa 41 GiB per scheda. Lavori su più
+  nodi da 3 GPU non li avevamo mai provati: dopo l'invio, partenza prevista
+  N/A anche per loro. Se non partono, il 14B va su un solo nodo da 3 GPU
+  con lo stato dell'ottimizzatore nella memoria del nodo, più lento ma
+  nella forma che parte.
+
+Il costo: le 14 ore di attesa, e una prova in più per lavoro (la forma da
+3 GPU va verificata a parte). Il nodo intero resta in `sbatch_cpt_full.slurm`
+come opzione sulla riga di comando, non più come forma predefinita.
+
 ## Cosa ci è costato
 
 Da tenere aggiornato con `sacct` e con le serie sopra:
@@ -196,3 +223,5 @@ Da tenere aggiornato con `sacct` e con le serie sopra:
 * dal 1/12, i pacchetti finiti su una GPU perché la coda seriale era piena
   (`sacct` sui lavori `eullm-package-*` in `boost_usr_prod`), circa un'ora GPU
   l'uno.
+* dal 7/12, le attese dei nodi interi: 14 ore senza partenza prevista per la
+  CPT dell'8B e del 14B, poi spostate su 3 GPU per nodo.
