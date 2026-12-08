@@ -11,7 +11,8 @@
 # 1  8B: r2l (Ministral 3 8B with its open-book training), three GPUs of a
 #    node, 16 links (the whole-node chain of 12-07 had no planned start
 #    after 14 hours, and is cancelled here with what waits on it)
-# 2  14B: Ministral-3-14B-Instruct, two whole nodes
+# 2  14B: Ministral-3-14B-Instruct, three GPUs on each of two nodes (about
+#    41 GiB a GPU; two whole nodes had no planned start either, 2026-12-08)
 # Each is converted to GGUF and examined (lanes.sh baseline) when its chain
 # ends: closed book first of all, the measure of "by heart".
 #
@@ -58,6 +59,7 @@ reshape() {  # name gres
     for _ in $(seq 12); do queued "eullm-cpt-$n" || break; sleep 5; done
 }
 reshape r2l-k10 "gpu:3"
+reshape m14-k10 "gpu:3"
 
 run() {  # name model links sbatch-shape...
     local n=$1 m=$2 links=$3 last; shift 3
@@ -76,6 +78,6 @@ run() {  # name model links sbatch-shape...
 }
 run r2l-k10 "$R" 16
 if [ -f "$M14/config.json" ]; then
-    run m14-k10 "$M14" 16 -N 2 --gres=gpu:4 -c 32 --mem=480G --exclusive
+    run m14-k10 "$M14" 16 -N 2
 else echo "!! no Ministral-3-14B at $M14 yet"; fi
 squeue --me -h -o "%j %D" | sed "s/-[0-9]* / /" | grep -E "cpt" | sort | uniq -c

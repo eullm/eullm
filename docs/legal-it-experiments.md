@@ -1801,3 +1801,28 @@ start 14 hours after submission. Over three GPUs an 8B with AdamW is
 about 42 GiB a GPU (32 measured over four), the shape that starts within
 the hour; 16 links instead of 12, since three GPUs do three quarters of
 the work a link. The 14B keeps two whole nodes.
+
+**The closed book of the bases** (674 items after the 42 the current
+functions no longer draw): Ministral-3-8B 165, Ministral-3-14B 159,
+Qwen3-14B 157, Gemma 4 12B 112; r2l-k850-g1-opd200, the 8B candidate, 270.
+**A 14B does not know the statutes by heart better than an 8B**: what the
+candidate knows came from our training (165 to 270), not from its size.
+What a 14B brings is the use of the texts it is given (devbig, above).
+So the statutes by heart come from the CPT, on the 8B and the 14B alike.
+
+**Ministral 14B's practical 46, read** (`compare_graded.py --show 2`
+against r2l): long answers in Markdown with headings (1,408 characters,
+r2l 765), parsed in every case; the losses read are of substance, such as
+the majority for solar panels on the common roof stated as two thirds of
+the building's value where art. 1120 c.c. refers to art. 1136, second
+paragraph. One grading reads wrong: the judge says art. 1122-bis c.c. "does
+not exist", and it does (added by law 220 of 2012). The 46 stands as the
+weakest start on the practical exam; it is the 14B kept all the same, for
+its tokenizer, which is r2l's and the Mistral teachers', so the whole
+recipe (OPD included) applies to it unchanged.
+
+**The CPT's speed.** The 8B over three GPUs: 7.69 s a step of 24 rows of
+2,048 tokens, about 6,400 tokens a second (2,130 a GPU), 10,272 steps for
+the four epochs, about 22 hours of training, 13-14 two-hour links of the
+16 queued. The 14B moves to three GPUs on each of two nodes as well
+(about 41 GiB a GPU): its two whole nodes had no planned start either.
