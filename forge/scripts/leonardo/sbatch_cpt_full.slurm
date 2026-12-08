@@ -12,8 +12,9 @@
 # Three GPUs of a node by default, the shape that starts: an 8B with AdamW
 # is about 42 GiB a GPU over three (the smoke test of 2026-12-07 measured
 # 32 GiB over four), and the 8B's whole-node chain had no planned start
-# after 14 hours. A 14B (about 224 GB of state) takes whole nodes, asked on
-# the command line as above. The ranks a node follow the GPUs Slurm gives.
+# after 14 hours. A 14B (about 224 GB of state) takes three GPUs on each of
+# two nodes (-N 2, about 41 GiB a GPU), or whole nodes asked on the command
+# line as above. The ranks a node follow the GPUs Slurm gives.
 # Each two-hour link resumes from the last checkpoint and stops cleanly
 # before its time; a link that finds the run done (CPT_OUT/DONE) exits at once.
 #
