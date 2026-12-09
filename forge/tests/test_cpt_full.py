@@ -25,8 +25,33 @@ def test_every_corpus_row_once_and_replay_at_its_share():
 def test_the_last_checkpoint_by_step_not_by_name(tmp_path):
     for s in (200, 1000, 800):
         (tmp_path / f"checkpoint-{s}").mkdir()
+        (tmp_path / f"checkpoint-{s}" / "trainer_state.json").write_text("{}", encoding="utf-8")
     assert cf.last_checkpoint(tmp_path).endswith("checkpoint-1000")
     assert cf.last_checkpoint(tmp_path / "none") is None
+
+
+def test_a_checkpoint_cut_off_while_saving_is_skipped_and_set_aside(tmp_path):
+    # 2026-12-09: the 14B's link was killed while saving checkpoint-1690, and
+    # the next died on its missing trainer_state.json
+    (tmp_path / "checkpoint-1600").mkdir()
+    (tmp_path / "checkpoint-1600" / "trainer_state.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "checkpoint-1690").mkdir()
+    (tmp_path / "checkpoint-1690" / "model.safetensors").write_text("", encoding="utf-8")
+    assert cf.last_checkpoint(tmp_path).endswith("checkpoint-1600")
+    partial = cf.partial_checkpoints(tmp_path)
+    assert [p.name for p in partial] == ["checkpoint-1690"]
+    assert [p.name for p in cf.set_aside(partial)] == ["partial-checkpoint-1690"]
+    # out of the Trainer's glob, so save_total_limit cannot keep it over a new one
+    assert sorted(p.name for p in tmp_path.glob("checkpoint-*")) == ["checkpoint-1600"]
+    (tmp_path / "checkpoint-1690").mkdir()
+    assert [p.name for p in cf.set_aside(cf.partial_checkpoints(tmp_path))] == \
+        ["partial2-checkpoint-1690"]
+
+
+def test_only_cut_off_checkpoints_give_no_resume(tmp_path):
+    (tmp_path / "checkpoint-200").mkdir()
+    assert cf.last_checkpoint(tmp_path) is None
+    assert len(cf.partial_checkpoints(tmp_path)) == 1
 
 
 def test_warmup_is_a_number_of_steps():
