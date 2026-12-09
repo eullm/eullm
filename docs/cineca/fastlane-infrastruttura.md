@@ -211,6 +211,31 @@ Il costo: le 14 ore di attesa, e una prova in più per lavoro (la forma da
 3 GPU va verificata a parte). Il nodo intero resta in `sbatch_cpt_full.slurm`
 come opzione sulla riga di comando, non più come forma predefinita.
 
+## 9 dicembre 2026: partono 1 e 2 GPU, non 3
+
+La mattina del 9 la partizione `boost_usr_prod` aveva **9.108 lavori in
+attesa** (7.025 il 4 novembre) e 36 nodi liberi su 3.280. I nostri lavori da
+1 GPU (gli SFT dell'8B) e da 2 GPU (lo SFT del 14B) sono **partiti entro
+20-30 minuti** dall'invio; i 9 da 3 GPU pronti a partire (il prossimo anello
+della CPT dell'8B, le domande nuove, i giudici degli esami) aspettavano su
+`Priority` senza una partenza prevista, alcuni dal 4 dicembre. La lettura
+più probabile: i nodi liberi sono tenuti per lavori grandi, e quello che
+si libera sono pezzi di nodi già occupati, una o due GPU alla volta.
+
+Quello che abbiamo fatto, senza cambiare la qualità di niente:
+* **il giudice su 2 GPU** (`sbatch_judge.slurm`, da questo giorno): il
+  modello da 61 GB in bf16 sta su due schede da 64 GB; stessi pesi, stessa
+  decodifica, gli stessi voti;
+* **le coppie di ragionamento su 2 GPU quando ne hanno 2**
+  (`practical_sft.py`, `fit_gpus`): un maestro e il giudice, uno per scheda
+  come prima; la metà delle coppie l'ora, le stesse coppie;
+* **i lavori in coda spostati senza annullarli** (`reshape_pending.sh`,
+  `scontrol update` di Gres, CPU per task e memoria, poi riletti): i giudici
+  e le catene delle coppie.
+Restano a 3 GPU la CPT (le serve la memoria di tre schede), le catene del
+30B e le domande nuove (scritte da un lavoro solo, che su 2 GPU potrebbe
+non finire nelle due ore).
+
 ## Cosa ci è costato
 
 Da tenere aggiornato con `sacct` e con le serie sopra:

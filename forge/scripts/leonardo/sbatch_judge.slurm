@@ -5,10 +5,15 @@
 #       forge/scripts/leonardo/sbatch_judge.slurm
 #
 # Grades every answers-*.jsonl in JUDGE_DIR and appends one row per model to
-# JUDGE_DIR/graded.csv. Same geometry as the pair generation — 3 GPUs, 24
-# cores, 340 GB, two hours — because it is the same 61 GB model and the
-# geometry measured to be placed quickly. Ten items for five models is a few
-# minutes of generation; most of the job is loading the weights.
+# JUDGE_DIR/graded.csv. Two GPUs, 16 cores, 240 GB, two hours: the 61 GB
+# bf16 model spread over two A100s of 64 GB (about 31 GB each, the batch's
+# cache a few more). It had three, the pair generation's shape, until
+# 2026-12-09: that day Leonardo was full (9,108 jobs waiting, 36 nodes idle),
+# one- and two-GPU jobs started within minutes and every three-GPU one
+# waited with no planned start, the judges of every exam among them. The
+# grades do not change with the GPUs: the same weights in bf16, greedy, the
+# layers placed over two devices instead of three. Ten items for five models
+# is a few minutes of generation; most of the job is loading the weights.
 #
 # JUDGE_ARGS passes options through, e.g. to grade answers already given under
 # the version-2 rubrics into a directory of their own, leaving these grades:
@@ -21,9 +26,9 @@
 #SBATCH --partition=boost_usr_prod
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=24
-#SBATCH --gres=gpu:3
-#SBATCH --mem=340G
+#SBATCH --cpus-per-task=16
+#SBATCH --gres=gpu:2
+#SBATCH --mem=240G
 #SBATCH --time=02:00:00
 #SBATCH --output=logs/%x-%j.out
 

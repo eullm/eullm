@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -72,6 +73,33 @@ def in_shard(row_id: str, shard: str) -> bool:
         return True
     k, n = (int(x) for x in shard.split("/"))
     return zlib.crc32(str(row_id).encode("utf-8")) % n == k
+
+
+def visible_gpus() -> int | None:
+    """How many GPUs the job was given (CUDA_VISIBLE_DEVICES, as Slurm sets
+    it), None when nothing says."""
+    vis = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if not vis or vis == "NoDevFiles":
+        return None
+    return len([g for g in vis.split(",") if g.strip()])
+
+
+def fit_gpus(teacher: str, judge: str, n: int | None) -> tuple[str, str]:
+    """The teacher's and the judge's GPUs within the ``n`` the job has.
+
+    The chains ask for three GPUs, two teachers and the judge (0,1 and 2).
+    A link moved to two GPUs while it waited in the queue (2026-12-09: on a
+    full Leonardo, two-GPU jobs started in minutes and three-GPU ones not at
+    all) still carries the three-GPU command, because Slurm keeps the batch
+    script of the submission: here it becomes one teacher on 0 and the judge
+    on 1. The same models on the same settings, one GPU each as before, so
+    every pair is what it would have been; there are half as many an hour."""
+    idx = [int(g) for g in teacher.split(",") if g.strip()] + [int(judge)]
+    if n is None or max(idx) < n:
+        return teacher, judge
+    if n < 2:
+        raise SystemExit(f"[psft] {n} GPU visible: the teacher and the judge need one each")
+    return ",".join(str(i) for i in range(n - 1)), str(n - 1)
 
 
 def user_text(row: dict) -> str:
@@ -171,6 +199,13 @@ def main(argv: list[str] | None = None) -> int:
 
     from eullm_forge.eval.gguf import LlamaServer
     from eullm_forge.rl.judge_reward import JudgeReward
+
+    if a.serve and a.judge_serve:
+        gpus, judge_gpus = fit_gpus(a.gpus, a.judge_gpus, visible_gpus())
+        if (gpus, judge_gpus) != (a.gpus, a.judge_gpus):
+            print(f"[psft] {visible_gpus()} GPUs: teacher on {gpus}, judge on {judge_gpus} "
+                  f"(asked {a.gpus} and {a.judge_gpus})", flush=True)
+        a.gpus, a.judge_gpus = gpus, judge_gpus
 
     t0 = time.monotonic()
     with contextlib.ExitStack() as stack:

@@ -77,3 +77,25 @@ def test_count_only_says_what_is_left_and_starts_nothing(tmp_path, capsys):
     # questions are left, yet nothing is served: the count line and out
     assert ps.main(["--prompts", str(prompts), "--out", str(out), "--count-only"]) == 0
     assert "10 practical prompts, 4 done already, 6 to do" in capsys.readouterr().out
+
+
+def test_a_link_given_two_gpus_puts_one_teacher_and_the_judge_on_them():
+    # the three-GPU layout is kept where it fits
+    assert ps.fit_gpus("0,1", "2", 3) == ("0,1", "2")
+    assert ps.fit_gpus("0,1", "2", None) == ("0,1", "2")
+    # a link moved to two GPUs in the queue: one teacher, the judge beside it
+    assert ps.fit_gpus("0,1", "2", 2) == ("0", "1")
+    assert ps.fit_gpus("0,1", "2", 4) == ("0,1", "2")
+
+
+def test_one_gpu_is_not_enough_for_a_teacher_and_a_judge():
+    import pytest
+    with pytest.raises(SystemExit):
+        ps.fit_gpus("0,1", "2", 1)
+
+
+def test_the_gpus_are_counted_from_what_slurm_gives(monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    assert ps.visible_gpus() == 2
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    assert ps.visible_gpus() is None
