@@ -71,3 +71,32 @@ def test_stage3_takes_the_prompt_from_a_file(tmp_path, monkeypatch):
     except SystemExit:
         pass
     assert seen["cfg"].default_system == "Sei legal-it."
+
+
+def test_a_default_built_with_the_date_is_replaced_whole():
+    # Ministral-3-14B: literals joined to template variables with `~`
+    class Tok14(Tok):
+        chat_template = TEMPLATE.replace(
+            "The current date is {today}.' %}",
+            "The current date is ' ~ today ~ '. Yesterday is \\' ~ yesterday ~ \\'.' %}")
+    tok = Tok14()
+    assert "~ today ~" in tok.chat_template
+    assert set_default_system(tok, "Sei legal-it.")
+    assert "today" not in tok.chat_template and "yesterday" not in tok.chat_template
+    assert tok.render([{"role": "user", "content": "ciao"}]) == (
+        "<s>[SYSTEM_PROMPT]Sei legal-it.[/SYSTEM_PROMPT][INST]ciao[/INST]")
+
+
+def test_the_real_ministral_14b_template_is_replaced(tmp_path):
+    # the opening of the template shipped with Ministral-3-14B-Instruct-2512
+    head = ("{%- set today = strftime_now(\"%Y-%m-%d\") %}\n"
+            "{%- set default_system_message = 'You are Ministral-3-14B-Instruct-2512.\\n"
+            "The current date is ' ~ today ~ '.\\n\\nWhen you\\'re not sure about some "
+            "information, say so. If the user\\'s question is not clear, ask.\\n"
+            "Dates (e.g. \"yesterday\" is \\' ~ yesterday ~ \\') are relative.' %}\n")
+
+    class Real:
+        chat_template = head + "{{- default_system_message }}"
+    tok = Real()
+    assert set_default_system(tok, "Sei legal-it.")
+    assert tok.chat_template.endswith("'Sei legal-it.' %}\n{{- default_system_message }}")
