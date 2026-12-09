@@ -400,7 +400,87 @@ pub async fn download_from_huggingface(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = format!("https://huggingface.co/{}/resolve/main/{}", repo, filename);
     tracing::info!("Downloading from HuggingFace: {url}");
-    download_file(&url, dest, expected_sha256, on_progress).await
+    // Without a digest of its own (a catalog entry has one), the file is
+    // checked against the one Hugging Face records for it. Every pull of a
+    // `hf.co/` model used to arrive unverified, with a warning, although the
+    // Hub publishes the SHA-256 of every file it stores with Git LFS, which
+    // is every GGUF. Not being able to read it is not a reason to refuse the
+    // download: it goes on as before, unverified, and says why.
+    let looked_up = match expected_sha256 {
+        Some(_) => None,
+        None => match hf_file_sha256(repo, filename).await {
+            Ok(Some(digest)) => {
+                tracing::info!(
+                    "Verifying {filename} against the SHA-256 Hugging Face records: {digest}"
+                );
+                Some(digest)
+            }
+            Ok(None) => {
+                tracing::warn!("Hugging Face records no SHA-256 for {repo}/{filename}");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Could not read the SHA-256 Hugging Face records for {repo}/{filename}: {e}"
+                );
+                None
+            }
+        },
+    };
+    let expected = expected_sha256.or(looked_up.as_deref());
+    download_file(&url, dest, expected, on_progress).await
+}
+
+/// The SHA-256 Hugging Face records for the file at `path` in `repo`: the
+/// `lfs.oid` of a file stored with Git LFS. `None` for a file stored in git
+/// itself, whose `oid` is a git blob hash and not a digest of its content.
+///
+/// Read from the listing of the file's own directory, one GET without
+/// recursion, so a repo of many quantizations is not listed whole for one
+/// file of it.
+pub async fn hf_file_sha256(
+    repo: &str,
+    path: &str,
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    let url = match path.rsplit_once('/') {
+        Some((dir, _)) => format!(
+            "https://huggingface.co/api/models/{repo}/tree/main/{}",
+            dir.split('/')
+                .map(encode_path_segment)
+                .collect::<Vec<_>>()
+                .join("/")
+        ),
+        None => format!("https://huggingface.co/api/models/{repo}/tree/main"),
+    };
+    let body = fetch_hf_json(&url, Duration::from_secs(15), |status| {
+        format!("HuggingFace API returned HTTP {status} for {repo}")
+    })
+    .await?;
+    Ok(lfs_sha256_in_tree(&body, path))
+}
+
+/// The `lfs.oid` of the entry for `path` in a Hub tree listing, when it is a
+/// SHA-256 (64 hex digits), lowercased.
+fn lfs_sha256_in_tree(body: &serde_json::Value, path: &str) -> Option<String> {
+    let entry = body
+        .as_array()?
+        .iter()
+        .find(|e| e.get("path").and_then(|p| p.as_str()) == Some(path))?;
+    let oid = entry.get("lfs")?.get("oid")?.as_str()?.trim();
+    (oid.len() == 64 && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| oid.to_ascii_lowercase())
+}
+
+/// Percent-encoding for one segment of a URL path.
+fn encode_path_segment(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
 }
 
 /// A parsed HuggingFace repo reference, e.g. `hf.co/owner/repo:Q4_K_M`.
@@ -896,6 +976,36 @@ mod tests {
         let path = std::env::temp_dir().join(format!("eullm-sha256-test-{}", uuid::Uuid::new_v4()));
         fs::write(&path, contents).unwrap();
         path
+    }
+
+    /// A GGUF's digest is its `lfs.oid`; a file kept in git has only a
+    /// blob hash, which is not a digest of the content and must not be used.
+    #[test]
+    fn the_hub_s_digest_is_the_lfs_oid_of_that_path() {
+        let tree = serde_json::json!([
+            {"type": "file", "oid": "d5953c5c910dedc57cba9dc6bd958aaf413ca4ac", "path": ".gitattributes"},
+            {"type": "file", "oid": "35762b7497f825f235fb393f0397865b19944b84", "path": "domyn-edge-bf16.gguf",
+             "lfs": {"oid": "CE1AF87F84CF4DDF7306DAA3F8AAF1A3BA32B45B8DF810219CD52C05E2203B8D", "size": 7865361408u64}},
+            {"type": "file", "path": "odd.gguf", "lfs": {"oid": "not-a-digest"}},
+        ]);
+        assert_eq!(
+            lfs_sha256_in_tree(&tree, "domyn-edge-bf16.gguf").as_deref(),
+            Some("ce1af87f84cf4ddf7306daa3f8aaf1a3ba32b45b8df810219cd52c05e2203b8d")
+        );
+        assert_eq!(lfs_sha256_in_tree(&tree, ".gitattributes"), None);
+        assert_eq!(lfs_sha256_in_tree(&tree, "odd.gguf"), None);
+        assert_eq!(lfs_sha256_in_tree(&tree, "missing.gguf"), None);
+        assert_eq!(
+            lfs_sha256_in_tree(&serde_json::json!({"error": "x"}), "a.gguf"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_directory_name_is_encoded_segment_by_segment() {
+        assert_eq!(encode_path_segment("UD-Q4_K_XL"), "UD-Q4_K_XL");
+        assert_eq!(encode_path_segment("a b"), "a%20b");
+        assert_eq!(encode_path_segment("a?b#c"), "a%3Fb%23c");
     }
 
     #[test]
