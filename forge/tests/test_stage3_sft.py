@@ -41,3 +41,25 @@ def test_a_run_without_its_adapter_still_trains(tmp_path, monkeypatch):
                         lambda config: seen.append(config.output_dir) or "x/adapter")
     assert mod.main(["--model", "m", "--pairs", "p.jsonl", "--out", str(tmp_path)]) == 0
     assert seen == [str(tmp_path)]
+
+
+def test_the_pairs_of_several_files_are_fixed_by_the_first_link(tmp_path, monkeypatch, capsys):
+    mod = _load()
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    a.write_text('{"instruction": "1", "output": "x"}\n\n', encoding="utf-8")
+    # the last line half-written by a producer still appending to the file
+    b.write_text('{"instruction": "2", "output": "y"}\n{"instruction": "3", "out', encoding="utf-8")
+    out = tmp_path / "run"
+    seen = []
+    monkeypatch.setattr(mod, "fine_tune_identity",
+                        lambda config: seen.append(config.instruction_path) or "x/adapter")
+    assert mod.main(["--model", "m", "--pairs", str(a), str(b), "--out", str(out)]) == 0
+    combined = out / "pairs-combined.jsonl"
+    assert seen == [str(combined)]
+    assert combined.read_text(encoding="utf-8").count("\n") == 2
+    assert "1 unreadable lines left out" in capsys.readouterr().out
+    # a resumed link: the sources have grown, the run's data has not
+    b.write_text('{"instruction": "2", "output": "y"}\n' * 5, encoding="utf-8")
+    assert mod.main(["--model", "m", "--pairs", str(a), str(b), "--out", str(out)]) == 0
+    assert combined.read_text(encoding="utf-8").count("\n") == 2
+    assert "fixed by the first link" in capsys.readouterr().out

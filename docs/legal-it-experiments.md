@@ -1860,3 +1860,23 @@ The 1,648 "left" were lines of the files, not questions. The six shard
 chains are cancelled; new questions from seeds 3 and 4 (plan
 `2026-12-08-psft-more.sh`), each solved by three shard chains, give the
 next pairs.
+
+## 36. 2026-12-09: the CPT halfway, and the reasoning SFT tried before it ends
+
+**Where the CPT stands** (the check of 2026-12-09): the 8B at step 2,990 of
+10,272 (loss 0.13), the 14B at 1,690 of 5,136 (0.116), each about eight links
+from the end. The reasoning pairs of seeds 3 and 4: 1,444 kept of 2,500
+questions asked (58%, as C's 57%), 2,537 pairs with A's and C's.
+
+**The reasoning SFT is tried now, not after the CPT** (plan
+`2026-12-09-rsft.sh`): stage3_sft.py with the v06 recipe (LoRA rank 32,
+lr 2e-4, 2 epochs) on the 2,537 pairs fixed in `rsft-1209.jsonl` plus v06, on
+the 8B candidate (`rs-cand`: does it close the practical gap, 41 of 70
+against r2l's 48 held-out?), on r2l and on Ministral-3-14B untrained (`rs-r2l`,
+`rs-m14`: the controls of the same step on the CPT models, `rs-cpt-r2l` and
+`rs-cpt-m14`, queued behind the CPT chains). One data file for every lane,
+so that a difference between a lane and its control is the CPT's.
+`--max-length 4096`: a practical prompt carries three texts of up to 3,000
+characters, and `fine_tune_identity` drops an example that does not fit
+rather than cut it, so at the default 2,048 most of the pairs would have been
+left out; how many still are is in each link's log (`Dropped N of M examples`).

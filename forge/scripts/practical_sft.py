@@ -152,6 +152,9 @@ def main(argv: list[str] | None = None) -> int:
                     "so N chains share the work without overlap")
     ap.add_argument("--done-from", nargs="*", type=Path, default=[],
                     help="other attempt logs whose questions are done (a run split later)")
+    ap.add_argument("--count-only", action="store_true",
+                    help="print the count line and stop: what a plan reads before it queues "
+                         "a chain (2026-12-08: lines of a file were taken for questions left)")
     a = ap.parse_args(argv)
 
     rows = [r for p in a.prompts for r in read_jsonl(p)
@@ -163,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         todo = todo[:max(0, a.limit - len(done))]
     print(f"[psft] {len(rows):,} practical prompts, {len(done):,} done already, "
           f"{len(todo):,} to do", flush=True)
-    if not todo:
+    if not todo or a.count_only:
         return 0
 
     from eullm_forge.eval.gguf import LlamaServer
