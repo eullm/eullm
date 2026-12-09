@@ -12,9 +12,9 @@
 #   eullm-psft-*    practical_sft.py fits one teacher and the judge on two
 #                   GPUs (fit_gpus): the same pairs, half as many an hour
 # Not moved: the CPT (it needs three GPUs' memory), the 30B's chains, and the
-# new questions (make_practical_prompts.py writes its file only at the end of
-# one two-hour job, with retrieval on a GPU of its own: on two GPUs it may
-# not finish in time).
+# new questions: a waiting 3-GPU questions job is one job that was meant to
+# finish in one link; since the same day the questions resume and are a
+# 2-GPU chain (plans/2026-12-09-two-gpu.sh sends them again in that shape).
 #
 #   bash forge/scripts/leonardo/reshape_pending.sh           # what it would move
 #   bash forge/scripts/leonardo/reshape_pending.sh --apply   # move, then read back

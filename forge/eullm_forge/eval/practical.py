@@ -270,7 +270,8 @@ def generate(todo: list[list[Article]], ask: Callable[[int, list[dict]], str],
 
     ``ask(n, messages)`` returns the teacher's reply to the n-th group (it picks
     the server); an exception it raises is a refusal "request:<type>", so one
-    failed request costs one item and not the run.
+    failed request costs one item and not the run. Closing the iterator early
+    cancels the groups not yet asked.
     """
     def work(n: int, group: list[Article]):
         try:
@@ -282,8 +283,13 @@ def generate(todo: list[list[Article]], ask: Callable[[int, list[dict]], str],
         except PracticalRejected as e:
             return group, None, e.reason
 
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+    # Not ``with``: closing the generator early (a caller stopping at its wall
+    # time) must cancel the groups not yet asked, not wait for all of them.
+    pool = ThreadPoolExecutor(max_workers=max(1, workers))
+    try:
         yield from pool.map(lambda x: work(*x), enumerate(todo))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def exam_articles(items: list[EvalItem]) -> frozenset[tuple[str, str]]:

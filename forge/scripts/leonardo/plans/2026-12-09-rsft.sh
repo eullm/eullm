@@ -162,36 +162,41 @@ for x in r2l-k10:rs-cpt-r2l m14-k10:rs-cpt-m14; do
 done
 
 # 3. the reasoning pairs: seeds 3 and 4 resumed where questions are left,
-#    seeds 5 and 6 new (questions first, three shard chains behind each)
-psft() {  # lane seed
-    local x=$1 seed=$2 p pp="" k o left
+#    seeds 5 and 6 new (questions first, shard chains behind each). Seeds 5
+#    and 6 on two GPUs (plans/2026-12-09-two-gpu.sh): the questions a chain
+#    of two links that resumes, the pairs in six shards, since one teacher
+#    writes half as many pairs an hour as two
+psft() {  # lane seed [shards]
+    local x=$1 seed=$2 n=${3:-3} p pp="" k o left
     p=$RD/prompts-practical-g31-s$seed.jsonl
     if [ ! -s "$p" ]; then
-        if queued "eullm-pp-g31-s$seed"; then pp=$(squeue --me -h -n "eullm-pp-g31-s$seed" -o %i | tail -1)
+        if queued "eullm-pp-g31-s$seed"; then
+            pp=$(squeue --me -h -n "eullm-pp-g31-s$seed" -o %i | sort -n | tail -1)
         else
             pp=$(PP_TEACHER=$GM PP_OUT=$p PP_ARGS="--per-code 300 --seed $seed" \
-                sbatch --parsable -J "eullm-pp-g31-s$seed" "$L/sbatch_practical_prompts.slurm")
+                bash "$L/submit_chain.sh" "$L/sbatch_practical_prompts.slurm" 2 \
+                -J "eullm-pp-g31-s$seed" | awk '/submitted/{id=$3} END{print id}')
         fi
-        echo "psft-$x: new questions, seed $seed, job $pp"
+        echo "psft-$x: new questions, seed $seed, last link $pp"
     fi
-    for k in 0 1 2; do
+    for k in $(seq 0 $((n - 1))); do
         o=$RD/pratica-sft-$x-s$k.jsonl
         if queued "eullm-psft-$x-s$k"; then echo "psft-$x-s$k: queued already"; continue; fi
         if [ -z "$pp" ]; then
-            left=$(python3 forge/scripts/practical_sft.py --prompts "$p" --out "$o" --shard "$k/3" --count-only |
+            left=$(python3 forge/scripts/practical_sft.py --prompts "$p" --out "$o" --shard "$k/$n" --count-only |
                 sed -n "s/.*, \([0-9,]*\) to do.*/\1/p" | tr -d ,)
             echo "psft-$x-s$k: ${left:-?} questions left"
             [ "${left:-1}" = 0 ] && continue
         fi
-        PS_PROMPTS=$p PS_OUT=$o PS_TEACHER=$GM PS_ARGS="--shard $k/3" \
+        PS_PROMPTS=$p PS_OUT=$o PS_TEACHER=$GM PS_ARGS="--shard $k/$n" \
             bash "$L/submit_chain.sh" ${pp:+--after $pp} "$L/sbatch_practical_sft.slurm" 4 \
             -J "eullm-psft-$x-s$k" | tail -1
     done
 }
 psft d 3
 psft e 4
-psft f 5
-psft g 6
+psft f 5 6
+psft g 6 6
 
 sleep 10; lanes_status | sed -n 1,4p
 squeue --me -h -o "%j" | sed "s/-[0-9]*$//" | grep -E "s3-rs|rs-|psft|pp-g31|cpt" | sort | uniq -c

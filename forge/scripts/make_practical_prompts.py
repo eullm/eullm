@@ -24,6 +24,18 @@ these prompts are training.
 ``--mix`` puts the rows of another GRPO prompts file in front, unchanged: the
 deadline, absent and content questions keep what the models do on those
 while the practical ones are learnt. Counts only, never a question.
+
+Each answered group goes to ``<out>.progress`` as it comes (the row, or why
+the teacher's question was refused), and a rerun with the same arguments
+skips the groups found there: the groups are a function of the norms, the
+exams and ``--seed``, so a second run asks for exactly the ones left.
+``--stop-after`` stops asking after that many seconds and returns 0 without
+writing ``--out``, so the job is a chain of links that lose nothing at the
+wall time: the link that answers the last group writes ``--out`` (rows in
+group order, then the --mix rows, shuffled with --seed as before) and
+removes the progress file. On 2026-12-09 one link of 2 h on two GPUs (one
+teacher) would have taken about 110 minutes of its 120, with the file
+written only at the end.
 """
 
 from __future__ import annotations
@@ -92,6 +104,27 @@ def teacher_gpus(spec: str, retrieval: bool, ap) -> list[str]:
     return gpus
 
 
+def group_key(group) -> str:
+    """A group's name in the progress file: its first article (one group each)."""
+    return f"{group[0].code}:{group[0].number}"
+
+
+def read_progress(path: Path) -> dict[str, dict]:
+    """The groups a previous run answered, by key; a torn last line is ignored."""
+    done: dict[str, dict] = {}
+    if not path.exists():
+        return done
+    with path.open(encoding="utf-8", errors="replace") as f:
+        for ln in f:
+            try:
+                rec = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("group"):
+                done[rec["group"]] = rec
+    return done
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -116,6 +149,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--temperature", type=float, default=0.3)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--stop-after", type=float, default=0,
+                    help="seconds, then stop asking and leave the rest to the next run")
     args = ap.parse_args(argv)
     if bool(args.url) == bool(args.serve):
         ap.error("give either --url or --serve")
@@ -132,29 +167,60 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[practical-prompts] {len(articles):,} articles, {len(exclude):,} exam articles "
           f"left out, {len(todo):,} groups", flush=True)
 
-    stats: Counter = Counter()
-    rows = []
+    progress = args.out.with_name(args.out.name + ".progress")
+    done = read_progress(progress)
+    keys = {group_key(g) for g in todo}
+    stale = [k for k in done if k not in keys]
+    if stale:
+        raise SystemExit(f"[practical-prompts] {progress} has {len(stale):,} groups this draw "
+                         "does not make (other norms, exams or --seed?): move it away first")
+    left = [g for g in todo if group_key(g) not in done]
+    print(f"[practical-prompts] {len(todo) - len(left):,} groups answered already, "
+          f"{len(left):,} to ask", flush=True)
+
     t0 = time.monotonic()
-    with contextlib.ExitStack() as stack:
-        urls = list(args.url)
-        if args.serve:
-            from eullm_forge.eval.gguf import LlamaServer
-            for gpu in teacher_gpus(args.gpus, bool(args.embedder or args.reranker), ap):
-                srv = LlamaServer(args.serve, binary=args.llama_server, parallel=args.parallel,
-                                  ctx_per_slot=args.ctx, devices=gpu,
-                                  log_path=args.out.with_name(f"practical-server-gpu{gpu}.log"))
-                urls.append(stack.enter_context(srv).url)
-        teacher = Path(args.serve or "").stem or "teacher"
+    stopped = False
+    if left:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.ExitStack() as stack:
+            urls = list(args.url)
+            if args.serve:
+                from eullm_forge.eval.gguf import LlamaServer
+                for gpu in teacher_gpus(args.gpus, bool(args.embedder or args.reranker), ap):
+                    srv = LlamaServer(args.serve, binary=args.llama_server,
+                                      parallel=args.parallel, ctx_per_slot=args.ctx, devices=gpu,
+                                      log_path=args.out.with_name(f"practical-server-gpu{gpu}.log"))
+                    urls.append(stack.enter_context(srv).url)
+            teacher = Path(args.serve or "").stem or "teacher"
 
-        def ask_one(n: int, msgs: list[dict]) -> str:
-            return ask(urls[n % len(urls)], msgs, args.max_tokens, args.temperature)
+            def ask_one(n: int, msgs: list[dict]) -> str:
+                return ask(urls[n % len(urls)], msgs, args.max_tokens, args.temperature)
 
-        for group, parsed, why in generate(todo, ask_one, args.parallel * len(urls)):
-            if why:
-                stats["refused:" + why] += 1
-                continue
-            rows.append(prompt_row(to_item(group, parsed, "train", teacher), index, args.k))
+            fo = stack.enter_context(progress.open("a", encoding="utf-8"))
+            answers = generate(left, ask_one, args.parallel * len(urls))
+            for group, parsed, why in answers:
+                rec = {"group": group_key(group)}
+                if why:
+                    rec["refused"] = why
+                else:
+                    rec["row"] = prompt_row(to_item(group, parsed, "train", teacher), index,
+                                            args.k)
+                fo.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                fo.flush()
+                done[rec["group"]] = rec
+                if args.stop_after and time.monotonic() - t0 > args.stop_after:
+                    stopped = len(done) < len(keys)
+                    answers.close()
+                    break
+    if stopped:
+        print(f"[practical-prompts] stopped after {time.monotonic() - t0:.0f} s: "
+              f"{len(done):,} of {len(keys):,} groups answered, the rest to the next run "
+              f"({progress})", flush=True)
+        return 0
 
+    stats: Counter = Counter(rec["refused"] for rec in done.values() if "refused" in rec)
+    stats = Counter({"refused:" + k: v for k, v in stats.items()})
+    rows = [rec["row"] for rec in done.values() if "row" in rec]
     rows.sort(key=lambda r: r["id"])
     mixed = []
     for p in args.mix:
@@ -168,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         for r in out:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     tmp.replace(args.out)
+    progress.unlink(missing_ok=True)
     refused = sum(v for k, v in stats.items() if k.startswith("refused:"))
     kinds = Counter(r.get("tipo") for r in out)
     print(f"[practical-prompts] {len(rows):,} practical prompts ({refused:,} refused), "
