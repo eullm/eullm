@@ -194,6 +194,12 @@ def main(argv: list[str] | None = None) -> int:
         todo = todo[:max(0, a.limit - len(done))]
     print(f"[psft] {len(rows):,} practical prompts, {len(done):,} done already, "
           f"{len(todo):,} to do", flush=True)
+    # The words status.sh reads as a link that found its shard finished
+    # (2026-12-09: the spare links of the seed 3 and 4 chains, 24 of them,
+    # were flagged as links that did no work). Not when the shard has no
+    # questions at all: that is a wrong file, and stays flagged.
+    if rows and not todo and not a.count_only:
+        print("[psft] every question of this shard answered: nothing left to do", flush=True)
     if not todo or a.count_only:
         return 0
 

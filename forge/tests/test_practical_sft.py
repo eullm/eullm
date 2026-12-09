@@ -62,7 +62,22 @@ def test_a_shard_skips_what_the_old_run_did(tmp_path, capsys):
     # every question done by the old run: nothing to do, no server started
     assert ps.main(["--prompts", str(prompts), "--out", str(tmp_path / "s1.jsonl"),
                     "--shard", "1/3", "--done-from", str(old_log)]) == 0
-    assert "0 to do" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "0 to do" in out
+    # the words status.sh takes for a spare link of a finished chain
+    assert "nothing left to do" in out
+
+
+def test_a_shard_with_no_questions_does_not_say_it_is_finished(tmp_path, capsys):
+    """No practical question at all is a wrong file, not a finished shard:
+    status.sh must go on flagging the link."""
+    import json
+    prompts = tmp_path / "p.jsonl"
+    prompts.write_text(json.dumps({"id": "q0", "tipo": "norma"}) + "\n", encoding="utf-8")
+    assert ps.main(["--prompts", str(prompts), "--out", str(tmp_path / "s.jsonl")]) == 0
+    out = capsys.readouterr().out
+    assert "0 practical prompts" in out
+    assert "nothing left to do" not in out
 
 
 def test_count_only_says_what_is_left_and_starts_nothing(tmp_path, capsys):
