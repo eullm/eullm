@@ -336,8 +336,15 @@ def ensure_chat_template(tokenizer: object) -> bool:
     return True
 
 
+# The default is one string literal (Ministral-3-8B) or literals joined to
+# variables with `~` (Ministral-3-14B: "The current date is ' ~ today ~ '"):
+# the whole expression is replaced by one literal. Before 2026-12-09 only the
+# first shape matched, and the 14B's reasoning SFT died at its first step.
+_LITERAL = r"'(?:[^'\\]|\\.)*'"
 _DEFAULT_SYSTEM = re.compile(
-    r"(\{%-?\s*set\s+default_system_message\s*=\s*)'(?:[^'\\]|\\.)*'(\s*-?%\})", re.S)
+    r"(\{%-?\s*set\s+default_system_message\s*=\s*)"
+    rf"{_LITERAL}(?:\s*~\s*(?:{_LITERAL}|[A-Za-z_][A-Za-z_0-9]*))*"
+    r"(\s*-?%\})", re.S)
 
 
 def set_default_system(tokenizer: object, text: str) -> bool:

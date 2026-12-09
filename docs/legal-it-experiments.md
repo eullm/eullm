@@ -1888,3 +1888,10 @@ undo them (6,007 steps, devbig 437 to 415), and a loss there would hide what
 the reasoning pairs do. `rs-cand` is cancelled; `rs-cand-s` trains on the
 2,537 pairs and 2,500 v06 rows drawn once (seed 1209), about 600 steps.
 `rs-r2l` stays long, as the control of `rs-cpt-r2l` on the same data.
+
+**The 14B's SFT died at its first step**: Ministral-3-14B's template builds
+its default system prompt with the date (`'...' ~ today ~ '...'`), where the
+8B's is one string, and `set_default_system` matched only the latter. It now
+replaces the whole expression. The `fix_mistral_regex` warning in the same
+log is transformers 5 guessing from the version in `config.json`: the 14B's
+`tokenizer.json` already has the corrected pattern.
