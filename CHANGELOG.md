@@ -13,6 +13,11 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
+## Unreleased
+
+### Changed
+- **llama.cpp b13119.** Qwen4 (`qwen4exp`): GGUFs with fused QKV projections, MTP drafts normalized as vLLM and SGLang do (more drafts kept, the same answer), control vectors, and decoding with a q8_0 KV cache that no longer slows down as the conversation grows. Vulkan decodes faster (each block dequantized once per row, Flash Attention split_k). Fixed upstream: argmax returning -1 on rows of only -inf on CUDA, an int32 overflow in detokenization, a jinja comparison that ignored its operator.
+
 ## 0.10.40 — 2026-12-05
 
 ### Added
