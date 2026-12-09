@@ -169,7 +169,7 @@ def logged_index(question: Question, answer: dict) -> int | None:
     labels = question.labels()
     probabilities = answer.get("probabilities")
     if isinstance(probabilities, list) and isinstance(answer.get("labels"), list):
-        probabilities = dict(zip(answer["labels"], probabilities))
+        probabilities = dict(zip(answer["labels"], probabilities, strict=True))
     if question.kind == "noul":
         p = answer.get("noul")
         if p is None and isinstance(probabilities, dict):
