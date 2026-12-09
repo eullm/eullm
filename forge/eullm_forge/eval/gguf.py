@@ -196,7 +196,7 @@ def generate_answers_gguf(server, tok, prompts: list[str], *, max_new_tokens: in
                           skip_special_tokens=not keep_reasoning)
         return text.strip(), ended
 
-    jobs = list(zip(prompts, seeds or [None] * len(prompts)))
+    jobs = list(zip(prompts, seeds or [None] * len(prompts), strict=True))
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
         return list(pool.map(one, jobs))
 
