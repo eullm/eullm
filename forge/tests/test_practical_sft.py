@@ -63,3 +63,17 @@ def test_a_shard_skips_what_the_old_run_did(tmp_path, capsys):
     assert ps.main(["--prompts", str(prompts), "--out", str(tmp_path / "s1.jsonl"),
                     "--shard", "1/3", "--done-from", str(old_log)]) == 0
     assert "0 to do" in capsys.readouterr().out
+
+
+def test_count_only_says_what_is_left_and_starts_nothing(tmp_path, capsys):
+    import json
+    prompts = tmp_path / "p.jsonl"
+    rows = [{"id": f"q{i}", "tipo": "pratica"} for i in range(10)]
+    rows.append({"id": "j1", "tipo": "scadenza"})          # a judge prompt: not asked
+    prompts.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    out = tmp_path / "s.jsonl"
+    out.with_suffix(".log.jsonl").write_text(
+        "".join(json.dumps({"id": f"q{i}"}) + "\n" for i in range(4)), encoding="utf-8")
+    # questions are left, yet nothing is served: the count line and out
+    assert ps.main(["--prompts", str(prompts), "--out", str(out), "--count-only"]) == 0
+    assert "10 practical prompts, 4 done already, 6 to do" in capsys.readouterr().out

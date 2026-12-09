@@ -27,6 +27,7 @@ the same adapter again — perhaps while the package job is reading it.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from pathlib import Path
@@ -41,6 +42,40 @@ def finished_adapter(out: str | Path) -> Path | None:
     still owed. `fine_tune_identity` writes it only after the last step."""
     config = Path(out) / "adapter" / "adapter_config.json"
     return config if config.is_file() and config.stat().st_size > 0 else None
+
+
+def combine_pairs(sources: list[str], combined: Path) -> Path:
+    """The pairs of several files in one, written by the run's first link only.
+
+    A link that resumes trains on the file the first one wrote, not on the
+    sources as they are now: a source still being appended to (the reasoning
+    pairs of practical_sft.py) would otherwise give each link other data under
+    the same checkpoint, and the step count would no longer match the epochs.
+    Lines that do not parse (one half-written by a producer still running) are
+    left out, with their count printed."""
+    if combined.is_file() and combined.stat().st_size > 0:
+        print(f"[stage3] pairs fixed by the first link: {combined}", flush=True)
+        return combined
+    combined.parent.mkdir(parents=True, exist_ok=True)
+    kept = bad = 0
+    tmp = combined.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as out:
+        for src in sources:
+            with open(src, encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        json.loads(line)
+                    except json.JSONDecodeError:
+                        bad += 1
+                        continue
+                    out.write(line.rstrip("\n") + "\n")
+                    kept += 1
+    tmp.replace(combined)
+    print(f"[stage3] pairs: {kept:,} from {len(sources)} files"
+          + (f", {bad} unreadable lines left out" if bad else ""), flush=True)
+    return combined
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -89,14 +124,7 @@ def main(argv: list[str] | None = None) -> int:
 
     pairs = args.pairs[0]
     if len(args.pairs) > 1:
-        Path(args.out).mkdir(parents=True, exist_ok=True)
-        pairs = str(Path(args.out) / "pairs-combined.jsonl")
-        with open(pairs, "w", encoding="utf-8") as out:
-            for src in args.pairs:
-                with open(src, encoding="utf-8") as f:
-                    for line in f:
-                        if line.strip():
-                            out.write(line.rstrip("\n") + "\n")
+        pairs = str(combine_pairs(args.pairs, Path(args.out) / "pairs-combined.jsonl"))
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     config = IdentityConfig(

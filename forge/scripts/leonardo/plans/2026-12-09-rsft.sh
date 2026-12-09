@@ -1,0 +1,161 @@
+#!/bin/bash
+# The reasoning SFT (2026-12-09), step 2 of docs/cineca/stato-2026-12-09.md,
+# tried now on the models we have instead of waiting for the CPT to end, so
+# that by the time the CPT models are ready we know whether the step works,
+# and with the GPUs at 6 of the 18-19 the pace asks for.
+#
+#   cd $WORK/eullm && git pull -q && bash forge/scripts/leonardo/plans/2026-12-09-rsft.sh
+#
+# The data, fixed once: every reasoning pair written so far (pratica-sft-a,
+# -c, -d-s0..2, -e-s0..2: Gemma 4 31B solving practical questions, kept when
+# the judge grades them right), snapshotted into rsft-1209.jsonl, plus the
+# open-book pairs v06. The same file for every lane, so the lanes compare
+# with each other: pairs written later go to a later round, not into these.
+#
+# The lanes (stage3_sft.py, LoRA rank 32, lr 2e-4, 2 epochs, the v06 recipe;
+# --max-length 4096 because a practical prompt carries three texts of up to
+# 3,000 characters, and at 2048 most pairs would be dropped as too long):
+#   rs-cand      the 8B candidate r2l-k850-g1-opd200: does the step close its
+#                gap on the practical exam (41 of 70 against r2l's 48)?
+#   rs-r2l       r2l, the CPT's starting point: the control of rs-cpt-r2l
+#   rs-m14       Ministral-3-14B-Instruct untrained: the control of rs-cpt-m14,
+#                and whether the 14B's practical 46 of 145 moves
+#   rs-cpt-r2l   behind the 8B CPT chain (cpt-r2l-k10), on its merged weights
+#   rs-cpt-m14   behind the 14B CPT chain (cpt-m14-k10)
+# Each is packaged and sits the round's exams and the closed book.
+#
+# Behind them, so that the GPUs have work while these train: the reasoning
+# pairs of seeds 3 and 4 resumed if their chains ran out of links with
+# questions left (counted by practical_sft.py itself, --count-only), and new
+# questions from seeds 5 and 6 (lanes f and g), for the round after this one.
+#
+# Idempotent: what is queued or done is not sent again.
+cd "$WORK/eullm" || exit 1
+source forge/scripts/leonardo/lanes.sh && type package >/dev/null && echo "lanes ok" || exit 1
+RD=$WORK/eullm_runs/reasoning
+CP=$WORK/eullm_runs/cpt
+GM=$F/models/gemma-4-31b-gguf/gemma-4-31B-it-Q8_0.gguf
+M14=$WORK/models/Ministral-3-14B-Instruct-2512
+CAND=r2l-k850-g1-opd200
+SP=$WORK/eullm/forge/model_cards/legal-it-8b/system-prompt.txt
+[ -s "$GM" ] || { echo "!! no Gemma 4 31B GGUF at $GM"; exit 1; }
+[ -f "$M14/config.json" ] || { echo "!! no Ministral-3-14B at $M14"; exit 1; }
+[ -s "$SP" ] || { echo "!! no system prompt at $SP"; exit 1; }
+grep -q "count-only" forge/scripts/practical_sft.py || { echo "!! git pull first: practical_sft.py has no --count-only"; exit 1; }
+grep -q "def combine_pairs" forge/scripts/stage3_sft.py || { echo "!! git pull first: stage3_sft.py has no combine_pairs"; exit 1; }
+
+# the open-book pairs v06, as the A1 plan finds them
+if [ -z "${V06:-}" ]; then
+    c=$(find "$WORK/eullm_runs" -maxdepth 3 -name "*openbook-v06*.jsonl" 2>/dev/null | grep -v -e rejects -e graded -e "\.text\.")
+    [ "$(printf "%s\n" "$c" | grep -c .)" = 1 ] && V06=$c
+fi
+if [ ! -s "${V06:-}" ]; then
+    echo "!! V06=<the openbook-v06 pairs file> names them; files that may be it:"
+    find "$WORK/eullm_runs" -maxdepth 3 -name "*v06*.jsonl" 2>/dev/null | grep -v -e rejects -e graded | head
+    exit 1
+fi
+
+# 0. the snapshot of the reasoning pairs, once
+SNAP=$RD/rsft-1209.jsonl
+if [ ! -s "$SNAP" ]; then
+    # shellcheck disable=SC2086
+    python3 -c '
+import json, sys
+kept = bad = 0
+with open(sys.argv[1], "w", encoding="utf-8") as out:
+    for p in sys.argv[2:]:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except json.JSONDecodeError:
+                    bad += 1
+                    continue
+                if r.get("instruction") and r.get("output"):
+                    out.write(json.dumps(r, ensure_ascii=False) + "\n")
+                    kept += 1
+print(f"snapshot: {kept} reasoning pairs from {len(sys.argv) - 2} files, {bad} unreadable lines left out")
+' "$SNAP" $(ls "$RD"/pratica-sft-?.jsonl "$RD"/pratica-sft-?-s?.jsonl 2>/dev/null) || { rm -f "$SNAP"; exit 1; }
+fi
+echo "pairs: $(wc -l < "$SNAP") reasoning ($SNAP) + $(wc -l < "$V06") open-book ($V06)"
+
+# one lane: the SFT chain on <base> after <after> (afterok; "any:<id>" for
+# afterany), then its packaging, exams and closed book
+lane() {  # name base after links sbatch-shape s3-args
+    local n=$1 base=$2 after=$3 links=$4 shape=$5 args=$6 j dep
+    stale_round "$n"
+    grep -q "merge + GGUF" "$G/$n/round.txt" 2>/dev/null && { echo "$n: packaged or queued already"; return 0; }
+    mkdir -p "$G/$n"
+    if [ -e "$G/$n/adapter/adapter_config.json" ]; then
+        j=$(sbatch --parsable -p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G -t 00:01:00 -J "eullm-ready-$n" --wrap true)
+    elif queued "eullm-s3-$n"; then
+        j=$(squeue --me -h -n "eullm-s3-$n" -o %i | sort -n | tail -1)
+    else
+        case "$after" in any:*) dep="--after-any ${after#any:}" ;; "") dep="" ;; *) dep="--after $after" ;; esac
+        # shellcheck disable=SC2086
+        j=$(S3_BASE=$base S3_PAIRS="$SNAP $V06" S3_OUT=$G/$n \
+            S3_ARGS="--no-format-tokens --max-length 4096 --batch-size 2 --grad-accum 8 $args" \
+            bash "$L/submit_chain.sh" $dep "$L/sbatch_stage3.slurm" "$links" -J "eullm-s3-$n" $shape |
+            awk '/submitted/{id=$3} END{print id}')
+        [ -n "$j" ] || { echo "!! $n: the SFT chain was not submitted"; return 1; }
+    fi
+    package "$n" "$base" "$j" | sed "s/^/$n: SFT last link $j, packaging /"
+}
+G1="--gres=gpu:1 --cpus-per-task=8 --mem=120G"
+G2="--gres=gpu:2 --cpus-per-task=16 --mem=240G"
+
+# 1. now: the candidate (merged again first if the cleanup removed it), r2l, the 14B
+a=$(after_pkg "$CAND") || exit 1
+lane rs-cand "$G/$CAND/merged" "$a" 6 "$G1" ""
+lane rs-r2l "$R" "" 6 "$G1" ""
+PKG_SBATCH="-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G" CB_SBATCH="$G2" \
+    lane rs-m14 "$M14" "" 8 "$G2" "--default-system-file $SP"
+
+# 2. behind the CPT chains, on their merged weights (afterany: the last link
+#    may end on its wall time; the SFT stops at once if there is no model)
+cpt_after() { squeue --me -h -n "eullm-cpt-$1" -o %i | sort -n | tail -1; }
+for x in r2l-k10:rs-cpt-r2l m14-k10:rs-cpt-m14; do
+    c=${x%%:*}; n=${x#*:}; l=$(cpt_after "$c")
+    if [ -z "$l" ] && [ ! -e "$CP/$c/DONE" ]; then echo "!! $n: cpt-$c neither queued nor done: not queued"; continue; fi
+    if [ "$n" = rs-cpt-m14 ]; then
+        PKG_SBATCH="-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G" CB_SBATCH="$G2" \
+            lane "$n" "$CP/$c/merged" "${l:+any:$l}" 8 "$G2" "--default-system-file $SP"
+    else
+        lane "$n" "$CP/$c/merged" "${l:+any:$l}" 6 "$G1" ""
+    fi
+done
+
+# 3. the reasoning pairs: seeds 3 and 4 resumed where questions are left,
+#    seeds 5 and 6 new (questions first, three shard chains behind each)
+psft() {  # lane seed
+    local x=$1 seed=$2 p pp="" k o left
+    p=$RD/prompts-practical-g31-s$seed.jsonl
+    if [ ! -s "$p" ]; then
+        if queued "eullm-pp-g31-s$seed"; then pp=$(squeue --me -h -n "eullm-pp-g31-s$seed" -o %i | tail -1)
+        else
+            pp=$(PP_TEACHER=$GM PP_OUT=$p PP_ARGS="--per-code 300 --seed $seed" \
+                sbatch --parsable -J "eullm-pp-g31-s$seed" "$L/sbatch_practical_prompts.slurm")
+        fi
+        echo "psft-$x: new questions, seed $seed, job $pp"
+    fi
+    for k in 0 1 2; do
+        o=$RD/pratica-sft-$x-s$k.jsonl
+        if queued "eullm-psft-$x-s$k"; then echo "psft-$x-s$k: queued already"; continue; fi
+        if [ -z "$pp" ]; then
+            left=$(python3 forge/scripts/practical_sft.py --prompts "$p" --out "$o" --shard "$k/3" --count-only |
+                sed -n "s/.*, \([0-9,]*\) to do.*/\1/p" | tr -d ,)
+            echo "psft-$x-s$k: ${left:-?} questions left"
+            [ "${left:-1}" = 0 ] && continue
+        fi
+        PS_PROMPTS=$p PS_OUT=$o PS_TEACHER=$GM PS_ARGS="--shard $k/3" \
+            bash "$L/submit_chain.sh" ${pp:+--after $pp} "$L/sbatch_practical_sft.slurm" 4 \
+            -J "eullm-psft-$x-s$k" | tail -1
+    done
+}
+psft d 3
+psft e 4
+psft f 5
+psft g 6
+
+sleep 10; lanes_status | sed -n 1,3p
+squeue --me -h -o "%j" | sed "s/-[0-9]*$//" | grep -E "s3-rs|rs-|psft|pp-g31|cpt" | sort | uniq -c
