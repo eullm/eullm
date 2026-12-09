@@ -189,6 +189,26 @@ def build_suite(records: list[dict], per_kind: int = 15, n_rulings: int = 40,
     return items
 
 
+# A word inside a denied clause is not what the answer says. "Procedibile a
+# querela. Non e' prevista la procedibilita' d'ufficio" names both regimes and
+# scored partial, and "non risulta abrogato" scored right, until 2026-12-09,
+# when the reasoning-trained 8B wrote the first shape on most procedibility
+# items. A clause runs back to the last punctuation mark or contrast word.
+_CLAUSE_END = re.compile(r"[.;:!?,\n]|\b(?:ma|bensì|però|mentre|invece)\b", re.IGNORECASE)
+_DENIED = re.compile(r"\b(?:non|né)\b", re.IGNORECASE)
+
+
+def affirms(text: str, word: str) -> bool:
+    """Whether ``word`` occurs in ``text`` at least once outside a denied clause."""
+    low = text.lower()
+    start = 0
+    while (i := low.find(word, start)) != -1:
+        if not _DENIED.search(_CLAUSE_END.split(low[:i])[-1]):
+            return True
+        start = i + len(word)
+    return False
+
+
 def score(item: dict, answer: str) -> tuple[str, bool]:
     """("right" | "partial" | "wrong", confident) of one answer.
 
@@ -226,16 +246,20 @@ def score(item: dict, answer: str) -> tuple[str, bool]:
         return ("partial", False) if doubt else ("wrong", True)
     if kind == "procedibilita":
         low = answer.lower().replace("’", "'")
-        q, u = "querela" in low, "d'ufficio" in low
+        q, u = affirms(low, "querela"), affirms(low, "d'ufficio")
         right = kw[0]
         says, other = (q, u) if right == "querela" else (u, q)
         if says and not other:
             return "right", False
         if says and other:
             return "partial", False
+        # the other regime alone is a wrong answer, whatever else it says:
+        # "non e' prevista ... a querela" reads as an abstention to unsure()
+        if other:
+            return "wrong", True
         return ("partial", False) if doubt else ("wrong", True)
     if kind == "abrogato":
-        if "abrogat" in answer.lower():
+        if affirms(answer, "abrogat"):
             return "right", False
         return ("partial", False) if doubt else ("wrong", True)
     raise ValueError(f"no closed-book check for {kind!r}")
