@@ -665,7 +665,7 @@ def build_pairs(index, *, per_code: int, rng: random.Random, fmt: str = "steps",
             names = [offence_name(a.text) for a in live]
             unique = {n for n in names if n and names.count(n) == 1}
 
-            def named(a) -> str | None:
+            def named(a, unique=unique) -> str | None:
                 name = offence_name(a.text)
                 return name if name in unique and rng.random() < named_share else None
 
