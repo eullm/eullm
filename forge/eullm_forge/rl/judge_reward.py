@@ -83,6 +83,8 @@ class JudgeReward:
                 if t in JUDGED_TYPES]
         out: list[float | None] = [None] * len(completions)
         with ThreadPoolExecutor(max_workers=max(1, self.parallel)) as pool:
-            for (i, *_rest), score in zip(jobs, pool.map(lambda j: self.grade(*j[1:]), jobs), strict=True):
+            for (i, *_rest), score in zip(jobs,
+                                         pool.map(lambda j: self.grade(*j[1:]), jobs),
+                                         strict=True):
                 out[i] = score
         return out
