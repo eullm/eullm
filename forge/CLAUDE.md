@@ -164,6 +164,10 @@ seems to change (`docs/cineca/fastlane-plan.md`, "Il primo giorno").
    on**: a job that needs more than three GPUs' memory spreads over three
    GPUs of two nodes (`sbatch_cpt_full.slurm -N 2`), or keeps its optimizer
    state on the node's memory, and asks for whole nodes only as an option.
+   On 9-12-2026 (9,108 jobs waiting) 1- and 2-GPU jobs started within
+   half an hour and no 3-GPU one did: **what can run on two GPUs asks for
+   two** (the judge since that day), and waiting 3-GPU jobs that can are
+   moved in place with `reshape_pending.sh` (`scontrol update`, read back).
 2. **Three GPUs, 24 cores, 340 GB — all three numbers — for a part of a
    node.** Four GPUs or 32 cores make the job exclusive: ask for that only
    when the whole node is meant (rule 1), never by accident through the
