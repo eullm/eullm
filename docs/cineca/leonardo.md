@@ -319,6 +319,12 @@ missing when r2l was to sit the practical held-out exam. They are now in
 files changed since. r2l's GGUF:
 `$WORK/playground-1147/eullm_runs/grpo/r2l-steps-8b-quote/gguf/r2l-steps-8b-quote-q4_k_m.gguf`.
 
+On 2026-12-09, to free space, the 126 files of `playground-1147` that are
+also in `archive-1147` with the same path, size and date (646 GB) were
+replaced by symlinks to the archive's copies (list in
+`$HOME/doppi-1147.txt`): the paths above still work, but **removing
+`archive-1147` breaks them**; move the files back first.
+
 ## What the published 0.7.5-rc4 binaries actually do here (6 Sep 2026)
 
 | Artifact | Result |
