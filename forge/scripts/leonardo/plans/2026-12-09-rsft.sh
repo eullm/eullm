@@ -15,8 +15,14 @@
 # The lanes (stage3_sft.py, LoRA rank 32, lr 2e-4, 2 epochs, the v06 recipe;
 # --max-length 4096 because a practical prompt carries three texts of up to
 # 3,000 characters, and at 2048 most pairs would be dropped as too long):
-#   rs-cand      the 8B candidate r2l-k850-g1-opd200: does the step close its
-#                gap on the practical exam (41 of 70 against r2l's 48)?
+#   rs-cand-s    the 8B candidate r2l-k850-g1-opd200: does the step close its
+#                gap on the practical exam (41 of 70 against r2l's 48)? A SHORT
+#                SFT: the reasoning pairs and 2,500 rows of v06 drawn once
+#                (v06-sample-2500.jsonl), about 600 steps. The long one first
+#                queued (rs-cand, 23,000 rows, about 2,900 steps) is cancelled:
+#                a long SFT on a model GRPO and OPD have shaped undoes them
+#                (experiments log, section 6: 6,007 steps took devbig from 437
+#                to 415), and a loss there would hide what the reasoning does
 #   rs-r2l       r2l, the CPT's starting point: the control of rs-cpt-r2l
 #   rs-m14       Ministral-3-14B-Instruct untrained: the control of rs-cpt-m14,
 #                and whether the 14B's practical 46 of 145 moves
@@ -93,7 +99,7 @@ lane() {  # name base after links sbatch-shape s3-args
     else
         case "$after" in any:*) dep="--after-any ${after#any:}" ;; "") dep="" ;; *) dep="--after $after" ;; esac
         # shellcheck disable=SC2086
-        j=$(S3_BASE=$base S3_PAIRS="$SNAP $V06" S3_OUT=$G/$n \
+        j=$(S3_BASE=$base S3_PAIRS="${LANE_PAIRS:-$SNAP $V06}" S3_OUT=$G/$n \
             S3_ARGS="--no-format-tokens --max-length 4096 --batch-size 2 --grad-accum 8 $args" \
             bash "$L/submit_chain.sh" $dep "$L/sbatch_stage3.slurm" "$links" -J "eullm-s3-$n" $shape |
             awk '/submitted/{id=$3} END{print id}')
@@ -105,8 +111,38 @@ G1="--gres=gpu:1 --cpus-per-task=8 --mem=120G"
 G2="--gres=gpu:2 --cpus-per-task=16 --mem=240G"
 
 # 1. now: the candidate (merged again first if the cleanup removed it), r2l, the 14B
+# the long SFT of the candidate, queued at first: cancelled with its packaging,
+# its exams and what waits on them (the closed book, the judges), once
+cancel_lane() {  # name
+    local n=$1 ids dep j
+    ids=$(squeue --me -h -n "eullm-s3-$n,eullm-package-$n,eullm-exam-$n,eullm-ready-$n" -o %i | tr "\n" " ")
+    for _ in 1 2 3; do
+        for j in $ids; do
+            dep=$(squeue --me -h -o "%i %E" | awk -v j="$j" 'index($2, j) {print $1}')
+            ids="$ids $dep"
+        done
+        ids=$(echo $ids | tr " " "\n" | sort -u | tr "\n" " ")
+    done
+    # shellcheck disable=SC2086
+    [ -n "$(echo $ids)" ] && scancel $ids && echo "$n: cancelled ($(echo $ids | wc -w) jobs)"
+    [ -f "$G/$n/round.txt" ] && mv "$G/$n/round.txt" "$G/$n/round.txt.cancelled"
+    return 0
+}
+[ -e "$G/rs-cand/CANCELLED" ] || { cancel_lane rs-cand; mkdir -p "$G/rs-cand"; touch "$G/rs-cand/CANCELLED"; }
+V06S=$RD/v06-sample-2500.jsonl
+if [ ! -s "$V06S" ]; then
+    python3 -c '
+import random, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    rows = [x for x in f if x.strip()]
+keep = random.Random(1209).sample(rows, 2500)
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    out.writelines(x if x.endswith("\n") else x + "\n" for x in keep)
+print(f"v06 sample: 2500 of {len(rows)} rows")
+' "$V06" "$V06S" || { rm -f "$V06S"; exit 1; }
+fi
 a=$(after_pkg "$CAND") || exit 1
-lane rs-cand "$G/$CAND/merged" "$a" 6 "$G1" ""
+LANE_PAIRS="$SNAP $V06S" lane rs-cand-s "$G/$CAND/merged" "$a" 3 "$G1" ""
 lane rs-r2l "$R" "" 6 "$G1" ""
 PKG_SBATCH="-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G" CB_SBATCH="$G2" \
     lane rs-m14 "$M14" "" 8 "$G2" "--default-system-file $SP"
@@ -157,5 +193,5 @@ psft e 4
 psft f 5
 psft g 6
 
-sleep 10; lanes_status | sed -n 1,3p
+sleep 10; lanes_status | sed -n 1,4p
 squeue --me -h -o "%j" | sed "s/-[0-9]*$//" | grep -E "s3-rs|rs-|psft|pp-g31|cpt" | sort | uniq -c

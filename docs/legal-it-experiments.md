@@ -1880,3 +1880,11 @@ so that a difference between a lane and its control is the CPT's.
 characters, and `fine_tune_identity` drops an example that does not fit
 rather than cut it, so at the default 2,048 most of the pairs would have been
 left out; how many still are is in each link's log (`Dropped N of M examples`).
+
+**Corrected the same day: the candidate's SFT is short.** Queued, the data
+were 2,537 reasoning pairs and 20,572 v06 pairs, about 2,900 steps at lr
+2e-4 on a model GRPO and OPD have shaped: the long SFT section 6 found to
+undo them (6,007 steps, devbig 437 to 415), and a loss there would hide what
+the reasoning pairs do. `rs-cand` is cancelled; `rs-cand-s` trains on the
+2,537 pairs and 2,500 v06 rows drawn once (seed 1209), about 600 steps.
+`rs-r2l` stays long, as the control of `rs-cpt-r2l` on the same data.
