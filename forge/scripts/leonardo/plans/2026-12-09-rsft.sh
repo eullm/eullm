@@ -162,13 +162,22 @@ for x in r2l-k10:rs-cpt-r2l m14-k10:rs-cpt-m14; do
 done
 
 # 3. the reasoning pairs: seeds 3 and 4 resumed where questions are left,
-#    seeds 5 and 6 new (questions first, shard chains behind each). Seeds 5
-#    and 6 on two GPUs (plans/2026-12-09-two-gpu.sh): the questions a chain
-#    of two links that resumes, the pairs in six shards, since one teacher
-#    writes half as many pairs an hour as two
+#    seeds 5 and 6 new (questions first, three shard chains behind each).
+#    Their questions started on three GPUs before plans/2026-12-09-two-gpu.sh
+#    could move them, so lanes f and g keep three shards: a second run with
+#    six queued shards 3-5, which hold the same questions as shards 0-2
+#    (crc32 % 6 in 3..5 is crc32 % 3 in 0..2); plans/2026-12-09-fg-fix.sh
+#    cancelled them. A lane's shard count never changes once it is queued
 psft() {  # lane seed [shards]
-    local x=$1 seed=$2 n=${3:-3} p pp="" k o left
+    local x=$1 seed=$2 n=${3:-3} p pp="" k o left have
     p=$RD/prompts-practical-g31-s$seed.jsonl
+    # the shards already queued or written fix the lane's count
+    have=$({ squeue --me -h -o %j | sed -n "s/^eullm-psft-$x-s\([0-9]*\)$/\1/p"
+             find "$RD" -maxdepth 1 -name "pratica-sft-$x-s*.jsonl" | sed -n "s/.*-s\([0-9]*\)\.jsonl$/\1/p"
+           } | sort -n | tail -1)
+    if [ -n "$have" ] && [ "$((have + 1))" != "$n" ]; then
+        echo "!! psft-$x: shards 0-$have queued or written, not $n: left as it is"; return 0
+    fi
     if [ ! -s "$p" ]; then
         if queued "eullm-pp-g31-s$seed"; then
             pp=$(squeue --me -h -n "eullm-pp-g31-s$seed" -o %i | sort -n | tail -1)
@@ -195,8 +204,8 @@ psft() {  # lane seed [shards]
 }
 psft d 3
 psft e 4
-psft f 5 6
-psft g 6 6
+psft f 5
+psft g 6
 
 sleep 10; lanes_status | sed -n 1,4p
 squeue --me -h -o "%j" | sed "s/-[0-9]*$//" | grep -E "s3-rs|rs-|psft|pp-g31|cpt" | sort | uniq -c
