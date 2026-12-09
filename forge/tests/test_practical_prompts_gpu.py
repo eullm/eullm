@@ -55,7 +55,10 @@ def test_teacher_servers_skip_the_gpu_the_retrieval_models_use(monkeypatch, tmp_
     _Server.started = []
     monkeypatch.setattr("eullm_forge.eval.dense.build_hybrid", lambda *a, **k: _Index())
     monkeypatch.setattr("eullm_forge.eval.gguf.LlamaServer", _Server)
-    monkeypatch.setattr(mod, "groups", lambda *a, **k: [])
+    # one group the teacher refuses: the servers start, no row is written
+    group = [type("A", (), {"code": "cc", "number": "1"})()]
+    monkeypatch.setattr(mod, "groups", lambda *a, **k: [group])
+    monkeypatch.setattr(mod, "generate", lambda todo, ask, workers: iter([(group, None, "x")]))
     out = tmp_path / "prompts.jsonl"
     assert mod.main(["--norms", str(tmp_path / "n.jsonl"), "--embedder", "e",
                      "--serve", "t.gguf", "--gpus", "0,1,2", "--out", str(out)]) == 1

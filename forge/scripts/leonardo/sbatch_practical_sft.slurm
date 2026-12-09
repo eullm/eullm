@@ -1,7 +1,11 @@
 #!/bin/bash
 # Practical cases solved step by step (practical_sft.py): the teacher on the
-# first two GPUs, one llama-server each, the judge on the third. Two-hour
-# links of a chain; each resumes from the attempts logged by the one before.
+# first GPU and the judge on the second (on three GPUs, given with
+# --gres=gpu:3 --cpus-per-task=24 --mem=340G, the teacher takes two). Two
+# GPUs since 2026-12-09, when 2-GPU jobs started and 3-GPU ones did not: half
+# as many pairs an hour a chain, so a chain is given half the questions
+# (--shard K/N with twice the N). Two-hour links of a chain; each resumes
+# from the attempts logged by the one before.
 #
 #   PS_PROMPTS=$WORK/eullm_runs/grpo/prompts-practical.jsonl \
 #   PS_OUT=$WORK/eullm_runs/reasoning/pratica-sft.jsonl \
@@ -21,9 +25,9 @@
 #SBATCH --partition=boost_usr_prod
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=24
-#SBATCH --gres=gpu:3
-#SBATCH --mem=340G
+#SBATCH --cpus-per-task=16
+#SBATCH --gres=gpu:2
+#SBATCH --mem=240G
 #SBATCH --time=02:00:00
 #SBATCH --output=logs/%x-%j.out
 
