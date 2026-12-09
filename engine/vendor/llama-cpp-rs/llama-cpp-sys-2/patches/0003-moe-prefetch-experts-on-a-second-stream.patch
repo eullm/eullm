@@ -82,7 +82,7 @@ index 000000000..73a0b3eea
 +}
 +#endif
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 88def1505..49285abbb 100644
+index 91b63bc95..7bfc19b9b 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -10,6 +10,7 @@
@@ -93,7 +93,7 @@ index 88def1505..49285abbb 100644
  #include "ggml-alloc.h"
  #include "ggml-impl.h"
  
-@@ -1194,6 +1195,57 @@ struct ggml_backend_sched_split {
+@@ -1199,6 +1200,57 @@ struct ggml_backend_sched_split {
      struct ggml_cgraph graph;
  };
  
@@ -151,7 +151,7 @@ index 88def1505..49285abbb 100644
  struct ggml_backend_sched {
      bool is_reset; // true if the scheduler has been reset since the last graph split
      bool is_alloc;
-@@ -1243,6 +1295,7 @@ struct ggml_backend_sched {
+@@ -1248,6 +1300,7 @@ struct ggml_backend_sched {
  
      ggml_backend_sched_realloc_callback callback_realloc;
      void * callback_realloc_user_data;
@@ -159,7 +159,7 @@ index 88def1505..49285abbb 100644
  
      char * context_buffer;
      size_t context_buffer_size;
-@@ -1291,6 +1344,217 @@ static void ggml_backend_sched_split_inputs_grow(struct ggml_backend_sched_split
+@@ -1296,6 +1349,217 @@ static void ggml_backend_sched_split_inputs_grow(struct ggml_backend_sched_split
      split->inputs_capacity = new_cap;
  }
  
@@ -377,7 +377,7 @@ index 88def1505..49285abbb 100644
  static void ggml_backend_sched_graph_inputs_grow(ggml_backend_sched_t sched) {
      int new_cap = GGML_SCHED_MAX_SPLIT_INPUTS;
      if (sched->graph_inputs_capacity > 0) {
-@@ -1499,6 +1763,11 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -1504,6 +1768,11 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
      sched->n_splits = 0;
      sched->n_graph_inputs = 0;
      sched->is_reset = false;
@@ -389,7 +389,7 @@ index 88def1505..49285abbb 100644
  
      struct ggml_init_params params = {
          /* .mem_size =   */ sched->context_buffer_size,
-@@ -1820,11 +2089,23 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -1836,11 +2105,23 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                              tensor_id_copy(src_id, cur_backend_id, c) = tensor_copy;
                              SET_CAUSE(tensor_copy, "4.cpy");
                          }
@@ -413,7 +413,7 @@ index 88def1505..49285abbb 100644
                      }
                      // inputs of nodes that are not computed (e.g. the unselected branches of ggml_build_forward_select)
                      // stay in the split so that the allocation does not change, but they do not need to be copied
-@@ -2123,7 +2404,11 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+@@ -2139,7 +2420,11 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
          if (sched->debug_realloc > 0) {
              // we are interested only in situations where the graph was reallocated even though its size remained the same [GGML_SCHED_DEBUG_REALLOC]
              // example: https://github.com/ggml-org/llama.cpp/pull/17143
@@ -426,7 +426,7 @@ index 88def1505..49285abbb 100644
  
              if (unexpected || sched->debug_realloc > 1) {
                  GGML_ABORT("%s: unexpected graph reallocation (graph size = %d, nodes = %d, leafs = %d), debug_realloc = %d\n", __func__,
-@@ -2286,6 +2571,12 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2302,6 +2587,12 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
  
      int prev_backend_id = -1;
  
@@ -439,7 +439,7 @@ index 88def1505..49285abbb 100644
      for (int split_id = 0; split_id < sched->n_splits; split_id++) {
          struct ggml_backend_sched_split * split = &splits[split_id];
          int split_backend_id = split->backend_id;
-@@ -2301,6 +2592,16 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2317,6 +2608,16 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
              }
          }
  
@@ -456,7 +456,7 @@ index 88def1505..49285abbb 100644
          // copy the input tensors to the split backend
          // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
          bool host_read_pending = false;
-@@ -2319,11 +2620,31 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2335,11 +2636,31 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          ggml_backend_sched_prefetch_inputs(sched, split_id);
          for (int input_id = 0; input_id < split->n_inputs; input_id++) {
              struct ggml_tensor * input = split->inputs[input_id];
@@ -489,7 +489,7 @@ index 88def1505..49285abbb 100644
          if (!sched->callback_eval) {
              enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
              if (ec != GGML_STATUS_SUCCESS) {
-@@ -2368,6 +2689,12 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2384,6 +2705,12 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
              ggml_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
          }
  
@@ -502,7 +502,7 @@ index 88def1505..49285abbb 100644
          prev_backend_id = split_backend_id;
      }
  
-@@ -2455,6 +2782,7 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2471,6 +2798,7 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
      if (sched == NULL) {
          return;
      }
@@ -510,7 +510,7 @@ index 88def1505..49285abbb 100644
      for (int b = 0; b < sched->n_backends; b++) {
          for (int c = 0; c < sched->n_copies; c++) {
              ggml_backend_event_free(sched->events[b][c]);
-@@ -2536,9 +2864,15 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2552,9 +2880,15 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
  
      ggml_backend_sched_split_graph(sched, graph);
  
@@ -526,7 +526,7 @@ index 88def1505..49285abbb 100644
  
      sched->is_alloc = true;
  
-@@ -2571,6 +2905,9 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+@@ -2587,6 +2921,9 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
      for (int i = 0; i < sched->n_backends; i++) {
          ggml_backend_synchronize(sched->backends[i]);
      }
@@ -536,7 +536,7 @@ index 88def1505..49285abbb 100644
      if (!sched->is_alloc) {
          // if the graph is not already allocated, always use copy 0 after a synchronization
          // this ensures that during generation the same copy is used every time,
-@@ -2597,6 +2934,14 @@ void ggml_backend_sched_set_realloc_callback(ggml_backend_sched_t sched, ggml_ba
+@@ -2613,6 +2950,14 @@ void ggml_backend_sched_set_realloc_callback(ggml_backend_sched_t sched, ggml_ba
      sched->callback_realloc_user_data = user_data;
  }
  
@@ -552,7 +552,7 @@ index 88def1505..49285abbb 100644
      GGML_ASSERT(sched);
      return sched->n_splits;
 diff --git a/include/llama.h b/include/llama.h
-index 9cc17a82b..581677209 100644
+index 893602b1f..d41c133c7 100644
 --- a/include/llama.h
 +++ b/include/llama.h
 @@ -408,6 +408,7 @@ extern "C" {
@@ -564,7 +564,7 @@ index 9cc17a82b..581677209 100644
          // Abort callback
          // if it returns true, execution of llama_decode() will be aborted
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 54b30f8e2..1fe98db3a 100644
+index 4485e4436..b53542b6a 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,6 +1,7 @@
@@ -594,7 +594,7 @@ index 54b30f8e2..1fe98db3a 100644
  
      sched_params_cur = params;
  }
-@@ -4482,6 +4488,7 @@ llama_context_params llama_context_default_params() {
+@@ -4486,6 +4492,7 @@ llama_context_params llama_context_default_params() {
          /*.type_v                      =*/ GGML_TYPE_F16,
          /*.moe_cache_size              =*/ 0,
          /*.moe_cache_cpu_share         =*/ 0.0f,

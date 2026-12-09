@@ -13,10 +13,10 @@ model mmap'd read-only be pinned.
 EuLLM patch on llama.cpp b11925. Used by 0002.
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index fbac41fdb..93a763348 100644
+index c94ed7c31..832ebaae6 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -3969,6 +3969,32 @@ void ggml_backend_cuda_unregister_host_buffer(void * buffer) {
+@@ -3991,6 +3991,32 @@ void ggml_backend_cuda_unregister_host_buffer(void * buffer) {
      }
  }
  
@@ -49,7 +49,7 @@ index fbac41fdb..93a763348 100644
  
  // backend device
  
-@@ -4876,6 +4902,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -4901,6 +4927,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_unregister_host_buffer") == 0) {
          return (void *)ggml_backend_cuda_unregister_host_buffer;
      }
