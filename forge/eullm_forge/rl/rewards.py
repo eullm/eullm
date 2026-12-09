@@ -421,4 +421,4 @@ def answer_reward(completions, tipo, keywords, **_) -> list[float | None]:
     # down by one point, which cancels what the judge pays for it.
     return [(-1.0 if quote_cut_short(_text(c)) else None) if t in JUDGED_TYPES
             else score_answer(_text(c), t, k)
-            for c, t, k in zip(completions, tipo, keywords)]
+            for c, t, k in zip(completions, tipo, keywords, strict=True)]
