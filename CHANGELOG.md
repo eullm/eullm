@@ -18,6 +18,9 @@ something changed, less so for understanding what it means.
 ### Changed
 - **llama.cpp b13119.** Qwen4 (`qwen4exp`): GGUFs with fused QKV projections, MTP drafts normalized as vLLM and SGLang do (more drafts kept, the same answer), control vectors, and decoding with a q8_0 KV cache that no longer slows down as the conversation grows. Vulkan decodes faster (each block dequantized once per row, Flash Attention split_k). Fixed upstream: argmax returning -1 on rows of only -inf on CUDA, an int32 overflow in detokenization, a jinja comparison that ignored its operator.
 
+### Fixed
+- **Models pulled from Hugging Face are checked against their SHA-256.** A `hf.co/…` pull (from the Model hub too) was saved unverified, with the warning "No integrity digest recorded … downloaded without SHA-256 verification", although Hugging Face publishes the SHA-256 of every GGUF. Each file and shard, and the projector, is now checked against it before it is put in place; a file that does not match is deleted and the pull fails. When the Hub cannot be asked, the download goes on as before, unverified, and the log says why.
+
 ## 0.10.40 — 2026-12-05
 
 ### Added
