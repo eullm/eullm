@@ -88,7 +88,7 @@ run() {  # name model links sbatch-shape...
     elif [ -e "$C/$n/DONE" ]; then
         last=""
     else
-        last=$(CPT_MODEL=$m CPT_OUT=$C/$n CPT_DATA="$D10" CPT_REPLAY=$RP CPT_ARGS="--epochs 4 --lr 1e-5" \
+        last=$(CPT_MODEL=$m CPT_OUT=$C/$n CPT_DATA="$D10" CPT_REPLAY=$RP CPT_ARGS="--epochs 4 --lr 1e-5 ${RUN_ARGS:-}" \
             bash "$L/submit_chain.sh" ${s:+--after $s} "$L/sbatch_cpt_full.slurm" "$links" "$@" \
             -J "eullm-cpt-$n" | awk '/submitted/{id=$3} END{print id}')
     fi
@@ -98,6 +98,8 @@ run() {  # name model links sbatch-shape...
 }
 run r2l-k10 "$R" 16
 if [ -f "$M14/config.json" ]; then
-    run m14-k10 "$M14" 16 -N 2
+    # the 14B stops at 90 minutes: a link killed at its wall time while saving
+    # (2026-12-09, checkpoint-1690) left a checkpoint the next could not resume
+    RUN_ARGS="--stop-after 5400" run m14-k10 "$M14" 16 -N 2
 else echo "!! no Ministral-3-14B at $M14 yet"; fi
 squeue --me -h -o "%j %D" | sed "s/-[0-9]* / /" | grep -E "cpt" | sort | uniq -c

@@ -61,8 +61,41 @@ def mixed_order(n_main: int, n_replay: int, share: float, seed: int) -> list[tup
 
 
 def last_checkpoint(ckpt: Path) -> str | None:
+    """The newest COMPLETE checkpoint, by step.
+
+    The Trainer writes ``trainer_state.json`` after the weights and the
+    optimizer, and removes older checkpoints only after it: a checkpoint
+    without it was cut off while saving, and the one before it is still
+    there. On 2026-12-09 the 14B's link was killed at its wall time while
+    saving ``checkpoint-1690``, and the next link died resuming from it
+    (``FileNotFoundError: .../checkpoint-1690/trainer_state.json``).
+    """
     cps = sorted(ckpt.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
-    return str(cps[-1]) if cps else None
+    done = [p for p in cps if (p / "trainer_state.json").is_file()]
+    return str(done[-1]) if done else None
+
+
+def partial_checkpoints(ckpt: Path) -> list[Path]:
+    """Checkpoints cut off while saving (no ``trainer_state.json``)."""
+    return [p for p in ckpt.glob("checkpoint-*") if not (p / "trainer_state.json").is_file()]
+
+
+def set_aside(partial: list[Path]) -> list[Path]:
+    """Rename cut-off checkpoints out of the Trainer's sight; the new names.
+
+    Left as ``checkpoint-N``, one numbered above the next save would count as
+    the newest, and ``save_total_limit=1`` would delete the complete one.
+    """
+    moved = []
+    for p in partial:
+        dst = p.with_name(f"partial-{p.name}")
+        k = 1
+        while dst.exists():
+            k += 1
+            dst = p.with_name(f"partial{k}-{p.name}")
+        p.rename(dst)
+        moved.append(dst)
+    return moved
 
 
 def warmup_steps(total: int, share: float = 0.02) -> int:
@@ -189,10 +222,21 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"[cpt] only {share:.0%} of the weights in {layers}: a stack is missing")
 
     class StopAfter(TrainerCallback):
+        saving = 0.0
+
         def on_step_end(self, args, state, control, **kw):
             if a.stop_after and time.monotonic() - t0 > a.stop_after:
                 control.should_save = True
                 control.should_training_stop = True
+            if control.should_save:
+                self.saving = time.monotonic()
+
+        def on_save(self, args, state, control, **kw):
+            # how long a save takes, so that --stop-after leaves room for it
+            if self.saving and rank == 0:
+                print(f"[cpt] checkpoint-{state.global_step} saved in "
+                      f"{time.monotonic() - self.saving:.0f} s", flush=True)
+            self.saving = 0.0
             if state.global_step == 1 and rank == 0:
                 print(f"[cpt] peak memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB "
                       f"of {torch.cuda.get_device_properties(0).total_memory / 2**30:.0f}",
@@ -222,6 +266,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     trainer = Trainer(model=model, args=targs, train_dataset=Rows(), callbacks=[StopAfter()])
     resume = last_checkpoint(a.out / "ckpt")
+    partial = partial_checkpoints(a.out / "ckpt")
+    if partial and not resume:
+        raise SystemExit(f"[cpt] only checkpoints cut off while saving in {a.out / 'ckpt'} "
+                         f"({', '.join(p.name for p in partial)}): not starting again from step 0")
+    if partial and rank == 0:
+        moved = set_aside(partial)
+        print(f"[cpt] cut off while saving, set aside: {', '.join(p.name for p in moved)}",
+              flush=True)
     if rank == 0:
         print(f"[cpt] {', '.join(layers)} wrapped ({share:.0%} of the weights), "
               f"resume from {resume or 'the start'}; loaded in {time.monotonic() - t0:.0f} s",
