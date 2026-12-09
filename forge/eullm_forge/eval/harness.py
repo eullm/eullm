@@ -39,7 +39,7 @@ def evaluate_qa(items: list[EvalItem], answers: dict[str, str]) -> dict:
     from the mean and counted in ``keyword_items``.
     """
     results: list[QAResult] = [score_item(answers.get(it.id, ""), it) for it in items]
-    measured = [r.keyword_coverage for r, it in zip(results, items) if it.keywords]
+    measured = [r.keyword_coverage for r, it in zip(results, items, strict=True) if it.keywords]
     summary = aggregate(results)
     summary["keyword_coverage"] = (sum(measured) / len(measured)) if measured else float("nan")
     summary["keyword_items"] = len(measured)
@@ -48,7 +48,7 @@ def evaluate_qa(items: list[EvalItem], answers: dict[str, str]) -> dict:
         "per_item": [
             {"id": r.id, "exact": r.exact,
              "keyword_coverage": (r.keyword_coverage if it.keywords else None)}
-            for r, it in zip(results, items)
+            for r, it in zip(results, items, strict=True)
         ],
     }
 
