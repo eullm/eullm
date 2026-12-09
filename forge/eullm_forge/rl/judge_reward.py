@@ -79,10 +79,12 @@ class JudgeReward:
     def __call__(self, completions, tipo, question, reference, rubric, **_) -> list[float | None]:
         jobs = [(i, q, ref, _text(c), rub)
                 for i, (c, t, q, ref, rub) in enumerate(zip(completions, tipo, question,
-                                                            reference, rubric))
+                                                            reference, rubric, strict=True))
                 if t in JUDGED_TYPES]
         out: list[float | None] = [None] * len(completions)
         with ThreadPoolExecutor(max_workers=max(1, self.parallel)) as pool:
-            for (i, *_rest), score in zip(jobs, pool.map(lambda j: self.grade(*j[1:]), jobs)):
+            for (i, *_rest), score in zip(jobs,
+                                         pool.map(lambda j: self.grade(*j[1:]), jobs),
+                                         strict=True):
                 out[i] = score
         return out
