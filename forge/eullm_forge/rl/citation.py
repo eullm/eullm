@@ -42,4 +42,4 @@ def citation_reward(completions, tipo, code, articolo, **_) -> list[float | None
     0 when it does not; None for the other kinds and for rows naming none."""
     return [(1.0 if cites(_text(c), cd, str(a)) else 0.0)
             if t in JUDGED_TYPES and cd and str(a or "") else None
-            for c, t, cd, a in zip(completions, tipo, code, articolo)]
+            for c, t, cd, a in zip(completions, tipo, code, articolo, strict=True)]
