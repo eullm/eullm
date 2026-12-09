@@ -2596,24 +2596,30 @@
         return;
       }
       for (const m of data.models) {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "hub-row";
-        row.dataset.id = m.id;
-        const [owner, repo] = m.id.split("/");
-        const age = m.updated ? relativeDate(m.updated) : "";
-        row.innerHTML =
-          `<span class="hub-avatar" aria-hidden="true">${escapeHtml((owner || "?")[0].toUpperCase())}</span>` +
-          `<span class="hub-row-main"><span class="hub-row-name">${escapeHtml(repo || m.id)}</span>` +
-          `<span class="hub-row-sub">${escapeHtml(owner || "")}${m.gated ? " · gated" : ""}</span></span>` +
-          `<span class="hub-row-meta"><span title="Downloads">↓ ${humanCount(m.downloads)}</span>` +
-          `<span title="Likes">♥ ${humanCount(m.likes)}</span>${age ? `<span>${escapeHtml(age)}</span>` : ""}</span>`;
-        row.addEventListener("click", () => showRepo(m.id));
-        catalogEls.results.appendChild(row);
+        catalogEls.results.appendChild(repoRow(m));
       }
     } catch (err) {
       if (seq === searchSeq) catalogError(catalogEls.results, `Search failed: ${err.message}`);
     }
+  }
+
+  // One Hub repo as a row that opens it: in the search results, and among
+  // the GGUF conversions offered for a repo that has none of its own.
+  function repoRow(m) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "hub-row";
+    row.dataset.id = m.id;
+    const [owner, repo] = m.id.split("/");
+    const age = m.updated ? relativeDate(m.updated) : "";
+    row.innerHTML =
+      `<span class="hub-avatar" aria-hidden="true">${escapeHtml((owner || "?")[0].toUpperCase())}</span>` +
+      `<span class="hub-row-main"><span class="hub-row-name">${escapeHtml(repo || m.id)}</span>` +
+      `<span class="hub-row-sub">${escapeHtml(owner || "")}${m.gated ? " · gated" : ""}</span></span>` +
+      `<span class="hub-row-meta"><span title="Downloads">↓ ${humanCount(m.downloads)}</span>` +
+      `<span title="Likes">♥ ${humanCount(m.likes)}</span>${age ? `<span>${escapeHtml(age)}</span>` : ""}</span>`;
+    row.addEventListener("click", () => showRepo(m.id));
+    return row;
   }
 
   function relativeDate(iso) {
@@ -2693,6 +2699,8 @@
       arch.textContent =
         `Architecture ${data.architecture}: this build cannot load it. Downloading would ` +
         `spend the transfer for nothing — it needs a newer llama.cpp than this binary was built with.`;
+    } else if (data.architecture && data.conversions) {
+      arch.textContent = `Architecture ${data.architecture}: this build can load it once it is in GGUF.`;
     } else if (data.architecture) {
       arch.textContent = `Architecture ${data.architecture}: this build can load it.`;
     } else {
@@ -2742,6 +2750,33 @@
 
     for (const q of data.quants) {
       list.appendChild(quantRow(q));
+    }
+    // No GGUF file here: these are the original weights, which the engine
+    // cannot load. An empty list under "this build can load it" read as a
+    // repo with nothing to pick; what helps is the GGUF repos made from it.
+    if (data.conversions) {
+      const none = document.createElement("p");
+      none.className = "catalog-note catalog-warn";
+      none.textContent =
+        "This repo has no GGUF file: it holds the original weights, which the engine cannot load. " +
+        "Download a GGUF conversion of it instead.";
+      head.appendChild(none);
+      const conv = data.conversions;
+      const found = document.createElement("p");
+      found.className = "catalog-note";
+      if (conv.error) {
+        found.textContent = `Looking for conversions failed: ${conv.error}`;
+      } else if (!conv.models.length) {
+        found.textContent = "No GGUF conversion of it is published on Hugging Face yet.";
+      } else if (conv.found_by === "name") {
+        found.textContent =
+          "GGUF repos whose name contains this model's. None declares it as its base model, " +
+          "so check the card before downloading.";
+      } else {
+        found.textContent = "GGUF conversions that declare this repo as their base model, most downloaded first.";
+      }
+      list.appendChild(found);
+      for (const m of conv.models || []) list.appendChild(repoRow(m));
     }
     catalogEls.detail.append(head, list);
     // Smallest first is the useful end of the list, so start there rather than

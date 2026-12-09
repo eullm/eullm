@@ -2301,8 +2301,29 @@ chat UI contacts nothing else). `q` is the text to look for, `limit` how many
 `likes`, `trending` or `newest`. With a `sort` and no `q`, every GGUF repo in
 that order, which is what the Model hub's Discover tab opens with.
 
+A `q` of one word that is the name of a Hugging Face account (`domyn`,
+`unsloth`) puts that account's own GGUF repos first, then the rest in `sort`
+order: by downloads alone, the conversions other people make of a company's
+models come above the one the company publishes.
+
 ```bash
 curl "http://localhost:11434/api/hf/search?q=qwen3&sort=newest&limit=5"
+```
+
+#### `GET /api/hf/repo`
+
+One repo's quantizations (`id=<owner>/<repo>`), each with its size, a
+`verdict` on whether it runs on this machine (`fits`, `tight`, `too_large`,
+`unknown`) and the `pull` name to download it, plus the architecture and
+licence the Hub states. A repo with no GGUF file (the original weights,
+which the engine cannot load) also gets `conversions`: the GGUF repos made
+from it, most downloaded first. `found_by` says how they were found:
+`model_tree` when their card declares this repo as the model they quantize,
+`name` when none does and they were found by a name that contains this
+repo's, so possibly a different model.
+
+```bash
+curl "http://localhost:11434/api/hf/repo?id=domyn/Domyn-Edge-SFT"
 ```
 
 #### `POST /api/pull`

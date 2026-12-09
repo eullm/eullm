@@ -287,6 +287,22 @@ async fn hf_repo(
     // they are already in hand. A failure here becomes "not declared", which
     // the UI renders as a question rather than as a verdict.
     let facts = facts.unwrap_or_default();
+    // A repo with no GGUF file is the original weights (safetensors), which
+    // this engine cannot load. Showing its architecture and licence above an
+    // empty list read as "this will run, pick a file"; what it needs is the
+    // GGUF repos made from it. Asked only then, so an ordinary repo costs no
+    // third request. Not finding any is an answer, not an error.
+    let conversions = if contents.quants.is_empty() {
+        match crate::registry::find_gguf_conversions(id, 12).await {
+            Ok((models, by)) => Some(json!({ "models": models, "found_by": by })),
+            Err(e) => {
+                tracing::warn!("Looking up GGUF conversions of {id} failed: {e}");
+                Some(json!({ "models": [], "error": e.to_string() }))
+            }
+        }
+    } else {
+        None
+    };
     let arch_supported = facts
         .architecture
         .as_deref()
@@ -346,6 +362,8 @@ async fn hf_repo(
             "license": facts.license,
             "license_name": facts.license_name,
             "license_url": facts.license_url,
+            // Present only when the repo has no GGUF of its own.
+            "conversions": conversions,
         })),
     )
 }

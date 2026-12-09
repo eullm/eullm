@@ -1333,9 +1333,6 @@ pub struct HfModelSummary {
 /// `EULLM_WEB_ALLOWED_DOMAINS` stays the single place the perimeter is
 /// decided. It also means the catalog works from an HPC login node, which is
 /// where model downloads have to happen when compute nodes have no route out.
-/// The `expand[]` parameters are not decoration: without them the Hub omits
-/// `lastModified` and `gated` from a search response entirely, so a row could
-/// not say how old a model is or that it needs an accepted licence.
 pub async fn search_hf_models(
     query: &str,
     limit: usize,
@@ -1344,13 +1341,78 @@ pub async fn search_hf_models(
     let limit = limit.clamp(1, 100);
     // An empty query lists every GGUF repo in that order: what the chat UI's
     // Model hub opens with.
-    let search = if query.is_empty() {
-        String::new()
-    } else {
-        format!("search={}&", urlencode(query))
-    };
+    if query.is_empty() {
+        return list_gguf_repos("", limit, sort).await;
+    }
+    let search = format!("search={}&", urlencode(query));
+    // A query that could be an account's name is also asked as one. The text
+    // search ranks by downloads alone, so typing `domyn` listed six
+    // conversions by other people above the one GGUF repo Domyn publishes,
+    // which was last; and an account whose repos are less downloaded than
+    // other people's copies of them could fall off the page altogether.
+    if !is_account_name(query) {
+        return list_gguf_repos(&search, limit, sort).await;
+    }
+    let author = format!("author={}&", urlencode(query));
+    let (searched, by_author) = tokio::join!(
+        list_gguf_repos(&search, limit, sort),
+        list_gguf_repos(&author, limit, sort),
+    );
+    // The account lookup only reorders: when it fails, the search still
+    // answers, in the order it came.
+    let by_author = by_author.unwrap_or_default();
+    Ok(account_first(query, by_author, searched?, limit))
+}
+
+/// The GGUF repos published from the base model `repo`, most downloaded
+/// first: what to offer when `repo` holds no GGUF file of its own.
+///
+/// Asked by the Hub's model tree first (`base_model:quantized:<repo>`, which
+/// is what a conversion's card declares), and by name when no card declares
+/// it, since not every converter fills it in. The name search can match a
+/// different model whose name merely contains this one, and the UI says the
+/// list was found by name.
+pub async fn find_gguf_conversions(
+    repo: &str,
+    limit: usize,
+) -> Result<(Vec<HfModelSummary>, ConversionsFoundBy), Box<dyn std::error::Error + Send + Sync>> {
+    let limit = limit.clamp(1, 100);
+    let tree = format!("filter=base_model%3Aquantized%3A{}&", urlencode(repo));
+    let found = list_gguf_repos(&tree, limit, HfSort::Downloads).await?;
+    let found: Vec<_> = found.into_iter().filter(|m| m.id != repo).collect();
+    if !found.is_empty() {
+        return Ok((found, ConversionsFoundBy::ModelTree));
+    }
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    let search = format!("search={}&", urlencode(name));
+    let found = list_gguf_repos(&search, limit, HfSort::Downloads).await?;
+    let found = found.into_iter().filter(|m| m.id != repo).collect();
+    Ok((found, ConversionsFoundBy::Name))
+}
+
+/// How [`find_gguf_conversions`] found what it returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversionsFoundBy {
+    /// The conversion's card names this repo as the model it quantizes.
+    ModelTree,
+    /// Its name contains this repo's name, and nothing more is known.
+    Name,
+}
+
+/// One page of the Hub's GGUF repos, narrowed by `params` (each `key=value&`,
+/// already encoded) and in `sort` order.
+///
+/// The `expand[]` parameters are not decoration: without them the Hub omits
+/// `lastModified` and `gated` from a search response entirely, so a row could
+/// not say how old a model is or that it needs an accepted licence.
+async fn list_gguf_repos(
+    params: &str,
+    limit: usize,
+    sort: HfSort,
+) -> Result<Vec<HfModelSummary>, Box<dyn std::error::Error + Send + Sync>> {
     let url = format!(
-        "https://huggingface.co/api/models?{search}filter=gguf&sort={}&direction=-1&limit={limit}\
+        "https://huggingface.co/api/models?{params}filter=gguf&sort={}&direction=-1&limit={limit}\
          &expand%5B%5D=lastModified&expand%5B%5D=downloads&expand%5B%5D=likes&expand%5B%5D=gated",
         sort.as_hub_str(),
     );
@@ -1358,9 +1420,14 @@ pub async fn search_hf_models(
         format!("HuggingFace search returned HTTP {status}")
     })
     .await?;
+    Ok(model_summaries(&body))
+}
+
+/// The rows of a Hub model list, minus any whose id could not safely become
+/// part of a URL and a local directory name.
+fn model_summaries(body: &serde_json::Value) -> Vec<HfModelSummary> {
     let rows = body.as_array().map(Vec::as_slice).unwrap_or(&[]);
-    Ok(rows
-        .iter()
+    rows.iter()
         .filter_map(|m| {
             let id = m.get("id").or_else(|| m.get("modelId"))?.as_str()?;
             // The Hub is free to return whatever it likes here, and this id
@@ -1384,7 +1451,45 @@ pub async fn search_hf_models(
                 gated: !matches!(m.get("gated"), None | Some(serde_json::Value::Bool(false))),
             })
         })
-        .collect())
+        .collect()
+}
+
+/// Whether a query could be the name of a Hub account: one word of the
+/// characters an account name is made of.
+fn is_account_name(query: &str) -> bool {
+    !query.is_empty()
+        && query.len() <= 96
+        && query
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The account's own repos first, in the order asked for, then the rest of
+/// the search. An account name is matched without regard to case, because
+/// the Hub's `author=` is not (`Domyn` finds nothing) while its text search
+/// is, so a repo of the account the lookup missed still moves up.
+fn account_first(
+    query: &str,
+    by_author: Vec<HfModelSummary>,
+    searched: Vec<HfModelSummary>,
+    limit: usize,
+) -> Vec<HfModelSummary> {
+    let owned = |m: &HfModelSummary| {
+        m.id.split('/')
+            .next()
+            .is_some_and(|owner| owner.eq_ignore_ascii_case(query))
+    };
+    let (mine, others): (Vec<_>, Vec<_>) = searched.into_iter().partition(owned);
+    let mut out: Vec<HfModelSummary> = Vec::with_capacity(limit);
+    for m in by_author.into_iter().chain(mine).chain(others) {
+        if out.len() == limit {
+            break;
+        }
+        if !out.iter().any(|o| o.id == m.id) {
+            out.push(m);
+        }
+    }
+    out
 }
 
 /// The orders a Hub search is offered in, by the Hub's own names. A closed
@@ -1691,6 +1796,88 @@ mod catalog_tests {
         assert_eq!(HfSort::parse("likes").as_hub_str(), "likes");
         assert_eq!(HfSort::parse("downloads&x=1").as_hub_str(), "downloads");
         assert_eq!(HfSort::parse("").as_hub_str(), "downloads");
+    }
+
+    fn row(id: &str) -> HfModelSummary {
+        HfModelSummary {
+            id: id.to_string(),
+            downloads: 0,
+            likes: 0,
+            updated: None,
+            gated: false,
+        }
+    }
+
+    fn ids(rows: &[HfModelSummary]) -> Vec<&str> {
+        rows.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    /// Typing `domyn` listed six conversions by other people above the one
+    /// GGUF repo Domyn publishes, because the search ranks by downloads.
+    #[test]
+    fn an_account_s_own_repos_come_before_other_people_s_copies() {
+        let searched = vec![
+            row("prithivMLmods/Domyn-Edge-SFT-GGUF"),
+            row("mradermacher/Domyn-Edge-4B-GGUF"),
+            row("domyn/Domyn-Edge-Teacher-IF-GGUF"),
+        ];
+        let by_author = vec![row("domyn/Domyn-Edge-Teacher-IF-GGUF")];
+        let out = account_first("domyn", by_author, searched, 40);
+        assert_eq!(
+            ids(&out),
+            [
+                "domyn/Domyn-Edge-Teacher-IF-GGUF",
+                "prithivMLmods/Domyn-Edge-SFT-GGUF",
+                "mradermacher/Domyn-Edge-4B-GGUF",
+            ]
+        );
+    }
+
+    /// The Hub's `author=` is case-sensitive and its text search is not, so
+    /// `Domyn` finds no account but the account's repos still move up.
+    #[test]
+    fn an_account_is_matched_whatever_the_case_typed() {
+        let searched = vec![row("someone/Domyn-GGUF"), row("domyn/Domyn-Edge-GGUF")];
+        let out = account_first("Domyn", Vec::new(), searched, 40);
+        assert_eq!(ids(&out), ["domyn/Domyn-Edge-GGUF", "someone/Domyn-GGUF"]);
+    }
+
+    /// Repos only the account lookup found are kept, and the page is no
+    /// longer than was asked for.
+    #[test]
+    fn the_account_s_repos_fill_the_page_first_and_the_limit_holds() {
+        let by_author = vec![row("acme/A-GGUF"), row("acme/B-GGUF")];
+        let searched = vec![row("x/acme-GGUF"), row("y/acme-GGUF")];
+        let out = account_first("acme", by_author, searched, 3);
+        assert_eq!(ids(&out), ["acme/A-GGUF", "acme/B-GGUF", "x/acme-GGUF"]);
+    }
+
+    #[test]
+    fn only_one_word_is_asked_as_an_account() {
+        assert!(is_account_name("domyn"));
+        assert!(is_account_name("prithivMLmods"));
+        assert!(is_account_name("lmstudio-community"));
+        assert!(!is_account_name("qwen3 8b"));
+        assert!(!is_account_name("unsloth/Qwen3"));
+        assert!(!is_account_name("a&b"));
+        assert!(!is_account_name(""));
+    }
+
+    /// A row whose id could not safely be part of a URL or a directory name
+    /// is dropped; `gated` is read from its three shapes.
+    #[test]
+    fn a_hub_list_is_read_and_unsafe_ids_are_dropped() {
+        let body = serde_json::json!([
+            {"id": "domyn/Domyn-Edge-Teacher-IF-GGUF", "downloads": 959, "likes": 1,
+             "lastModified": "2026-12-01T10:00:00.000Z", "gated": false},
+            {"id": "../etc", "downloads": 5},
+            {"modelId": "o/r", "gated": "manual"},
+        ]);
+        let out = model_summaries(&body);
+        assert_eq!(ids(&out), ["domyn/Domyn-Edge-Teacher-IF-GGUF", "o/r"]);
+        assert_eq!(out[0].downloads, 959);
+        assert!(!out[0].gated);
+        assert!(out[1].gated);
     }
 
     fn sizes(files: &[(&str, u64)]) -> (Vec<String>, impl Fn(&str) -> u64 + use<>) {
