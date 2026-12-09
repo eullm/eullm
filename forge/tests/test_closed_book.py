@@ -125,3 +125,25 @@ def test_the_scripts_build_once_and_print_counts_only(tmp_path, capsys):
     shown = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  [")]
     assert len(shown) == 2 and all(ln.startswith("  [wrong]") and "Non esiste" in ln
                                    for ln in shown)
+
+
+def test_a_regime_named_only_to_be_denied_is_not_what_the_answer_says():
+    """2026-12-09: the reasoning-trained 8B names the regime and denies the
+    other one; both shapes below scored partial, and "non risulta abrogato"
+    scored right on a repealed article."""
+    proc = {"metadata": {"tipo": "procedibilita"}, "keywords": ["querela"]}
+    right = ("Secondo l'art. 2633 del codice civile, il reato previsto dall'articolo e' "
+             "procedibile a querela. Non e' prevista la procedibilita' d'ufficio per questo reato.")
+    wrong = ("Secondo l'art. 2629 del codice civile, il reato previsto dall'articolo e' "
+             "procedibile d'ufficio. Non e' prevista alcuna condizione di procedibilita' "
+             "a querela.")
+    assert score(proc, right) == ("right", False)
+    assert score(proc, wrong) == ("wrong", True)
+    assert score(proc, "Non e' procedibile d'ufficio, ma a querela della persona offesa.")[0] \
+        == "right"
+    assert score(proc, "Il reato e' procedibile a querela e d'ufficio.")[0] == "partial"
+    ufficio = {"metadata": {"tipo": "procedibilita"}, "keywords": ["d'ufficio"]}
+    assert score(ufficio, "Si procede d'ufficio e non a querela.")[0] == "right"
+    abrog = {"metadata": {"tipo": "abrogato"}, "keywords": []}
+    assert score(abrog, "L'art. 594 c.p. e' stato abrogato dal d.lgs. 7/2016.")[0] == "right"
+    assert score(abrog, "L'articolo non risulta abrogato ed e' in vigore.")[0] == "wrong"
