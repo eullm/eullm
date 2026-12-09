@@ -166,7 +166,7 @@ def import_rag(
         twice = ", ".join(name for name, n in names.items() if n > 1)
         raise ValueError(f"two sets are named {twice}: a set is named after its file, so "
                          "rename one")
-    for (_, source), dataset in zip(sources, datasets):
+    for (_, source), dataset in zip(sources, datasets, strict=True):
         if not dataset.cases:
             # A set asked for and empty is a mistake upstream — rg_openbook.py
             # given no legislation, say — not a set to train without.
@@ -184,7 +184,7 @@ def import_rag(
     sides: dict = {side: {"cases": 0, "questions": set(), "documents": set(),
                           "labels": Counter()} for side in SPLITS}
     described = []
-    for (kind, source), dataset in zip(sources, datasets):
+    for (kind, source), dataset in zip(sources, datasets, strict=True):
         for case in dataset.cases:
             trace_id = str(uuid.uuid5(_NAMESPACE, f"{dataset.name}\0{case.id}"))
             if trace_id in seen:
@@ -208,7 +208,7 @@ def import_rag(
                 "mode": None,
                 "state": state,
                 "questions": {m.name: question_to_record(question_from_api(body["questions"]["q"]))
-                              for m, body in zip(methods, bodies)},
+                              for m, body in zip(methods, bodies, strict=True)},
                 "answers": {},
                 "policy_removed": {},
                 "client_disconnected": False,
