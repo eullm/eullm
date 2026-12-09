@@ -362,3 +362,24 @@ def test_a_grpo_link_logged_in_the_checkout_is_read_there(tmp_path, runs, monkey
                      ended=[("85", "eullm-grpo-jg-q35-9b-r2n", "COMPLETED", "00:01:17")])
     assert "85 eullm-grpo-jg-q35-9b-r2n: ended in 00:01:17 with nothing left to do" in out
     assert "a link that short did no work" not in out
+
+
+def test_a_spare_link_of_a_finished_pairs_chain_is_not_an_alarm(tmp_path, runs, monkeypatch):
+    """2026-12-09: the seed 3 and 4 chains of practical_sft.py did their
+    questions in the first link, and the 24 links behind found none left and
+    ended in seconds, each flagged as a link that did no work. A link whose
+    shard has no question at all is still flagged."""
+    repo_logs = tmp_path / "repo-logs"
+    repo_logs.mkdir()
+    (repo_logs / "eullm-psft-d-s0-79.out").write_text(
+        "[psft] 371 practical prompts, 371 done already, 0 to do\n"
+        "[psft] every question of this shard answered: nothing left to do\n",
+        encoding="utf-8")
+    (repo_logs / "eullm-psft-d-s1-80.out").write_text(
+        "[psft] 0 practical prompts, 0 done already, 0 to do\n", encoding="utf-8")
+    monkeypatch.setenv("EULLM_REPO_LOGS", str(repo_logs))
+    out = run_status(tmp_path, queue=[],
+                     ended=[("79", "eullm-psft-d-s0", "COMPLETED", "00:00:22"),
+                            ("80", "eullm-psft-d-s1", "COMPLETED", "00:00:21")])
+    assert "79 eullm-psft-d-s0: ended in 00:00:22 with nothing left to do" in out
+    assert "80 eullm-psft-d-s1 ended COMPLETED after only 00:00:21" in out
