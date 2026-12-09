@@ -1895,3 +1895,34 @@ its default system prompt with the date (`'...' ~ today ~ '...'`), where the
 replaces the whole expression. The `fix_mistral_regex` warning in the same
 log is transformers 5 guessing from the version in `config.json`: the 14B's
 `tokenizer.json` already has the corrected pattern.
+
+## 37. 2026-12-09: the recipe's OPD takes the knowledge away
+
+The closed book scored on its five memory kinds only (real articles
+recognised, number from heading, heading from number, terms, penalties:
+`score_closed_book.py`, column `memory`), the three kinds a fixed answer
+wins left out:
+
+| model | memory |
+|---|---:|
+| 4B jpn17 + k11 (`cb-k11-jpn17-s10`) | 45% |
+| `r2l-replay-g1` | 38% |
+| `lora-replay` (r2l + LoRA + replay) | 33% |
+| 30B + k11 (`k11-q30-s10`) | 29% |
+| Flash-Next, untrained | 22-23% |
+| `r2l-k850r256` (r2l + k8 x0.5) | 17% |
+| its GRPO round (`-g1`) | 12% |
+| its OPD (`-g1-opd200`) | 7% |
+| r2l, the candidate, `rs-cand-s` | 7% |
+
+**Overturns** the reading of sections 30-36 that the knowledge stage
+"teaches nothing the recipe keeps": it teaches, and the last step removes
+it. The OPD's teacher is the student's own starting model (r2l, or jpn17
+for the 4B), which never had the knowledge, so distilling toward it brings
+the student back to that model's answers: every lane of the recipe ends at
+r2l's memory whatever its knowledge stage learnt. The product's exams
+(devbig with the text given, r2l at 449 of 472) cannot see it.
+
+Next (`plans/2026-12-09-knowledge-last.sh`): the knowledge adapter added
+last, onto the candidates after GRPO and OPD, as a task vector, and the
+same adapter trained on the 8B candidate itself.
