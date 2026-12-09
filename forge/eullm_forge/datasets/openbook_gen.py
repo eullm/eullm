@@ -219,7 +219,7 @@ def _article_number_pattern(number: str) -> str:
     """
     suffixes = ("bis|ter|quater|quinquies|sexies|septies|octies|novies|decies|undecies|"
                 "duodecies|terdecies|quaterdecies|quinquiesdecies|sexiesdecies|septiesdecies")
-    base, sep, suffix = number.partition("-")
+    base, _, suffix = number.partition("-")
     pat = re.escape(base)
     if suffix:
         return pat + rf"\s*[-–]?\s*{re.escape(suffix)}\b"
