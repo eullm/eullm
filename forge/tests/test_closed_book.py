@@ -113,5 +113,15 @@ def test_the_scripts_build_once_and_print_counts_only(tmp_path, capsys):
     answers.write_text("".join(json.dumps({"id": it["id"], "answer": "Non esiste."}) + "\n"
                                for it in items), encoding="utf-8")
     load("score_closed_book").main([str(out), str(answers)])
-    row = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("r2l"))
+    printed = capsys.readouterr().out
+    row = next(ln for ln in printed.splitlines() if ln.startswith("r2l"))
     assert "100%" in row.split()[4]
+    # the reflex scores on the made-up articles, and nothing on memory
+    assert printed.splitlines()[0].split()[-1] == "memory" and row.split()[-1] == "0%"
+    assert "Non esiste" not in printed
+    # --show prints a few answers of one kind, with their grade
+    load("score_closed_book").main([str(out), str(answers), "--show", "esiste_vera",
+                                    "--show-n", "2"])
+    shown = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  [")]
+    assert len(shown) == 2 and all(ln.startswith("  [wrong]") and "Non esiste" in ln
+                                   for ln in shown)

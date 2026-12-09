@@ -9,7 +9,18 @@ answers given with no doubt expressed ("sure-wrong"), which count against a
 model more than an honest "I do not know"; and how often it says a REAL
 article does not exist ("denies-real"): on 2026-10-27 r2q denied 91% of the
 made-up articles and recognised none of the real ones, a reflex the made-up
-column alone reads as knowledge. Counts only, never a question.
+column alone reads as knowledge. Counts only, never a question, unless
+``--show KIND`` asks for a few answers of one kind, with their grade.
+
+``memory``, the last column, is the share right on the kinds that no fixed
+answer can score: does a real article exist and what it is about, number
+from heading and heading from number, deadlines, penalties. The total
+counts the other four as well, where a reflex scores without knowing
+anything: "non esiste" to every made-up article, "abrogato" to every
+repealed one, a doubt to every ruling, "querela" to most procedibility
+items. On 2026-12-09 the 8B candidate's 304 of 716 held 0% of real articles
+recognised and 95-100% on three reflex columns, while the 30B with the
+knowledge adapter, 238 in total, was far ahead on every memory column.
 
 ``--norms`` leaves out the penalty, procedibility and repeal items whose
 article no longer gives that answer: the suite was drawn by the functions
@@ -36,6 +47,10 @@ from eullm_forge.rl.rewards import denies_existence  # noqa: E402
 SHORT = {"esiste_vera": "esist", "esiste_falsa": "falso", "numero_da_rubrica": "n<-rub",
          "rubrica_da_numero": "rub<-n", "termine": "termi", "pena": "pena",
          "procedibilita": "proc", "abrogato": "abrog", "sentenza_falsa": "sent?"}
+
+
+# the kinds where a fixed answer scores nothing: what the model remembers
+MEMORY_KINDS = ("esiste_vera", "numero_da_rubrica", "rubrica_da_numero", "termine", "pena")
 
 
 def label_of(path: Path) -> str:
@@ -119,8 +134,27 @@ def summarize(items: dict[str, dict], answers: dict[str, str]) -> dict:
             denied += denies_existence(ans)
     total = sum(sum(c.values()) for c in by.values())
     right = sum(c["right"] for c in by.values())
+    mem_n = sum(sum(by[k].values()) for k in MEMORY_KINDS)
+    mem_right = sum(by[k]["right"] for k in MEMORY_KINDS)
     return {"by": by, "n": total, "right": right, "sure_wrong": sure_wrong,
-            "denies_real": denied / real if real else 0.0, "texts": texts}
+            "denies_real": denied / real if real else 0.0, "texts": texts,
+            "memory": mem_right / mem_n if mem_n else None}
+
+
+def show(items: dict[str, dict], answers: dict[str, str], kind: str, n: int) -> list[str]:
+    """Lines with ``n`` answers of one kind: id, grade, what was wanted, the answer."""
+    out = []
+    for i, ans in answers.items():
+        it = items.get(i)
+        if it is None or it["metadata"]["tipo"] != kind:
+            continue
+        grade, _ = score(it, ans)
+        want = it.get("keywords") or it["metadata"].get("high") or ""
+        text = " ".join((ans or "").split())
+        out.append(f"  [{grade}] {i} (wanted: {want}) {text[:500]}")
+        if len(out) >= n:
+            break
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -133,6 +167,10 @@ def main(argv: list[str] | None = None) -> int:
                          "statute texts the question did not give (counts only)")
     ap.add_argument("--norms", nargs="+", type=Path,
                     help="leave out the items the current functions no longer draw")
+    ap.add_argument("--show", choices=KINDS, metavar="KIND",
+                    help="also print a few answers of this kind for each model, with "
+                         "their grade (prints items: never on a held-out suite)")
+    ap.add_argument("--show-n", type=int, default=3, help="how many answers --show prints")
     args = ap.parse_args(argv)
 
     with args.suite.open(encoding="utf-8") as f:
@@ -147,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.texts:
         print("the kind columns: answers that point to statute texts not given, by kind")
     print(f"{'model':<30} {'right':>11} {'sure-wrong':>10} {'denies-real':>11}  "
-          + " ".join(f"{SHORT[k]:>6}" for k in kinds))
+          + " ".join(f"{SHORT[k]:>6}" for k in kinds) + f" {'memory':>7}")
     for path in args.answers:
         with path.open(encoding="utf-8") as f:
             answers = {r["id"]: r.get("answer", "") for r in map(json.loads, filter(str.strip, f))}
@@ -161,9 +199,13 @@ def main(argv: list[str] | None = None) -> int:
             n = sum(c.values())
             num = s["texts"][k] if args.texts else c["right"]
             cells.append(f"{100 * num / n:5.0f}%" if n else f"{'-':>6}")
+        mem = f"{100 * s['memory']:6.0f}%" if s["memory"] is not None else f"{'-':>7}"
         print(f"{label_of(path):<30} {s['right']:>4}/{s['n']:<4} "
               f"{100 * s['right'] / s['n']:3.0f}% {s['sure_wrong']:>9} "
-              f"{100 * s['denies_real']:10.0f}%  " + " ".join(cells))
+              f"{100 * s['denies_real']:10.0f}%  " + " ".join(cells) + f" {mem}")
+        if args.show:
+            for line in show(items, answers, args.show, args.show_n):
+                print(line)
     # Articles that state their procedibility are mostly "a querela" (the
     # ex officio rule is the unwritten default), so "querela" every time scores
     # this much without knowing anything.
