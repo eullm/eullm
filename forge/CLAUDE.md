@@ -174,7 +174,9 @@ seems to change (`docs/cineca/fastlane-plan.md`, "Il primo giorno").
    cores or the memory. One-GPU jobs: 8 cores, 120 GB.
 3. **Changing a queued job:** `scontrol update` takes memory in MB
    (`MinMemoryNode=348160`, not `340G`), and one invalid field fails the
-   whole update silently for the others. Read the result back with
+   whole update silently for the others. And a field can be taken while
+   another that depends on it is not: `CPUsPerTask=16` left `MinCPUsNode` at
+   24 until it was set as well (2026-12-09). Read the result back with
    `scontrol show job`; if a field cannot be changed, cancel and resubmit with
    explicit `--gres/--cpus-per-task/--mem/-t` (dependents first, so nothing
    behind them starts).

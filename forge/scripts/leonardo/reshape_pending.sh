@@ -22,6 +22,10 @@
 # scontrol update (rule 3 of forge/CLAUDE.md): Gres replaces the list, so the
 # job's other entries (tmpfs) are kept; memory in MiB; every job is read back
 # with scontrol show job and reported moved, or not moved with what it shows.
+# MinCPUsNode does not follow CPUsPerTask: on 2026-12-09 the first run left
+# all 60 jobs with two GPUs, 240 GB, CPUs/Task=16 and MinCPUsNode=24, which
+# a node with two free GPUs and 16 free cores cannot take. It is set too,
+# in an update of its own, and a job moved half way is finished on a rerun.
 # RESHAPE_NAMES: another regular expression of job names.
 set -uo pipefail
 APPLY=0
@@ -30,26 +34,33 @@ RE="${RESHAPE_NAMES:-^eullm-(judge|psft-.+)$}"
 CPUS=16
 MEM_MB=245760          # 240G
 moved=0; kept=0; seen=0
+shape() {  # id: its GPUs, CPUs and memory as scontrol shows them
+    scontrol show job "$1" 2>/dev/null |
+        grep -oE "TresPerNode=[^ ]+|MinCPUsNode=[0-9]+|MinMemoryNode=[^ ]+" | tr "\n" " "
+}
+done_shape() { echo "$1" | grep -q "gpu:2" && echo "$1" | grep -q "MinCPUsNode=$CPUS " &&
+               echo "$1" | grep -q "MinMemoryNode=240G"; }
 while read -r id name tres; do
     [[ "$name" =~ $RE ]] || continue
-    case "$tres" in *gpu:3*) ;; *) continue ;; esac
+    case "$tres" in *gpu:3*|*gpu:2*) ;; *) continue ;; esac
+    now=$(shape "$id")
+    done_shape "$now" && continue          # moved already
+    case "$tres" in *gpu:2*) echo "$now" | grep -q "MinCPUsNode=24 " || continue ;; esac
     seen=$((seen + 1))
     # gres/gpu:3,gres/tmpfs:10g -> gpu:2,tmpfs:10g
     gres=$(echo "$tres" | sed -e "s#gres/##g" -e "s#gpu:3#gpu:2#")
     if [ "$APPLY" = 0 ]; then
-        echo "would move $id $name: $tres -> Gres=$gres CPUsPerTask=$CPUS MinMemoryNode=$MEM_MB"
+        echo "would move $id $name: $now-> Gres=$gres CPUsPerTask=$CPUS MinCPUsNode=$CPUS MinMemoryNode=$MEM_MB"
         continue
     fi
     scontrol update JobId="$id" Gres="$gres" CPUsPerTask="$CPUS" MinMemoryNode="$MEM_MB" 2>&1 |
         sed "s/^/  $id: /"
-    show=$(scontrol show job "$id" 2>/dev/null)
-    g=$(echo "$show" | grep -o "TresPerNode=[^ ]*" | head -1)
-    c=$(echo "$show" | grep -o "MinCPUsNode=[0-9]*" | head -1)
-    m=$(echo "$show" | grep -o "MinMemoryNode=[^ ]*" | head -1)
-    if echo "$g" | grep -q "gpu:2" && [ "$c" = "MinCPUsNode=$CPUS" ] && [ "$m" = "MinMemoryNode=240G" ]; then
-        moved=$((moved + 1)); echo "moved     $id $name: $g $c $m"
+    scontrol update JobId="$id" NumCPUs="$CPUS" MinCPUsNode="$CPUS" 2>&1 | sed "s/^/  $id: /"
+    now=$(shape "$id")
+    if done_shape "$now"; then
+        moved=$((moved + 1)); echo "moved     $id $name: $now"
     else
-        kept=$((kept + 1)); echo "NOT moved $id $name: $g $c $m"
+        kept=$((kept + 1)); echo "NOT moved $id $name: $now"
     fi
 done < <(squeue --me -h -t PD -o "%i %j %b")
 if [ "$APPLY" = 0 ]; then
