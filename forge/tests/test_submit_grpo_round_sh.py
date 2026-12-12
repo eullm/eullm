@@ -313,3 +313,47 @@ def test_nothing_is_removed_while_the_scratch_has_room(tmp_path):
     assert r.returncode == 0, r.stderr + r.stdout
     assert ({"a", "b"} <= {p.name for p in root.iterdir()}
             and "removed from the scratch" not in r.stdout)
+
+
+def _times(log: Path, name: str) -> tuple[set, set]:
+    """The -t of a round's exams and of its judges."""
+    exams, judges = set(), set()
+    for ln in log.read_text(encoding="utf-8").splitlines():
+        args = ln.split("|")[1].split()
+        t = args[args.index("-t") + 1] if "-t" in args else None
+        if f"eullm-exam-{name}" in args:
+            exams.add(t)
+        elif "sbatch_judge.slurm" in ln:
+            judges.add(t)
+    return exams, judges
+
+
+def test_exams_and_judges_ask_for_what_they_take(tmp_path):
+    # 2026-12-12: 212 exams ended in at most 27 minutes and 146 judges in 13,
+    # against the two hours they asked for behind 8,800 waiting jobs
+    env, log = _setup(tmp_path)
+    start = Path(env["WORK"]) / "start"
+    with open(start / "model.safetensors", "wb") as f:
+        f.truncate(16 * 1024**3)   # an 8B in bf16, sparse
+    r = _run(env, "jg-x", str(start), "1", "750")
+    assert r.returncode == 0, r.stderr
+    assert _times(log, "jg-x") == ({"01:00:00"}, {"00:40:00"})
+
+
+def test_a_start_larger_than_an_8b_or_not_merged_keeps_two_hours(tmp_path):
+    # an exam that runs out asks its whole file again: no shorter limit
+    # where the time is not known
+    for size, merged in ((28 * 1024**3, True), (0, False)):
+        sub = tmp_path / f"s{size}"
+        sub.mkdir()
+        env, log = _setup(sub, queued="555")
+        start = Path(env["WORK"]) / "start"
+        if size:
+            with open(start / "model.safetensors", "wb") as f:
+                f.truncate(size)
+        if not merged:
+            (start / "config.json").unlink()
+        # packaging only, after the job that writes the start
+        r = _run({**env, "AFTER": "555"}, "jg-x", str(start), "0", "750")
+        assert r.returncode == 0, r.stderr
+        assert _times(log, "jg-x")[0] == {"02:00:00"}
