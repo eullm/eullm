@@ -112,6 +112,9 @@ def test_a_full_serial_partition_packages_on_one_gpu_instead(tmp_path):
     calls = [ln.split("|") for ln in log.read_text(encoding="utf-8").splitlines()]
     pkg = next(c[1] for c in calls if "eullm-package-jg-x" in c[1])
     assert "-p boost_usr_prod --gres=gpu:1 -c 8 --mem=120G" in pkg
+    # two hours there, the partition's link: four was the serial partition's
+    # (2026-12-12, eight packagings asked for four behind 8,800 jobs)
+    assert "-t 02:00:00" in pkg and "04:00:00" not in pkg
     assert not any("lrd_all_serial" in c[1] for c in calls)
 
 
@@ -125,6 +128,7 @@ def test_the_serial_limit_is_read_from_the_qos(tmp_path):
     lines = log.read_text(encoding="utf-8").splitlines()
     pkg = next(ln for ln in lines if "eullm-package-jg-x" in ln)
     assert "-p lrd_all_serial" in pkg and "boost_usr_prod" not in pkg
+    assert "-t 04:00:00" in pkg
 
 
 def test_pkg_sbatch_puts_a_large_model_s_packaging_where_it_fits(tmp_path):
