@@ -1926,3 +1926,48 @@ r2l's memory whatever its knowledge stage learnt. The product's exams
 Next (`plans/2026-12-09-knowledge-last.sh`): the knowledge adapter added
 last, onto the candidates after GRPO and OPD, as a task vector, and the
 same adapter trained on the 8B candidate itself.
+
+**Not established (2026-12-12).** Read, the candidate's closed-book answers
+on real articles are its trained premise check applied with no text in
+front of it: "nei testi normativi a mia disposizione non compare l'art.
+2693 del codice civile, e non mi risulta che esista". It denies 48% of real
+articles and recognises none. So its 7% may be knowledge the OPD removed or
+knowledge it was taught not to use, and the closed book cannot tell the two
+apart. `knowledge_probe.py` asks nothing: it compares the log-probability of
+each memory fact of the suite with three wrong ones (another heading,
+number, penalty or deadline), the same for every model
+(`plans/2026-12-12-probe.sh`, each step of the 8B and 4B chains).
+
+## 38. 2026-12-12: the knowledge added last costs the open book
+
+The plan of section 37, the knowledge adapter added onto the candidates
+after GRPO and OPD (`plans/2026-12-09-knowledge-last.sh`):
+
+| | devbig | no note | practical | traps | memory |
+|---|---:|---:|---:|---:|---:|
+| r2l | 449 | 442 | 87 | 14 | 7% |
+| 8B candidate | 451 | 444 | 82 | 11 | 7% |
+| + k8 x0.5 | 433 | 429 | 48 | 7 | 10% |
+| + k8 x1 | 96 | 95 | 4 | 4 | 7% |
+| 4B candidate | 452 | 454 | 76 | 11 | 7% |
+| + k11 x0.5 | 403 | 417 | 48 | 6 | 30% |
+| + k11 x1 | 3 | 1 | 0 | 0 | 11% |
+
+* The x1 lanes were a planning error: the candidates hold the adapter at
+  0.5 already, so x1 on top is 1.5 in all, and the models break (on devbig
+  they recite an article instead of answering).
+* At 0.5 the 8B gains 3 points of memory and loses 34 practical answers
+  (3:37); the 4B gains 23 points and loses 35-50 devbig answers. Read, the
+  practical losses answer from memory and get the figure wrong (the fine of
+  art. 135 c.c. "da lire trecento a lire cinquemila" where the text in hand
+  says "da lire duecento a lire mille"), and no longer quote the text; the
+  wins are questions the candidate refused ("non trovo la disposizione").
+* `r2l-replay-g1` and `-g2`, the LoRA with open-book replay of November,
+  examined on the product's exams for the first time: devbig 426/423 and
+  429/425, practical 41 and 53 (r2l 87), traps 3 and 4. The replay keeps
+  the norm exam's open book (section 16), not the practical one.
+
+Every model with more memory than r2l answers the practical exam worse:
+with the text in hand it answers from what it remembers, which at 10-45%
+memory is often wrong. Knowing by heart helps only when what is known is
+right, and the model still defers to the text it is given.
