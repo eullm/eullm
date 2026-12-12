@@ -201,7 +201,7 @@ def score_features(model, features: list[dict], pad_token_id: int,
             batch = collate_decisions([features[i] for i in chosen], pad_token_id)
             batch = {k: v.to(device) for k, v in batch.items()}
             logp = torch.log_softmax(answer_logits(model, batch), dim=-1)
-            for row, i in zip(logp, chosen):
+            for row, i in zip(logp, chosen, strict=True):
                 f = features[i]
                 lps = [torch.logsumexp(row[torch.tensor(t, device=device)], 0).item()
                        for t in f["classes"]]
