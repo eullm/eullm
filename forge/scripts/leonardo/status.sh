@@ -241,8 +241,17 @@ awk -v total="$B_TOTAL" -v spent="${spent:-0}" -v used="${used:-0}" -v now="$now
 # the allocation's days gone by: below it, hours are being left behind.
 if command -v saldo >/dev/null 2>&1; then
     D8='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+    # an allocation still open only, $EULLM_ACCOUNT first, as budget.sh: saldo
+    # lists the ended Playground before the Fast Lane, and on 2026-12-12 this
+    # line showed the Playground's 100.7% as "ahead" with the Fast Lane at
+    # 20% of its hours and 43% of its days
     read -r s_acct s_start s_end s_total _ s_used s_pct _ < <(saldo -b 2>/dev/null |
-        awk -v d="^$D8\$" '$2 ~ d && $3 ~ d {print; exit}')
+        awk -v d="^$D8\$" -v acct="${EULLM_ACCOUNT:-}" -v today="$(date +%Y%m%d)" '
+            $2 ~ d && $3 ~ d && $3 >= today {
+                if ($1 == acct) { print; found = 1; exit }
+                if (first == "") first = $0
+            }
+            END { if (!found && first != "") print first }')
     if [ -n "${s_total:-}" ]; then
         s0="$(date -d "$s_start" +%s)"; s1="$(date -d "$s_end 23:59" +%s)"
         awk -v acct="$s_acct" -v total="$s_total" -v used="$s_used" -v pct="$s_pct" \

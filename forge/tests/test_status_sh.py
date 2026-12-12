@@ -326,6 +326,21 @@ echo "AIFAC_P02_1147      20000101    29991231         40000               23616
     assert "ahead" in out and "to use the rest by 29991231:" in out
 
 
+def test_the_bill_is_the_open_allocation_not_the_ended_one(tmp_path, runs):
+    """2026-12-12: saldo lists the ended Playground first, and the bill line
+    showed its 100.7% as "ahead" while the Fast Lane was far behind."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    _exe(bin_ / "saldo", """#!/usr/bin/env bash
+echo "account                start         end         total        localCluster   totConsumed     totConsumed     monthTotal     monthConsumed"
+echo "AIFAC_P02_1147      20260902    20261102         40000               40261         40261           100.7             0                  0"
+echo "AIFAC_F02_1400      20261102    29991231        240000               47951         47951            20.0         60000              5000"
+""")  # noqa: E501
+    out = run_status(tmp_path, queue=[("eullm-grpo", "RUNNING", "None")], ended=[])
+    assert "bill (saldo -b, AIFAC_F02_1400): 47951 of 240000 local hours, 20.0%; " in out
+    assert "AIFAC_P02_1147" not in out
+
+
 def test_opd_progress_and_case_law_results_are_shown(tmp_path, runs, monkeypatch):
     """2026-10-06: the user asked how to tell that a pilot's first link had run."""
     logs = runs.parent / "opd" / "logs"
