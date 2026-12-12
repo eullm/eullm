@@ -501,9 +501,8 @@ class DecideTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_eullms_error_reaches_the_agent(self):
         one = {"q": {"type": "choice", "instructions": "Which?", "criteria": {"only": None}}}
-        with standin.StandIn() as eullm:
-            with self.assertRaises(ToolFailed) as refused:
-                await call(eullm.url, "decide", state="x", questions=one)
+        with standin.StandIn() as eullm, self.assertRaises(ToolFailed) as refused:
+            await call(eullm.url, "decide", state="x", questions=one)
         self.assertIn(
             "EuLLM's /v1/systemone answered 422 invalid_question: a choice question needs 2 to "
             "255 options (question 'q')",
@@ -568,18 +567,16 @@ class ConnectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"EuLLM is not reachable at http://127.0.0.1:{port}", str(refused.exception))
 
     async def test_an_eullm_that_does_not_answer_in_time(self):
-        with standin.StandIn(delay=2.0) as eullm:
-            with self.assertRaises(ToolFailed) as late:
-                await call(eullm.url, "model_info", {"timeout": 0.3})
+        with standin.StandIn(delay=2.0) as eullm, self.assertRaises(ToolFailed) as late:
+            await call(eullm.url, "model_info", {"timeout": 0.3})
         self.assertIn("did not answer /v1/models within 0.3 s (EULLM_TIMEOUT)", str(late.exception))
 
     async def test_a_redirect_is_not_eullm_answering(self):
         """Only a 2xx is an answer. A 3xx used to be read as the model's own
         reply, body and all, so a gateway in front of EuLLM could have the
         tool report a model list EuLLM never sent."""
-        with Redirecting() as eullm:
-            with self.assertRaises(ToolFailed) as moved:
-                await call(eullm.url, "model_info")
+        with Redirecting() as eullm, self.assertRaises(ToolFailed) as moved:
+            await call(eullm.url, "model_info")
         self.assertIn("answered 302 redirect instead of an answer", str(moved.exception))
         self.assertIn("check EULLM_URL", str(moved.exception))
 
