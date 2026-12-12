@@ -1938,6 +1938,11 @@ each memory fact of the suite with three wrong ones (another heading,
 number, penalty or deadline), the same for every model
 (`plans/2026-12-12-probe.sh`, each step of the 8B and 4B chains).
 
+**Settled the same day (section 39): the OPD keeps the knowledge.** The
+probe gives the 8B 52% before the OPD and 50% after it (r2l 38%), the
+4B 51% and 47% (jpn17 32%). What the candidate lost is the use of what it
+knows when no text is given, not the knowledge.
+
 ## 38. 2026-12-12: the knowledge added last costs the open book
 
 The plan of section 37, the knowledge adapter added onto the candidates
@@ -1971,3 +1976,60 @@ Every model with more memory than r2l answers the practical exam worse:
 with the text in hand it answers from what it remembers, which at 10-45%
 memory is often wrong. Knowing by heart helps only when what is known is
 right, and the model still defers to the text it is given.
+
+## 39. 2026-12-12: the knowledge probe: the OPD keeps the knowledge
+
+`knowledge_probe.py` (`plans/2026-12-12-probe.sh`): 422 probes from the 716
+items of the closed book, one per fact of four kinds (the heading of an
+article, its number from the heading, the maximum penalty, a deadline). Each
+compares the log-probability of the true ending of a sentence with three
+wrong ones of the same kind (another heading or number of the same code, a
+penalty or deadline of another article), so chance is 25% and nothing is
+asked of the model. `acc`: the true ending scores highest; `norm`: the same
+per byte. Percentages:
+
+| model | heading | number | penalty | deadline | all | norm |
+|---|---:|---:|---:|---:|---:|---:|
+| Ministral-3-8B, untrained | 26 | 56 | 46 | 48 | 39 | 35 |
+| r2l | 27 | 50 | 46 | 47 | 38 | 34 |
+| + k8 x0.5 (`r2l-k850`) | 43 | 68 | 54 | 52 | 52 | 50 |
+| + GRPO (`r2l-k850-g1`) | 44 | 65 | 50 | 55 | 52 | 49 |
+| + OPD 200 (the candidate) | 40 | 67 | 54 | 50 | 50 | 47 |
+| candidate + k8 x0.5 (`kl-c8-k8s05`) | 58 | 67 | 62 | 50 | 59 | 54 |
+| r2l + k11 x0.5 (`r2l-k1150`) | 58 | 62 | 58 | 67 | 61 | 53 |
+| r2l + LoRA + replay (`lora-replay-merged`) | 82 | 77 | 67 | 66 | 76 | 66 |
+| + GRPO (`r2l-replay-g1`) | 82 | 77 | 67 | 66 | 76 | 66 |
+| Ministral-3-14B, untrained | 26 | 55 | 42 | 38 | 36 | 38 |
+| jpn17 (4B) | 24 | 46 | 42 | 32 | 32 | 31 |
+| + k11 x0.5 (`jpn17-k1150`) | 55 | 60 | 50 | 34 | 51 | 48 |
+| + GRPO (`-g1`) | 54 | 60 | 50 | 36 | 51 | 48 |
+| + OPD 300 (the 4B candidate) | 48 | 56 | 50 | 31 | 47 | 46 |
+| 4B candidate + k11 x0.5 (`kl-c4-k11s05`) | 69 | 63 | 62 | 45 | 62 | 57 |
+
+* **Overturns section 37: the OPD keeps most of the knowledge.** On the 8B
+  the knowledge stage adds 14 points (38 to 52), GRPO keeps them all, the
+  OPD gives back 2 (50); on the 4B +19, then -4 (47). On 422 probes a gap
+  of 2-4 points is about one standard error of a difference. The closed
+  book's memory column fell 17% to 12% to 7% along the same steps: what
+  fell there is what the model says, not what it knows. The candidate's
+  7% is the premise check applied with no text in front of it.
+* **The more a model knows, the worse its practical exam** (section 38):
+  r2l 38 and 87 practical answers, the candidate 50 and 82, `kl-c8` 59 and
+  48, `kl-c4` 62 and 48, `r2l-replay-g1` 76 and 41. The losses read in
+  section 38 answer from memory where the text in hand says otherwise.
+  What is missing is a behaviour (the text given wins over what is
+  remembered), not knowledge, and the OPD toward r2l is the step that
+  brought the candidate back to r2l on the product exams (section 25).
+* GRPO moves nothing the probe sees (52 to 52, 51 to 51, 76 to 76).
+* At the same scale k11 teaches the 8B more than k8 (61 against 52); the
+  LoRA with open-book replay of November teaches the most (76).
+* The untrained 14B knows no more than the 8B (36 against 39): size alone
+  does not bring the statutes, they have to be trained in (the 14B CPT).
+* Recognising is not recalling: `r2l-replay-g1` ranks the true heading
+  first for 82% of the articles and writes it from the number for 62%
+  (closed book, section 16).
+
+Next (`plans/2026-12-12-replay-opd.sh`): the recipe's last step from the
+model that knows most, OPD 200 toward r2l from `r2l-replay-g1`, two seeds,
+the round exams and the probe behind them. The question: does the
+practical exam come back toward r2l's 87 while the probe stays near 76.
