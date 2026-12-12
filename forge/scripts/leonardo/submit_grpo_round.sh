@@ -136,6 +136,16 @@ elif [ -z "${PACKAGED:-}" ] && [ $((serial + 1)) -gt "$limit" ]; then
     echo "[round] $NAME: $serial jobs queued on lrd_all_serial ($limit a user)," \
          "the packaging goes to one GPU of boost_usr_prod" >&2
 fi
+# Four hours is the serial partition's limit; on boost_usr_prod the packaging
+# asks for the two of every link there (forge/CLAUDE.md, rule 1): a GPU job of
+# four hours waits for a hole twice as long, and on 2026-12-12, with 8,800
+# jobs waiting after the security incident, eight packagings asked for four.
+# A 4B is packaged in nine minutes on four cores (2026-10-25); PKG_TIME
+# overrides.
+if [ -z "${PKG_TIME:-}" ]; then
+    PKG_TIME=04:00:00
+    case " ${PKG_WHERE[*]} " in *" boost_usr_prod "*) PKG_TIME=02:00:00 ;; esac
+fi
 
 sub() {  # sbatch that prints the job id; fails (and says so) when sbatch does
     local id
@@ -203,7 +213,7 @@ fi
 if [ -n "${PACKAGED:-}" ]; then
     pkg=$PACKAGED
 else
-    pkg=$(sub -J "eullm-package-$NAME" "${PKG_WHERE[@]}" -t 04:00:00 \
+    pkg=$(sub -J "eullm-package-$NAME" "${PKG_WHERE[@]}" -t "$PKG_TIME" \
         -o "$G/logs/%x-%j.out" ${dep:+--dependency=$dep} \
         --wrap "$ENVSH && PYTHONPATH=$REPO/forge python -c 'import sys; from eullm_forge.identity import merge_identity_adapter as m; m(*sys.argv[1:])' $START $OUT/adapter $OUT/merged && GGUF_NAME=$NAME LCPP_SKIP_UPDATE=1 bash $REPO/forge/scripts/quantize_to_gguf.sh $OUT/merged $OUT/gguf && rm -f $OUT/gguf/$NAME-f16.gguf") || exit 1
     echo "[round] merge + GGUF: $pkg"

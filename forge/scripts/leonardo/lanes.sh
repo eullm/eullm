@@ -125,8 +125,12 @@ baseline() {  # name hf-dir
         # shellcheck disable=SC2046
         q=$(sbatch --parsable $(cpu_part) -t 00:01:00 -J "eullm-ready-$n" --wrap true)
     else
-        # shellcheck disable=SC2046
-        q=$(sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} ${B_AFTER:+-d afterany:$B_AFTER} -t 04:00:00 -J "eullm-package-$n" -o "$G/$n/package-%j.out" \
+        # four hours on the serial partition, two on a GPU (rule 1, as in
+        # submit_grpo_round.sh)
+        local where t=04:00:00; where=${PKG_SBATCH:-$(cpu_part)}
+        case " $where " in *" boost_usr_prod "*) t=02:00:00 ;; esac
+        # shellcheck disable=SC2086
+        q=$(sbatch --parsable $where ${B_AFTER:+-d afterany:$B_AFTER} -t $t -J "eullm-package-$n" -o "$G/$n/package-%j.out" \
             --wrap "source $L/env.sh && GGUF_NAME=$n LCPP_SKIP_UPDATE=1 bash $WORK/eullm/forge/scripts/quantize_to_gguf.sh $hf $G/$n/gguf && rm -f $G/$n/gguf/$n-f16.gguf")
     fi
     [ -n "$q" ] || { echo "!! $n: the GGUF job was not submitted" >&2; return 1; }
