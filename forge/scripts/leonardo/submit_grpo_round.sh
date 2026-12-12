@@ -229,6 +229,20 @@ fi
 # job: the round helper (sbatch_exam_round.slurm) would take two more places
 # on the serial partition, and a day's rounds did not fit (2026-10-15).
 NORMS="$WORK/norms/legislazione_*.chunks.jsonl"
+# The exams and their judges ask for what they take: of the jobs that ended
+# between 2026-12-05 and 12-12 (sacct), 212 exams finished in at most 27
+# minutes and 146 judges in at most 13, against the two hours they asked
+# for; on a full machine a short job is the one that fits a hole. An exam
+# that runs out starts its file again (sbatch_norm_exam.slurm counts whole
+# files), so a start larger than an 8B in bf16 (20 GB), or one not merged
+# yet, keeps the two hours. EXAM_TIME and JUDGE_TIME override.
+EXAM_T=02:00:00
+size=$(du -sLk --apparent-size "$START" 2>/dev/null | cut -f1)
+if [ -e "$START/config.json" ] && [ "${size:-0}" -gt 1000000 ] && [ "$size" -lt 20000000 ]; then
+    EXAM_T=01:00:00
+fi
+EXAM_T=${EXAM_TIME:-$EXAM_T}
+JUDGE_T=${JUDGE_TIME:-00:40:00}
 exam() {  # items out-dir graded-dir links tag [legal_eval options] -> id of the judge job
     local items=$1 out=$2 graded=$3 links=$4 tag=$5 extra=${6:-} d="afterok:$pkg" x i
     mkdir -p "$out"
@@ -237,10 +251,10 @@ exam() {  # items out-dir graded-dir links tag [legal_eval options] -> id of the
             EXAM_ITEMS="$items" EXAM_OUT="$out" EXAM_NORMS="$NORMS" EXAM_OPEN_ONLY=1 \
             EXAM_OPEN_TAG="$tag" EXAM_OPEN_ARGS="$extra" EXAM_EMBEDDER=Qwen/Qwen3-Embedding-0.6B \
             EXAM_RERANKER=Qwen/Qwen3-Reranker-0.6B \
-            sub -J "eullm-exam-$NAME" --dependency="$d" "$L/sbatch_norm_exam.slurm") || return 1
+            sub -J "eullm-exam-$NAME" -t "$EXAM_T" --dependency="$d" "$L/sbatch_norm_exam.slurm") || return 1
         d="afterany:$x"
     done
-    sub --dependency="$d" --export="ALL,JUDGE_DIR=$out,JUDGE_QUIET=1,JUDGE_GLOB=answers-$NAME-q4-$tag.jsonl,JUDGE_ARGS=--rubric v3 --graded-dir $graded" \
+    sub -t "$JUDGE_T" --dependency="$d" --export="ALL,JUDGE_DIR=$out,JUDGE_QUIET=1,JUDGE_GLOB=answers-$NAME-q4-$tag.jsonl,JUDGE_ARGS=--rubric v3 --graded-dir $graded" \
         "$L/sbatch_judge.slurm"
 }
 j1=$(exam "$E/norm-exam-devbig.jsonl" "$E/devbig-answers" "$E/devbig-graded-v3" 2 hyb) || exit 1

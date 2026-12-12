@@ -2,7 +2,8 @@
 # The knowledge probe (knowledge_probe.py): what each model knows of the
 # statutes, read off the log-probabilities it gives the closed book's facts,
 # with no answer to score. One GPU, the models one at a time in bf16 (an 8B
-# or a 14B fits an A100 64GB), a few minutes each.
+# or a 14B fits an A100 64GB), a few minutes each: ten models, the 14B
+# among them, took 23 minutes (2026-12-12), so an hour holds about 25.
 #
 #   KP_MODELS="r2l=$WORK/models-keep/r2l-steps-8b-quote cand=<dir>" \
 #       sbatch forge/scripts/leonardo/sbatch_knowledge_probe.slurm
@@ -21,7 +22,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --gres=gpu:1
 #SBATCH --mem=120G
-#SBATCH --time=02:00:00
+#SBATCH --time=01:00:00
 #SBATCH --output=logs/%x-%j.out
 
 set -uo pipefail
