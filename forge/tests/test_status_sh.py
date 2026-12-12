@@ -125,6 +125,20 @@ def test_the_real_problems_are_flagged(tmp_path, runs):
     assert "5 thing(s) above need a look" in out
 
 
+def test_a_job_waiting_on_nodes_that_are_down_is_flagged(tmp_path, runs):
+    """2026-12-12: the serial partition's nodes were down after the security
+    incident, and the remerge jobs waited on them with no line saying so."""
+    out = run_status(
+        tmp_path,
+        queue=[("eullm-remerge-r2l-k850", "PENDING",
+                "ReqNodeNotAvail, UnavailableNodes:login[08,13]"),
+               ("eullm-grpo", "RUNNING", "None")],
+        ended=[])
+    assert "eullm-remerge-r2l-k850 waits on nodes that are down" in out
+    assert "SERIAL_LIMIT=0" in out
+    assert "1 thing(s) above need a look" in out
+
+
 def test_a_stage3_link_after_training_finished_is_not_an_alarm(tmp_path, runs):
     """2026-09-30: the v0.4 chain's spare link resumed from the final
     checkpoint, saved the adapter again and ended in 2:43 — flagged as a

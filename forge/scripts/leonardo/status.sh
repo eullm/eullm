@@ -63,6 +63,13 @@ while IFS='|' read -r name state reason; do
     case "$reason" in
         DependencyNeverSatisfied*|JobHeld*|*launch*failed*|BadConstraints*|InvalidAccount*|InvalidQOS*)
             flag "$name is $state and will not start by itself: $reason" ;;
+        # 2026-12-12, after the security incident: lrd_all_serial's two
+        # nodes (login08, login13) were down and every serial job waited on
+        # them with this reason, unflagged, behind which the probes waited
+        *UnavailableNodes*)
+            flag "$name waits on nodes that are down ($reason): a serial job moves to one GPU" \
+                 "in place (scontrol update Partition=boost_usr_prod Gres=gpu:1,tmpfs:10g," \
+                 "then CPUs and memory), and SERIAL_LIMIT=0 sends new ones there" ;;
     esac
 done < <(squeue --me -h -o "%j|%T|%r")
 squeue --me -h -o "%j %T" | sort | uniq -c | awk '{printf "   %-26s %-8s %d\n", $2, $3, $1}'
