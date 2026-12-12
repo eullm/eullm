@@ -193,7 +193,14 @@ seems to change (`docs/cineca/fastlane-plan.md`, "Il primo giorno").
    12-03 (reserved to a CINECA service), MaxSubmitPU 20 offered instead.
    `submit_grpo_round.sh` and `lanes.sh` read the limit from the QOS
    (`sacctmgr`, 10 when unreadable); past it they send the packaging to one
-   GPU of `boost_usr_prod`.
+   GPU of `boost_usr_prod`. Read again on 2026-12-12: still 10 and
+   `mem=30800M`, the 20 and the 62 GB asked for on 12-04 not applied; and
+   the partition's two nodes (login08, login13) down after the security
+   incident. While they are, `export SERIAL_LIMIT=0` sends every CPU step to
+   one GPU, and a serial job already queued moves there in place
+   (`scontrol update Partition=boost_usr_prod Gres=gpu:1,tmpfs:10g`, then
+   CPUs and memory, read back); `status.sh` flags a job waiting on nodes
+   that are down.
 5. **Never install into the shared venv** (`$WORK/eullm_venv`), not even
    from a script: no `pip install --upgrade`, never torch or transformers.
    Extra libraries go to a `--target` directory on PYTHONPATH for the jobs
