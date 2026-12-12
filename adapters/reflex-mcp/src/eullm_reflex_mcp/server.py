@@ -131,7 +131,7 @@ def build_server(config):
         embedder = reflex.Embedder(config.embed_model, config.embed_query_prefix)
 
     @asynccontextmanager
-    async def lifespan(server):
+    async def lifespan(_server):
         async with EuLLM(config) as eullm:
             yield eullm
 
