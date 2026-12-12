@@ -245,7 +245,7 @@ class HybridIndex:
         if self.reranker is not None and fused:
             head = fused[:self.rerank_depth]
             s = self.reranker.scores(question, [doc_text(self.records[i]) for i in head])
-            head = [i for _, i in sorted(zip(s, head), key=lambda x: -x[0])]
+            head = [i for _, i in sorted(zip(s, head, strict=True), key=lambda x: -x[0])]
             fused = head + fused[self.rerank_depth:]
         return fused
 
