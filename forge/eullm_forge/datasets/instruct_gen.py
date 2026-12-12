@@ -307,7 +307,7 @@ def make_jobs(
     """
     cfg = cfg or GenConfig()
     weights = weights or TASK_WEIGHTS
-    tasks, probs = zip(*weights.items())
+    tasks, probs = zip(*weights.items(), strict=True)
     rng = random.Random(seed)
     order = list(range(len(records)))
     rng.shuffle(order)
