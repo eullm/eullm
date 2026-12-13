@@ -270,18 +270,22 @@ class SelectToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nothing was truncated", result["note"])
 
     async def test_without_embeddings_a_refusal_is_the_agents_to_read(self):
-        with standin.StandIn(scores=SCORES, max_options=1) as eullm:
-            with self.assertRaises(ToolFailed) as refused:
-                await call(eullm.url, "select_tools", request=RAIN, tools=CATALOG[:2])
+        with (
+            standin.StandIn(scores=SCORES, max_options=1) as eullm,
+            self.assertRaises(ToolFailed) as refused,
+        ):
+            await call(eullm.url, "select_tools", request=RAIN, tools=CATALOG[:2])
         message = str(refused.exception)
         self.assertIn("422 input_budget_exceeded", message)
         self.assertIn("nothing was truncated", message)
         self.assertIn("(question 'tools_0')", message)
 
     async def test_other_errors_are_not_retried(self):
-        with standin.StandIn(decision_model=None) as eullm:
-            with self.assertRaises(ToolFailed) as refused:
-                await call(eullm.url, "select_tools", request=RAIN, tools=CATALOG)
+        with (
+            standin.StandIn(decision_model=None) as eullm,
+            self.assertRaises(ToolFailed) as refused,
+        ):
+            await call(eullm.url, "select_tools", request=RAIN, tools=CATALOG)
         self.assertIn("400 model_not_loaded: no decision model is loaded", str(refused.exception))
         self.assertEqual(len(eullm.sent("/v1/systemone")), 1)
 
@@ -384,9 +388,11 @@ class SelectToolsTest(unittest.IsolatedAsyncioTestCase):
         with standin.StandIn(scores={"c": 1.0}, readout="codes") as eullm:
             result = await call(eullm.url, "select_tools", request=RAIN, tools=tools)
         self.assertEqual(result["tools"][0]["name"], "c")
-        with standin.StandIn(scores={"c": 1.0}, readout="codes", max_options=3) as eullm:
-            with self.assertRaises(ToolFailed) as refused:
-                await call(eullm.url, "select_tools", request=RAIN, tools=tools)
+        with (
+            standin.StandIn(scores={"c": 1.0}, readout="codes", max_options=3) as eullm,
+            self.assertRaises(ToolFailed) as refused,
+        ):
+            await call(eullm.url, "select_tools", request=RAIN, tools=tools)
         self.assertIn("no verdict scores", str(refused.exception))
 
 
@@ -470,13 +476,12 @@ class RagGateTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_arguments_are_checked(self):
         for arguments in ({"threshold": 1.5}, {"passages": []}, {"question": ""}):
-            with standin.StandIn() as eullm:
-                with self.assertRaises(ToolFailed, msg=arguments):
-                    await call(
-                        eullm.url,
-                        "rag_gate",
-                        **{"question": "q", "passages": ["p"], **arguments},
-                    )
+            with standin.StandIn() as eullm, self.assertRaises(ToolFailed, msg=arguments):
+                await call(
+                    eullm.url,
+                    "rag_gate",
+                    **{"question": "q", "passages": ["p"], **arguments},
+                )
             self.assertEqual(eullm.requests, [])
 
 
