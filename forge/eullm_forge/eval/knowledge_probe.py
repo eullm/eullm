@@ -121,7 +121,7 @@ def build_probes(items: list[dict], n_distractors: int = 3, seed: int = 0) -> li
 def verdicts(sums: list[float], nbytes: list[int]) -> tuple[bool, bool]:
     """(acc, acc_norm) of one probe: whether the true ending (index 0) is
     strictly the most probable, summed and per byte; a tie is not knowing."""
-    norm = [s / max(b, 1) for s, b in zip(sums, nbytes)]
+    norm = [s / max(b, 1) for s, b in zip(sums, nbytes, strict=True)]
     return (all(sums[0] > s for s in sums[1:]), all(norm[0] > s for s in norm[1:]))
 
 
