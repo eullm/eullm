@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     import torch
     from transformers import AutoTokenizer, Trainer, TrainerCallback, TrainingArguments
 
-    from eullm_forge.identity import load_text_model
+    from eullm_forge.identity import load_text_model, refuse_unmarked_fp8
 
     rank = int(os.environ.get("RANK", "0"))
     t0 = time.monotonic()
@@ -290,6 +290,8 @@ def main(argv: list[str] | None = None) -> int:
         trainer.accelerator.state.fsdp_plugin.set_state_dict_type("FULL_STATE_DICT")
         trainer.save_model(str(a.out / "merged"))
         if rank == 0:
+            # a 14B loaded from FP8 must not be written back in FP8 (identity.py)
+            refuse_unmarked_fp8(a.out / "merged")
             tok.save_pretrained(str(a.out / "merged"))
             (a.out / "DONE").write_text(json.dumps({"steps": st.global_step}), encoding="utf-8")
             print(f"[cpt] done: {a.out / 'merged'}", flush=True)

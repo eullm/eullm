@@ -2033,3 +2033,73 @@ Next (`plans/2026-12-12-replay-opd.sh`): the recipe's last step from the
 model that knows most, OPD 200 toward r2l from `r2l-replay-g1`, two seeds,
 the round exams and the probe behind them. The question: does the
 practical exam come back toward r2l's 87 while the probe stays near 76.
+
+## 40. 2026-12-13: the OPD from the replay model, the CPT's 8B refuses, the 14B's FP8
+
+The OPD of section 39's last step (`plans/2026-12-12-replay-opd.sh`), its
+round exams, the probe, and the closed book (`score_closed_book.py`:
+`right` of 716, `memory` the kinds no fixed answer scores, `denies` the
+share of real articles called non-existent, `made-up` the share of made-up
+ones rejected):
+
+| model | probe | norm | devbig hyb | hybnn | practical | traps | right | memory | denies | made-up |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| r2l | 38 | 34 | 449 | 442 | 87 | 14 | | | | |
+| the candidate (`r2l-k850-g1-opd200`) | 50 | 47 | 451 | 444 | 82 | 11 | 310 | 7% | 48% | 100% |
+| `r2l-replay-g1` | 76 | 66 | 426 | 423 | 41 | 3 | | | | |
+| + OPD 200, seed 0 | 74 | 64 | 444 | 443 | 72 | 6 | 172 | 23% | 0% | 10% |
+| + OPD 200, seed 1 | 76 | 65 | 428 | 427 | lost | 3 | 175 | 26% | 0% | 8% |
+
+* **The OPD keeps the replay model's knowledge** (76 to 74 and 76) and
+  brings back most of its practical exam (41 to 72), not all: the
+  candidate 82, r2l 87. The traps stay low (6 and 3 against 11 and 14).
+  Seed 1's practical exam died at load on an uncorrectable ECC error of its
+  GPU (job 66896482), a fault of the node; it is run again by
+  `plans/2026-12-13-fp8.sh`. The two seeds are 16 apart on devbig (444 and
+  428), more than the OPD moved seed 0's knowledge.
+* **The closed book turns over**: the replay OPDs no longer call a real
+  article non-existent (0% against the candidate's 48%) and recall three
+  times as much (23-26% against 7%), but they reject a made-up article 8-10%
+  of the time against 100%: they answer everything, which is the traps'
+  loss seen from the other side. The candidate's 310 is mostly its reflexes
+  (section 39). Answers not read yet: no promotion and no recipe dropped on
+  these numbers.
+* `kc8-k8` on the closed book: 232 at 0.5 and 220 at 1.0, memory 16% and
+  18%, real articles denied 41% and 44%.
+
+**The CPT 8B (`cpt-r2l-k10`) refuses with the texts in hand.** devbig 132
+of 472 (both ways), practical 56, traps 3, case law cited 0.005. Its
+answers on devbig read: "Nei testi normativi a mia disposizione non compare
+l'art. 2344 del codice civile, quindi non posso dirti che cosa prevede:
+potrebbe non esistere [...]", and the same for art. 2875 c.c., both real.
+A reading not checked yet: the 30% open-book replay holds the refusal for
+a missing text, and four epochs made it the answer to everything. Its
+knowledge probe is queued (job 66940519): whether the CPT put the statutes
+in at all decides if the step is worth fixing (fewer epochs, a smaller
+learning rate, the refusals out of the replay).
+
+**rs-m14's packaging failed on FP8 weights the transformers save wrote.**
+Ministral-3-14B-Instruct-2512 ships in FP8 (e4m3, one `weight_scale_inv`
+a projection: 280, with `activation_scale`; `quantization_config` with
+`quant_method: fp8`, `weight_block_size: null`). Transformers 5.22.1, the
+venv's, dequantizes it to BF16 on an A100 (no FP8 there) and removes
+`quantization_config` from the config; on save it runs the load
+conversion backwards (`Fp8Dequantize.reverse_op` is `Fp8Quantize`), and its
+generic FP8 converter matches every `weight`: every 2-D tensor, `lm_head`
+and the embeddings included, went back to FP8 with a scale per tensor, under
+a config that no longer says so. llama.cpp stopped at "Can not map tensor
+'lm_head.weight_scale_inv'" (job 66764032, its exams and judges behind it);
+transformers would have loaded the FP8 values as if they were BF16, and a
+LoRA delta or a CPT update far below FP8's step is rounded away in any case.
+Reproduced with a tiny Mistral in the same format, on 5.22.1 and on 5.27.1.
+The adapter itself is saved clean (float32, no scales). Fixed in
+`load_text_model` (`keep_dequantized_on_save`: the FP8 converters are
+removed from what a save reverses, so the weights are written as they are
+held), and every merge and the CPT check what they wrote
+(`refuse_unmarked_fp8`); `tests/test_fp8_save.py`. What it touched: only
+what loads the FP8 14B and saves it, rs-m14 and the 14B CPT
+(`cpt-m14-k10`, which saves at its end only, so its last link after the
+pull saves in BF16; rs-cpt-m14 trains on that). Ministral-3-8B-Instruct-2512
+is FP8 too, but the 8B rounds start from r2l, a merged BF16 model, and the
+untrained baselines (`base-m8`, `base-m14`) are converted by llama.cpp from
+the original repository, which reads its `quantization_config`.
