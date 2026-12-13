@@ -166,7 +166,7 @@ def compute_importance_scores(
     hooks = []
 
     def make_hook(name: str):
-        def hook_fn(module, input, output):
+        def hook_fn(_module, _input, output):
             if isinstance(output, tuple):
                 out = output[0]
             else:
