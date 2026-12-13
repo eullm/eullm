@@ -241,16 +241,83 @@ def load_text_model(path: str, **kwargs):
     unchanged (no pixels, no image tokens), and the merged checkpoint keeps
     the vision tower, so llama.cpp still converts it as the architecture it
     knows.
+
+    An FP8 checkpoint (Ministral-3-14B-Instruct-2512, Ministral-3-8B) is
+    dequantized to BF16 on an A100; `keep_dequantized_on_save` makes it saved
+    in BF16 too.
     """
     from transformers import AutoModelForCausalLM, AutoModelForImageTextToText
 
     try:
-        return AutoModelForCausalLM.from_pretrained(path, **kwargs)
+        model = AutoModelForCausalLM.from_pretrained(path, **kwargs)
     except ValueError as exc:
         if "Unrecognized configuration class" not in str(exc):
             raise
         logger.info("  Not a causal-LM configuration: loading it as an image-text model")
-        return AutoModelForImageTextToText.from_pretrained(path, **kwargs)
+        model = AutoModelForImageTextToText.from_pretrained(path, **kwargs)
+    keep_dequantized_on_save(model)
+    return model
+
+
+def keep_dequantized_on_save(model: object) -> int:
+    """Make a model dequantized from FP8 at load be saved in BF16, as it is held.
+
+    Transformers 5.22 dequantizes an FP8 checkpoint to BF16 at load where the
+    GPU has no FP8 (the A100), drops ``quantization_config`` from the config,
+    and on save runs the load conversion backwards: every 2-D weight, the
+    embeddings and ``lm_head`` too, goes back to FP8 with a ``weight_scale_inv``
+    per tensor, under a config that no longer says so. llama.cpp then stops
+    at "Can not map tensor 'lm_head.weight_scale_inv'" (the packaging of
+    rs-m14, 2026-12-13), transformers loads the FP8 values as if they were
+    BF16, and a LoRA delta or a CPT update far below FP8's step is rounded
+    away. The FP8 converters are removed from what the save reverses, so the
+    weights are written as the model holds them. Returns how many were
+    removed. A converter that also merges or splits tensors (fused experts)
+    is refused rather than half undone: such a model is made BF16 on disk
+    first with ``forge/scripts/dequantize_fp8.py``.
+    """
+    convs = getattr(model, "_weight_conversions", None)
+    if not convs:
+        return 0
+
+    def fp8(op: object) -> bool:
+        return type(op).__name__ == "Fp8Dequantize"
+
+    kept, dropped = [], 0
+    for conv in convs:
+        ops = list(getattr(conv, "operations", None) or [])
+        if not any(fp8(op) for op in ops):
+            kept.append(conv)
+        elif all(fp8(op) for op in ops):
+            dropped += 1
+        else:
+            raise RuntimeError(
+                "an FP8 checkpoint whose weights are also merged or split on load: make a BF16 "
+                "copy first (forge/scripts/dequantize_fp8.py) and load that")
+    if dropped:
+        model._weight_conversions = kept
+        logger.info("  FP8 checkpoint dequantized at load: it will be saved in BF16")
+    return dropped
+
+
+def refuse_unmarked_fp8(model_dir: str | Path) -> None:
+    """Raise if a saved checkpoint holds FP8 scales its config does not declare.
+
+    What `keep_dequantized_on_save` prevents, checked on the files a save
+    wrote, so that a merge or a CPT that went wrong stops at once instead of
+    at the GGUF conversion, or never if the next step loads it as BF16.
+    """
+    d = Path(model_dir)
+    scales = [k for k in _weight_map(d) if k.endswith("_scale_inv")]
+    if not scales:
+        return
+    cfg_path = d / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+    if cfg.get("quantization_config"):
+        return
+    raise RuntimeError(
+        f"{d}: {len(scales)} FP8 scales ({scales[0]}, ...) and no quantization_config in its "
+        "config: the save re-quantized weights loaded from an FP8 checkpoint")
 
 
 def lora_target_modules(model: object) -> list[str] | str:
@@ -871,6 +938,7 @@ def merge_identity_adapter(
 
     Path(out).mkdir(parents=True, exist_ok=True)
     merged.save_pretrained(out)
+    refuse_unmarked_fp8(out)
     # What the model class did not load is not in `merged` either: Qwen3.5's
     # MTP head. Without it the GGUF of the merge does not load at all.
     carry_missing_tensors(base_model_path, out)
