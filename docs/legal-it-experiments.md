@@ -2073,10 +2073,18 @@ answers on devbig read: "Nei testi normativi a mia disposizione non compare
 l'art. 2344 del codice civile, quindi non posso dirti che cosa prevede:
 potrebbe non esistere [...]", and the same for art. 2875 c.c., both real.
 A reading not checked yet: the 30% open-book replay holds the refusal for
-a missing text, and four epochs made it the answer to everything. Its
-knowledge probe is queued (job 66940519): whether the CPT put the statutes
-in at all decides if the step is worth fixing (fewer epochs, a smaller
-learning rate, the refusals out of the replay).
+a missing text, and four epochs made it the answer to everything. **The
+CPT put the statutes in**: its knowledge probe (job 66940519) gives 74
+(norm 67), against r2l's 38 and the replay model's 76, with headings 87 and
+numbers 74 (r2l 27 and 50) but penalties 46 and deadlines 51, where r2l
+already was (46 and 47): the corpus teaches what an article is called and
+where it is, not its figures. So the step is worth fixing, not dropping.
+Two ways back to the texts are queued: the reasoning SFT on it
+(rs-cpt-r2l, since 12-09) and, from `plans/2026-12-13-night.sh`, the OPD
+toward r2l that brought the replay model's practical exam from 41 to 72
+(`cpt-r2l-k10-opd200`, seeds 0 and 1). The same plan runs 200 more OPD steps
+from `r2l-replay-g1-opd200` (`r2l-replay-g1-opd400`) and the knowledge
+probe on the SFT lanes and on the three OPDs.
 
 **rs-m14's packaging failed on FP8 weights the transformers save wrote.**
 Ministral-3-14B-Instruct-2512 ships in FP8 (e4m3, one `weight_scale_inv`
