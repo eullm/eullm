@@ -2103,3 +2103,17 @@ pull saves in BF16; rs-cpt-m14 trains on that). Ministral-3-8B-Instruct-2512
 is FP8 too, but the 8B rounds start from r2l, a merged BF16 model, and the
 untrained baselines (`base-m8`, `base-m14`) are converted by llama.cpp from
 the original repository, which reads its `quantization_config`.
+
+The 14B CPT had ended before the fix (9 links): its merged weights are
+FP8 under a plain config, its packaging failed the same way (66774976),
+and rs-cpt-m14 had started training on them, FP8 values read as BF16.
+`plans/2026-12-13-cpt14-resave.sh` prints that evidence, then (with
+`CONFIRM=1`) cancels the rs-cpt-m14 lane, moves the FP8 files aside, and
+runs one more link of the chain: it resumes from the last checkpoint (the
+Trainer saves one at the last step) with no step left and saves the
+weights again, in BF16; the CPT's packaging, exams and knowledge probe,
+and rs-cpt-m14 from step 0, follow it.
+
+Case law of the replay OPDs: the source ruling cited 0.000 for both seeds
+(r2l-replay-g1-opd200 and -opd200s1), the CPT 8B 0.005; answers that cite
+only rulings they were given 0.979, 0.982 and 0.994.
