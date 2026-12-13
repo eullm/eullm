@@ -274,7 +274,7 @@ class AttachedMemory:
             layers[memory.config.layer].register_forward_hook(self._add),
         ]
 
-    def _capture(self, module, args, kwargs):
+    def _capture(self, _module, args, kwargs):
         tokens = kwargs.get("input_ids")
         if tokens is None and args:
             tokens = args[0]
@@ -306,7 +306,7 @@ class AttachedMemory:
         self._tokens = tokens
         return None
 
-    def _add(self, module, args, output):
+    def _add(self, _module, _args, output):
         hidden = output[0] if isinstance(output, tuple) else output
         # History is carried only while decoding (no gradient). In training
         # every forward is a whole sequence, and gradient checkpointing runs
