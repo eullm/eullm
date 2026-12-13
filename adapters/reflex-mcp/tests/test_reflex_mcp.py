@@ -393,7 +393,7 @@ class SelectToolsTest(unittest.IsolatedAsyncioTestCase):
 class EmbedderTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_catalog_larger_than_the_cache(self):
         class EuLLM:
-            async def embeddings(self, model, texts):
+            async def embeddings(self, _model, texts):
                 return [[1.0, float(len(t))] for t in texts]
 
         embedder = reflex.Embedder("m", capacity=2)
