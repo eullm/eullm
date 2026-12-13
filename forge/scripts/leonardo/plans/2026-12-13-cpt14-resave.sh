@@ -126,9 +126,12 @@ else
     echo "probe: $(KP_MODELS="cpt-m14-k10=$C/merged" sbatch --parsable ${s:+-d afterok:$s} \
         -J eullm-knowledge-probe-cpt14 "$L/sbatch_knowledge_probe.slurm")"
 fi
-# rs-cpt-m14 from step 0, as the rsft plan queued it (8 links + 2 more)
+# rs-cpt-m14 from step 0, as the rsft plan queued it (8 links + 2 more).
+# Waiting or running links only: the link cancelled above stays listed while
+# it completes, and on 2026-12-13 made this step say "queued already"
+live() { squeue --me -h -n "$1" -t PD,R,CF,S -o %i 2>/dev/null | grep -q .; }
 stale_round "$N"
-if grep -q "merge + GGUF" "$G/$N/round.txt" 2>/dev/null || queued "eullm-s3-$N"; then
+if grep -q "merge + GGUF" "$G/$N/round.txt" 2>/dev/null || live "eullm-s3-$N"; then
     echo "$N: queued already"
 else
     mkdir -p "$G/$N"
