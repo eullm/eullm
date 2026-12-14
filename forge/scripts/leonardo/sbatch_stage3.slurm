@@ -79,6 +79,13 @@ for f in $PAIRS; do [ -s "$f" ] || { echo "[s3] no instruction pairs at $f" >&2;
 source "$REPO/forge/scripts/leonardo/heartbeat.sh"
 heartbeat_start
 
+# fewer fragments between allocations: on 2026-12-14 four links of
+# rs-cpt-m14 (a 14B over two GPUs, 4,096 tokens, batch 2) each resumed from
+# checkpoint-1800 and stopped at step 1809 asking device 1 for 3.31 GB with
+# 3.07 GB free, then hung until the time limit; the link before had passed
+# the same step
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
 # S3_ARGS: extra stage3_sft.py options, e.g. "--no-format-tokens --lr 1e-4
 # --epochs 1" for an instruct base. S3_PAIRS may list several files.
 # shellcheck disable=SC2086

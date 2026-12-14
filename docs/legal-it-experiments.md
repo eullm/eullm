@@ -2221,3 +2221,14 @@ absent articles 0:4, deadlines 2:3 and 0:1.
 So, read, the CPT 8B's OPD is level with the candidate on the open book
 but for the absent articles and a refusal left over, and knows the
 statutes far better (probe 74 against 50).
+
+**rs-cpt-m14 stopped at step 1809 of 2912.** Its ten links ran five to
+step 1877, about 300 steps a link (18-19 s a step); the next four each
+resumed from checkpoint-1800, asked device 1 for 3.31 GB with 3.07 GB free
+at step 1809, and hung until the time limit (jobs 66946662-66946665, eight
+hours of two GPUs); the packaging found no adapter. The link before had
+passed the same step, so the resumed state sits just over the edge.
+`plans/2026-12-14-rscpt14.sh` carries on from checkpoint-1800 with one row
+a micro-batch and sixteen a step instead of two and eight (the same rows
+a step, in the same order) and the allocator's expandable segments, now in
+`sbatch_stage3.slurm` for every SFT.
