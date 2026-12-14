@@ -2188,3 +2188,36 @@ Closed book (of 716; `sure wrong` the wrong answers given without a doubt):
 
 Next (`plans/2026-12-14-opd14.sh`): the same OPD toward r2l from the CPT
 14B, seeds 0 and 1, 200 steps, then the knowledge probe on both.
+
+**Read against the candidate on devbig** (`compare_graded.py --show`, the
+CPT 8B's OPD seed 0): 7 won and 17 lost (p 0.064), by kind content 5:9,
+absent articles 0:4, deadlines 2:3 and 0:1.
+
+* Content, five each way: every difference is a clause one of the two
+  left out (the OPD "Salvo che il fatto costituisca più grave reato" of
+  art. 612-ter c.p., the 416-bis's last paragraph; the candidate "a pena di
+  decadenza" of art. 458 c.p.p.), and the candidate once gives art.
+  135-decies cod. consumo the content of the articles after it. Neither
+  invents; the two quote the same text with the same words.
+* The program's checks (0:5) hold two real losses: art. 2344 c.c., where
+  the OPD answers "non trovo la disposizione" with the article in text
+  [2] (the CPT 8B's refusal of section 40, on the same article), and art.
+  726-quater c.p.p., without its fifteen days. The other three are right
+  answers the check fails: art. 227 and 736 c.p.p. with the article's three
+  deadlines (90 days, 30-day extensions, six months), where `MAX_DEADLINES`
+  allows two; art. 124 of d.P.R. 1199/1971, absent, where the abstention
+  goes on to what art. 10 says, sixty days included.
+* **The absent articles are a real loss** (1020 c.p.a.; 124, 182 and 256
+  of d.P.R. 1199/1971): the OPD opens as the candidate does, "Nei testi
+  normativi a mia disposizione non compare l'art. 182 del d.P.R. n.
+  1199/1971, quindi non posso dirti che cosa prevede:", and after the
+  colon quotes text [1], which reads as that article's content; the
+  candidate goes on with "potrebbe non esistere, oppure il riferimento
+  potrebbe essere errato". The OPD's prompts hold no absent-article
+  question. `plans/2026-12-14-nx.sh` runs the same OPD with them
+  (`make_nonexistent_prompts.py`: the exam's own prompt, a teacher note
+  forbidding content for the article and the description of others).
+
+So, read, the CPT 8B's OPD is level with the candidate on the open book
+but for the absent articles and a refusal left over, and knows the
+statutes far better (probe 74 against 50).
