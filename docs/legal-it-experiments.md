@@ -2125,3 +2125,66 @@ and rs-cpt-m14 from step 0, follow it.
 Case law of the replay OPDs: the source ruling cited 0.000 for both seeds
 (r2l-replay-g1-opd200 and -opd200s1), the CPT 8B 0.005; answers that cite
 only rulings they were given 0.979, 0.982 and 0.994.
+
+## 41. 2026-12-14: the OPD brings the CPT 8B back to the texts, the second 200 steps cost
+
+The night plan (`plans/2026-12-13-night.sh`), the CPT 14B saved again in
+BF16 (`plans/2026-12-13-cpt14-resave.sh`) and rs-m14 packaged again
+(`plans/2026-12-13-fp8.sh`): round exams, knowledge probe (all and norm),
+case law (the source ruling cited). The devbig and trap rows are in the
+graded directories' CSVs (`devbig-graded-v3/graded.csv`,
+`lexia/graded/graded.csv`), not beside the answers: `--graded-dir` takes
+the row with it.
+
+| model | probe | norm | devbig hyb | hybnn | practical | traps | cited |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| the candidate (`r2l-k850-g1-opd200`) | 50 | 47 | 451 | 444 | 82 | 11 | |
+| `cpt-r2l-k10` (the CPT 8B) | 74 | 67 | 132 | 132 | 56 | 3 | 0.005 |
+| + OPD 200, seed 0 | 74 | 66 | 441 | 435 | 80 | 10 | 0.034 |
+| + OPD 200, seed 1 | 72 | 64 | 440 | 439 | 69 | 2 | 0.038 |
+| `r2l-replay-g1-opd200` | 74 | 64 | 444 | 443 | 72 | 6 | 0.000 |
+| + 200 more steps (`r2l-replay-g1-opd400`) | 72 | 64 | 365 | 366 | 67 | 7 | 0.002 |
+| `r2l-replay-g1-opd200s1` | 76 | 65 | 428 | 427 | 61 | 3 | 0.000 |
+| `base-m14` (the untrained 14B) | 36 | 38 | 420 | 405 | 46 | 8 | |
+| `rs-m14` (reasoning SFT on it) | | | 407 | 410 | 83 | 4 | 0.047 |
+| `cpt-m14-k10` (the CPT 14B) | 70 | 63 | 425 | 424 | 69 | 4 | 0.011 |
+
+The probe's four kinds (headings, numbers, penalties, deadlines): base-m14
+26/55/42/38, cpt-m14-k10 82/67/38/52, the CPT 8B 87/74/46/50, its OPD
+87/70/58/52 and 82/67/62/56, opd400 79/74/54/62.
+
+Closed book (of 716; `sure wrong` the wrong answers given without a doubt):
+
+| model | right | sure wrong | memory | denies | made-up |
+|---|---:|---:|---:|---:|---:|
+| the candidate | 310 | 329 | 7% | 48% | 100% |
+| CPT 8B + OPD 200, seed 0 | 153 | 108 | 24% | 0% | |
+| CPT 8B + OPD 200, seed 1 | 71 | 17 | 7% | 0% | |
+| `r2l-replay-g1-opd400` | 185 | 477 | 25% | 8% | 43% |
+| `rs-m14` | 148 | 351 | 5% | 30% | |
+
+* **The OPD takes the CPT 8B back to the texts and keeps what the CPT put
+  in.** devbig from 132 to 441 and 440, practical from 56 to 80 and 69,
+  probe 74 and 72. Seed 0 is the nearest yet to the candidate on every open-book
+  exam (441, 80, 10 traps against 451, 82, 11) with the CPT's knowledge
+  (74 against 50). On the closed book it is wrong with certainty far less
+  often (108 against 329) and denies no real article, but it is right less
+  often (153 against 310, which section 39 found mostly reflexes).
+* **The seeds differ more than some of the recipes**: seed 1 of the same
+  OPD is 11 lower on the practical and 8 lower on the traps, and on the
+  closed book it is right 71 times and surely wrong 17 against 153 and
+  108; on the replay model seed 1 was 16
+  lower on devbig and 11 on the practical. A recipe is judged on two seeds.
+* **200 more OPD steps cost**: from `r2l-replay-g1-opd200`, devbig 444 to
+  365 and practical 72 to 67, the probe 74 to 72. The OPD stops at 200.
+* **The CPT 14B does not refuse as the 8B did**: devbig 425 (base 420),
+  practical 69 (46), probe 70 (36), headings 82 (26). Its traps fall from
+  8 to 4. Closed book not done yet.
+* **The reasoning SFT on the untrained 14B** brings its practical from 46
+  to 83 (the candidate 82) but not devbig (420 to 407, wrong answers 21 to
+  49) and halves its traps (8 to 4).
+* Answers not read yet: no promotion and no recipe dropped on these
+  numbers.
+
+Next (`plans/2026-12-14-opd14.sh`): the same OPD toward r2l from the CPT
+14B, seeds 0 and 1, 200 steps, then the knowledge probe on both.

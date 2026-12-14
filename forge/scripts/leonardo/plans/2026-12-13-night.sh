@@ -38,28 +38,7 @@ for n in "cpt-r2l-k10-opd200|$CS|--steps 200" "cpt-r2l-k10-opd200s1|$CS|--steps 
     echo "$m: packaging $(OPD_LINKS=2 opd "$m" "$st" "$R" "$args" "")"
 done
 
-# 3. the probes: one job a group, after the packagings it reads (or after
-#    merging them again, when the scratch's cleanup removed them since)
-probe() {  # job-name last-label label=round...
-    local job=$1 last=$2 M="" DEPS="" x l n j; shift 2
-    if queued "$job"; then echo "$job: queued already"; return 0; fi
-    if grep -q ",$last," "$E/knowledge-probe.csv" 2>/dev/null; then echo "$job: done already"; return 0; fi
-    for x in "$@"; do
-        l=${x%%=*}; n=${x#*=}; j=""
-        if [ -e "$G/$n/merged/config.json" ]; then :
-        elif [ -s "$G/$n/gguf/$n-q4_k_m.gguf" ]; then j=$(remerge "$n")
-        else j=$(pkg_id "$n"); fi
-        if [ -z "$j" ] && [ ! -e "$G/$n/merged/config.json" ]; then
-            echo "!! $job: $n neither merged nor queued: left out"; continue
-        fi
-        [ -n "$j" ] && DEPS="$DEPS:$j"
-        M="$M $l=$G/$n/merged"
-    done
-    [ -n "$M" ] || return 0
-    # shellcheck disable=SC2086
-    echo "$job:$M, job $(KP_MODELS="$M" sbatch --parsable ${DEPS:+-d afterany$DEPS} -J "$job" \
-        "$L/sbatch_knowledge_probe.slurm")"
-}
+# 3. the probes: one job a group (lanes.sh's probe)
 probe eullm-knowledge-probe-rsft rs-cpt-r2l \
     rs-r2l=rs-r2l rs-m14=rs-m14 rs-cand-s=rs-cand-s rs-cpt-r2l=rs-cpt-r2l
 probe eullm-knowledge-probe-opd-night replay-g1-opd400 \
