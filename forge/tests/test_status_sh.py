@@ -40,7 +40,7 @@ def run_status(tmp_path: Path, queue: list[tuple[str, str, str]],
     q_state = "\\n".join(f"{n} {s}" for n, s, _ in queue)
     q_name = "\\n".join(n for n, _, _ in queue)
     # what is on the GPU partition: by default one job, so that the tests of
-    # other situations are not also an idle allocation
+    # other situations are not also an empty GPU queue
     q_gpu = "\\n".join(["1"] if gpu_queue is None else gpu_queue)
     _exe(bin_ / "squeue", f"""#!/usr/bin/env bash
 case "$*" in
@@ -260,14 +260,14 @@ def test_grpo_progress_is_shown_and_a_stop_is_flagged(tmp_path, runs):
 
 
 def test_an_idle_gpu_queue_is_flagged_and_a_queued_chain_is_not(tmp_path, runs):
-    """2026-10-04: a day at 1.8 node-hours, noticed by the user, not by this."""
+    """2026-10-04: a day with nothing queued, noticed by the user, not by this."""
     out = run_status(tmp_path, queue=[("eullm-gguf-grpo-v04", "RUNNING", "None")],
                      ended=[], gpu_queue=[])
-    assert "the allocation is idle" in out
+    assert "no line of the plan is moving" in out
     assert "57.6 local hours (1.8 node-hours) since" in out
     out = run_status(tmp_path, queue=[("eullm-grpo-r2-v04", "PENDING", "Dependency")],
                      ended=[], gpu_queue=["59332673"])
-    assert "idle" not in out and "nothing wrong found" in out
+    assert "not moving" not in out and "nothing wrong found" in out
 
 
 def test_a_base_model_whose_scratch_copy_is_gone_is_flagged(tmp_path, runs):
@@ -308,23 +308,24 @@ def test_a_full_scratch_is_flagged(tmp_path, runs):
     assert "the scratch is" not in out
 
 
-def test_the_allocation_left_and_the_pace_to_use_it_are_shown(tmp_path, runs, monkeypatch):
-    """2026-10-06: ~13,000 local hours on course to be lost, worked out by hand."""
+def test_the_allocation_used_and_left_is_shown(tmp_path, runs, monkeypatch):
+    """2026-10-06: what was left of the allocation was worked out by hand."""
     monkeypatch.setenv("EULLM_BUDGET_HOURS", "100")
     monkeypatch.setenv("EULLM_BUDGET_START", "2026-09-02")
     monkeypatch.setenv("EULLM_BUDGET_END", "2999-01-01")
     out = run_status(tmp_path, queue=[("eullm-grpo", "RUNNING", "None")], ended=[])
-    assert "allocation: 58 of 100 local hours used since 2026-09-02, 42 left for" in out
-    assert "pace of the window above:" in out and "saldo -b is the bill" in out
+    assert "allocation: 58 of 100 local hours used since 2026-09-02, 42 left; " \
+           "it ends on 2999-01-01, in" in out
+    assert "saldo -b is the bill" in out
     assert "[!!]" not in out
     monkeypatch.setenv("EULLM_BUDGET_END", "2000-01-01")
     assert "it has ended" in run_status(tmp_path, queue=[("eullm-grpo", "RUNNING", "None")],
                                         ended=[])
 
 
-def test_the_bill_from_saldo_is_shown_with_the_even_pace(tmp_path, runs):
-    """2026-10-13: a catch-up plan was worked out on this script's 63% while
-    saldo, the bill, said 59.0%. Where saldo is, its figure is shown too."""
+def test_the_bill_from_saldo_is_shown_with_the_calendar(tmp_path, runs):
+    """2026-10-13: a plan was worked out on this script's 63% while saldo,
+    the bill, said 59.0%. Where saldo is, its figure is shown too."""
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     _exe(bin_ / "saldo", """#!/usr/bin/env bash
@@ -335,14 +336,13 @@ echo "---------------------------------------------------------------------"
 echo "AIFAC_P02_1147      20000101    29991231         40000               23616         23616            59.0         19672               6818"
 """)  # noqa: E501
     out = run_status(tmp_path, queue=[("eullm-grpo", "RUNNING", "None")], ended=[])
-    assert "bill (saldo -b, AIFAC_P02_1147): 23616 of 40000 local hours, 59.0%; " \
-           "the even pace is" in out
-    assert "ahead" in out and "to use the rest by 29991231:" in out
+    assert "bill (saldo -b, AIFAC_P02_1147): 23616 of 40000 local hours, 59.0%; day " in out
+    assert "ends 29991231" in out
 
 
 def test_the_bill_is_the_open_allocation_not_the_ended_one(tmp_path, runs):
     """2026-12-12: saldo lists the ended Playground first, and the bill line
-    showed its 100.7% as "ahead" while the Fast Lane was far behind."""
+    showed its figures in place of the Fast Lane's."""
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     _exe(bin_ / "saldo", """#!/usr/bin/env bash

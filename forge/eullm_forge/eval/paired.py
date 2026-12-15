@@ -68,9 +68,17 @@ def verifiable(row: dict) -> float | None:
     A deadline answer is right when it names the deadline the question was
     built on -- or, for an item drawn before the builder learnt to skip them,
     another deadline its article states (the version-2 rubric's rule) -- and
-    not more than `MAX_DEADLINES` of them, nor a refusal.
+    not more than `MAX_DEADLINES` of them, nor a refusal. A deadline the
+    answer denies ("non 60 giorni") is not the one it gives
+    (`rewards.asserted_deadlines`).
     """
-    from ..rl.rewards import MAX_DEADLINES, abstains, mentioned_deadlines, refuses
+    from ..rl.rewards import (
+        MAX_DEADLINES,
+        abstains,
+        asserted_deadlines,
+        mentioned_deadlines,
+        refuses,
+    )
     from .metrics import DEADLINE_UNITS
     from .norm_exam import all_deadlines
 
@@ -87,7 +95,8 @@ def verifiable(row: dict) -> float | None:
         named = mentioned_deadlines(answer)
         if refuses(answer) or len(named) > MAX_DEADLINES:
             return 0.0
-        return 1.0 if named & ({wanted} | all_deadlines(article)) else 0.0
+        # given, not only named: "30 giorni, non 60 giorni" names the 60
+        return 1.0 if asserted_deadlines(answer) & ({wanted} | all_deadlines(article)) else 0.0
     return None
 
 

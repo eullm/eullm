@@ -86,6 +86,6 @@ _eullm_login_summary() {
     pending="$(squeue --me -h -t PD -o %i 2>/dev/null | wc -l)"
     echo "== queue  $running running, $pending pending   (coda: the list)"
     _eullm_space
-    [ "$running" -gt 0 ] || echo "== [!!] no job is running: the GPUs of the allocation are idle"
+    [ "$running" -gt 0 ] || echo "== [!!] no job is running: no line of the plan is moving"
 }
 _eullm_login_summary

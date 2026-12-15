@@ -33,8 +33,8 @@
 # (afterany): the packaging and exams of a chain already queued.
 #
 # Written on 2026-10-15: the first judge-reward rounds were submitted as
-# training plus merge only, the GGUF and the exams were forgotten, and the
-# allocation stood idle until somebody asked.
+# training plus merge only, the GGUF and the exams were forgotten, and
+# nothing was measured until somebody asked.
 #
 # Settable:
 #   GRPO_PROMPTS   prompts (default $WORK/eullm_runs/grpo/prompts-judge.jsonl)

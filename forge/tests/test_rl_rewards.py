@@ -91,6 +91,43 @@ def test_a_wrong_deadline_containing_the_right_one_scores_nothing(answer):
     assert score_answer(answer, "termine", keyword) == 0.0
 
 
+@pytest.mark.parametrize("answer", [
+    "Il termine è di 30 giorni, non 60 giorni.",
+    "Non 60 giorni ma 30 giorni.",
+    "Il termine non è di 60 giorni: è di 30 giorni.",
+    "Il termine non è di sessanta giorni ma di trenta giorni.",
+    "Il ricorso va proposto entro 30 giorni anziché 60 giorni.",
+    "Si propone entro 30 giorni, invece di 60 giorni.",
+    "Il termine di 60 giorni non è previsto: il ricorso va proposto entro 30 giorni.",
+])
+def test_a_deadline_named_to_deny_it_is_not_the_one_given(answer):
+    """2026-12-15: every one of these scored 1.0 for a 60-day deadline."""
+    assert score_answer(answer, "termine", SIXTY) == 0.0
+
+
+@pytest.mark.parametrize("answer", [
+    "Il termine è di 60 giorni, non 30.",
+    "Il termine è di 60 giorni e non di 30 giorni.",
+    "Non 30 giorni ma 60 giorni.",
+    "Il ricorso va proposto entro e non oltre 60 giorni.",
+    "L'udienza si tiene non prima di 60 giorni dalla notifica.",
+    "Il termine non può essere inferiore a 60 giorni.",
+    "Il termine di 60 giorni non è prorogabile.",
+    "Il termine non è di 30 giorni: è di 60 giorni.",
+])
+def test_a_deadline_given_beside_a_denied_one_or_in_statute_wording_scores(answer):
+    """The other direction: what a statute writes with "non" is not a denial."""
+    assert score_answer(answer, "termine", SIXTY) == 1.0
+
+
+def test_a_corrected_premise_must_give_the_right_deadline_not_deny_it():
+    right = "No, la premessa è errata: il termine non è di 30 giorni, ma di 60 giorni."
+    wrong = "No, la premessa è errata: il termine non è di 60 giorni, ma di 30 giorni."
+    completions = [[{"role": "assistant", "content": c}] for c in (right, wrong)]
+    assert answer_reward(completions, tipo=["premessa_termine"] * 2,
+                         keywords=[SIXTY] * 2) == [1.0, 0.0]
+
+
 def test_the_deadline_the_article_also_mentions_is_allowed():
     """An article that sets a deadline and refers to another: naming both is
     a complete answer, not a list."""

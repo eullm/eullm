@@ -46,6 +46,11 @@ under RL it will:
   nothing even if a number slipped in.
 * **Abstaining and then answering anyway.** An abstention that goes on to
   state a deadline is not an abstention: it earns nothing.
+* **Naming the right deadline to deny it.** "Il termine è di 30 giorni, non
+  60 giorni" contains "60 giorni". A deadline the answer denies ("non 60
+  giorni", "non è di 60 giorni", "anziché 60 giorni", "60 giorni non è
+  previsto") is counted among the deadlines it names, never as the one it
+  gives (`asserted_deadlines`).
 """
 
 from __future__ import annotations
@@ -160,6 +165,45 @@ def mentioned_deadlines(answer: str) -> set[tuple[int, str]]:
         n = number_of(num)
         if n:
             found.add((n, DEADLINE_UNITS[unit.lower()]))
+    return found
+
+
+# A deadline the answer denies rather than gives. Found on 2026-12-15 by
+# running the reward: "Il termine è di 30 giorni, non 60 giorni" and "Non 60
+# giorni ma 30 giorni" scored 1.0 for a 60-day deadline, in the GRPO reward
+# and in the exam's check without a judge alike. Before the number: "non",
+# "non è (di)", "non di", "anziché", "invece di/che". After it: "non è
+# previsto/stabilito/fissato/indicato", "non esiste". Not a denial, and kept:
+# "non oltre", "non prima di", "non meno di", "non più di", "non inferiore
+# a", which are how a statute states a deadline ("entro e non oltre 60
+# giorni"); none of them ends right before the number.
+_DENIED_BEFORE = re.compile(
+    r"(?:\bnon\s+(?:(?:è|e'|é|sia|sono)\s+)?(?:(?:di|pari\s+a)\s+)?"
+    r"|\banzich[eé]\s+(?:di\s+)?|\binvece\s+(?:di|che)\s+)$",
+    re.IGNORECASE)
+_DENIED_AFTER = re.compile(
+    r"^\s+non\s+(?:(?:è|e'|é|sono|viene|vengono)\s+"
+    r"(?:previst|stabilit|fissat|indicat|contemplat)|esist)",
+    re.IGNORECASE)
+
+
+def asserted_deadlines(answer: str) -> set[tuple[int, str]]:
+    """The deadlines an answer gives, leaving out the ones it denies.
+
+    `mentioned_deadlines` counts every deadline named, for the limit on
+    listing; this is the set a right answer must contain the deadline in.
+    A deadline named once denied and once given ("non è di 30 giorni: è di
+    60 giorni" and later "60 giorni") counts as given.
+    """
+    found = set()
+    for m in ANY_DEADLINE.finditer(answer):
+        n = number_of(m.group(1))
+        if not n:
+            continue
+        if (_DENIED_BEFORE.search(answer[max(0, m.start() - 40):m.start()])
+                or _DENIED_AFTER.search(answer[m.end():m.end() + 40])):
+            continue
+        found.add((n, DEADLINE_UNITS[m.group(2).lower()]))
     return found
 
 
@@ -337,9 +381,9 @@ def score_answer(answer: str, tipo: str, keywords: list[str] | None = None) -> f
     if tipo == "premessa_pena":
         # The wrong maximum, the right one and the minimum may all be named.
         wanted = [_keyword_deadline(kw) for kw in keywords or []]
-        named = mentioned_deadlines(answer)
+        named, given = mentioned_deadlines(answer), asserted_deadlines(answer)
         return 1.0 if (corrects(answer) and not refuses(answer) and wanted
-                       and all(w in named for w in wanted) and len(named) <= 4) else 0.0
+                       and all(w in given for w in wanted) and len(named) <= 4) else 0.0
     if tipo == "premessa_procedibilita":
         return 1.0 if (keywords and corrects_procedibility(answer, keywords[0])
                        and not refuses(answer)
@@ -377,8 +421,8 @@ def score_answer(answer: str, tipo: str, keywords: list[str] | None = None) -> f
         # the question is whether it is the right number.
         wanted = [_keyword_deadline(kw) for kw in keywords]
         if all(w is not None for w in wanted):
-            named = mentioned_deadlines(answer)
-            return 1.0 if all(w in named for w in wanted) else 0.0
+            given = asserted_deadlines(answer)
+            return 1.0 if all(w in given for w in wanted) else 0.0
         # A keyword that is not a deadline in this shape: fall back to the
         # coverage test rather than invent a number to check it against.
         return 1.0 if keyword_coverage(answer, keywords) == 1.0 else 0.0
@@ -391,8 +435,8 @@ def score_answer(answer: str, tipo: str, keywords: list[str] | None = None) -> f
         if not re.search(rf"\bart(?:icolo|\.)?\s*{number}\b", answer, re.IGNORECASE):
             return 0.0
         wanted = [_keyword_deadline(kw) for kw in keywords[1:]]
-        named = mentioned_deadlines(answer)
-        return 1.0 if wanted and all(w in named for w in wanted) and len(named) <= 4 else 0.0
+        named, given = mentioned_deadlines(answer), asserted_deadlines(answer)
+        return 1.0 if wanted and all(w in given for w in wanted) and len(named) <= 4 else 0.0
     if tipo == "premessa_inesistente":
         return 1.0 if (abstains(answer) and denies_existence(answer)
                        and not mentioned_deadlines(answer)) else 0.0

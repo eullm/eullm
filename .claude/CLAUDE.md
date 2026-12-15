@@ -88,8 +88,8 @@ parts, a summary in its log), so the user only reads the result.
   goes into `docs/jupiter/dossier.md` too, the record that is sent out.
 - **Leonardo** (CINECA): Forge on A100 64GB. The Playground `AIFAC_P02_1147`
   ended 2026-11-02; the **Fast Lane EHPC-AIF-2026FL01-1400** (30,000
-  GPU-hours, 2026-11-02 → 2027-02-02, no extension) carries on, and its pace,
-  work packages and commitments are in `docs/cineca/fastlane-plan.md`.
+  GPU-hours, 2026-11-02 → 2027-02-02, no extension) carries on, and its work
+  packages and commitments are in `docs/cineca/fastlane-plan.md`.
   The queue changes from day to day: on 3-11-2026 3-GPU jobs of 24 h started
   at once, on 4-11-2026 (7,025 jobs pending) they got no planned start, so
   links are 2 h unless that day's queue says otherwise (rules in

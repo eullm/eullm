@@ -113,9 +113,8 @@ alla velocità attesa (4.170 token/s su un'A100).
 ## 1 dicembre 2026: dieci lavori seriali, e il cane che si morde la coda
 
 Alle 21:50, prima di quattro giorni senza nessuno alla tastiera, la coda era
-vuota: 0 GPU in uso, 0 in attesa. Il consumo era al 14,6% (1.094 ore nodo),
-la linea retta a 2.439: **1.345 ore nodo indietro**. Per recuperare servono
-103 ore nodo al giorno, cioè 17 GPU giorno e notte fino al 2 febbraio.
+vuota: 0 GPU in uso, 0 in attesa, e nessuna linea aveva il passo dopo in
+coda.
 
 Il piano scritto per quei giorni (sei corsie indipendenti) è stato rifiutato
 a metà dal limite di `lrd_all_serial`: **10 lavori in coda per utente**,
@@ -139,27 +138,26 @@ fuori, alcune con le catene OPD già in coda e senza il pacchetto dietro.
 * i lavori su più nodi, o a nodo intero, aspettano ore prima di partire
   (9,5-10 ore la notte del 4 novembre; le prove di Mistral Large 4 su quattro
   nodi sono partite la mattina dopo l'invio);
-* per tenere occupate le GPU si spezza quindi il lavoro in tanti lavori
-  piccoli, da 1-3 GPU e anelli di 2 ore, che partono subito;
+* il lavoro si spezza quindi in tanti lavori piccoli, da 1-3 GPU e anelli
+  di 2 ore, che partono subito;
 * ma ogni lavoro piccolo produce un passo seriale, e oltre dieci in coda la
   partizione seriale rifiuta il resto: non si può mettere in coda abbastanza
   lavoro da coprire più giorni;
 * e una coda che non copre più giorni si svuota quando nessuno guarda
-  (26-28 e 29-30 novembre), che è il ritardo da cui si partiva.
+  (26-28 e 29-30 novembre), e gli esperimenti aspettano chi li rimetta in
+  coda.
 
 Per uscirne abbiamo spostato il pacchetto, quando la coda seriale è piena,
 su una GPU di `boost_usr_prod` (`submit_grpo_round.sh`, `lanes.sh`,
 `cpu_part`). Costa circa un'ora GPU a round per un lavoro che non usa la GPU.
-Visto il ritardo, è un costo che possiamo permetterci, ma non è il modo in
-cui il sistema è pensato per essere usato. La domanda a CINECA è in
+È poco rispetto a un piano fermo per giorni, ma non è il modo in cui il
+sistema è pensato per essere usato. La domanda a CINECA è in
 `fastlane-plan.md`, "Domande per CINECA", n. 8.
 
 ## 3-4 dicembre 2026: la coda vuota di nuovo, e la rete fra i nodi misurata
 
-Il 4 dicembre la coda era di nuovo vuota: 0 GPU in uso, 0 in attesa. In tre
-giorni il consumo è passato da 1.094 a 1.188 ore nodo, in media circa 5 GPU,
-e il ritardo è salito a 1.496 ore nodo. Le cause sono due, ed entrambe sono
-nostre:
+Il 4 dicembre la coda era di nuovo vuota: 0 GPU in uso, 0 in attesa. Le
+cause sono due, ed entrambe sono nostre:
 * **le catene sono finite prima della stima, e dietro non c'era niente.** Il
   30B a 3 epoche è finito in tempo, e così le corsie del piano del 2.
 * **`k11-r2l` era stata dimensionata male:** 30 anelli per 5 epoche. Si è

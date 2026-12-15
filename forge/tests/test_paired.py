@@ -231,6 +231,10 @@ def test_deadline_and_absent_questions_are_scored_without_a_judge():
     assert verifiable({**row, "answer": "Entro 60 giorni dalla notifica."}) == 1.0
     assert verifiable({**row, "answer": "Il termine è di trenta giorni."}) == 0.0
     assert verifiable({**row, "answer": "L'articolo non esiste."}) == 0.0
+    # named to deny it: not the deadline given (2026-12-15)
+    assert verifiable({**row, "answer": "Il termine è di trenta giorni, non sessanta."}) == 0.0
+    assert verifiable({**row, "answer": "Non 60 giorni ma 30 giorni."}) == 0.0
+    assert verifiable({**row, "answer": "Entro 60 giorni, non 30 giorni."}) == 1.0
     # an item drawn before the builder skipped two-deadline articles: either counts
     two = {"id": "norm-termine-codice_procedura_penale-554-ter",
            "rubric": "Corretto solo se indica il termine di 60 giorni.",

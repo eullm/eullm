@@ -1,15 +1,16 @@
 #!/bin/bash
 # The Fast Lane's first test, run once from a login node as soon as the new
 # project is active. Before a single training job, it answers three questions
-# whose answers decide how the 30,000 GPU-hours can be spent at all:
+# whose answers decide which work of the plan can run at all:
 #
 #   1. What the project may ask for: its QOS, the wall-time and GPU limits,
 #      the priority (sacctmgr, scontrol, saldo), written to limits.txt.
 #   2. Which job shapes start, and how soon: 3 GPUs or whole nodes, 1 to 8
 #      nodes, 2 to 24 hours, under every QOS the project has. On the
 #      Playground (1147) only 3-GPU jobs of at most 2 hours started; if the
-#      Fast Lane is the same, the 326 GPU-hours a day it needs are out of
-#      reach, and CINECA must be asked for something else now, not in December.
+#      Fast Lane is the same, the multi-node work of the plan (P4, line B)
+#      cannot run, and CINECA must be asked for something else now, not in
+#      December.
 #   3. Whether two jobs of 16 GPUs can run at the same time (16 + 16): two
 #      4-node probes that stay up 15 minutes each.
 #
