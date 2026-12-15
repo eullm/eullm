@@ -2232,3 +2232,41 @@ passed the same step, so the resumed state sits just over the edge.
 a micro-batch and sixteen a step instead of two and eight (the same rows
 a step, in the same order) and the allocator's expandable segments, now in
 `sbatch_stage3.slurm` for every SFT.
+
+## 42. 2026-12-15: the CPT 14B's OPD passes the candidate on the practical exam
+
+The nx plan, the night plan of 14-12, the OPD on the CPT 14B and
+rs-cpt-m14 resumed (`plans/2026-12-14-*.sh`): round exams and knowledge
+probe (all and norm).
+
+| model | probe | norm | devbig hyb | hybnn | practical | traps |
+|---|---:|---:|---:|---:|---:|---:|
+| the candidate (`r2l-k850-g1-opd200`) | 50 | 47 | 451 | 444 | 82 | 11 |
+| CPT 8B + OPD 200, seed 0 (section 41) | 74 | 66 | 441 | 435 | 80 | 10 |
+| same, seed 1 (section 41) | 72 | 64 | 440 | 439 | 69 | 2 |
+| + absent-article prompts (`opd200nx`), seed 0 | 74 | 65 | 442 | 440 | 77 | 12 |
+| same, seed 1 | 72 | 66 | 448 | 448 | 74 | 4 |
+| CPT 8B + GRPO (`cpt-r2l-k10-g1`) | 73 | 67 | 438 | 435 | 57 | 3 |
+| + OPD 200, seed 0 | 74 | 65 | 448 | 449 | 74 | 13 |
+| + OPD 200, seed 1 | 73 | 66 | 445 | 443 | 78 | 9 |
+| CPT 14B + OPD 200 (`cpt-m14-k10-opd200`), seed 0 | | | 441 | 442 | 88 | 13 |
+| same, seed 1 | | | 449 | 451 | 85 | 9 |
+| `rs-cpt-m14` (reasoning SFT on the CPT 14B) | | | 399 | 400 | 78 | 3 |
+
+* **The CPT 14B's OPD is above the candidate on the practical exam on both
+  seeds** (88 and 85 against 82), the first model to be so on two seeds,
+  level on devbig (441 and 449 against 451; hybnn 442 and 451 against 444)
+  and on the traps (13 and 9 against 11).
+* **The two fixes of the CPT 8B move it little.** Mean of the two seeds,
+  against the OPD alone: devbig 445 (nx) and 446.5 (GRPO first) against
+  440.5, practical 75.5 and 76 against 74.5, traps 8 and 11 against 6.
+  The probe holds at 72-74 through both. Whether the nx prompts end the
+  quote after the abstention on absent articles is not read yet.
+* **rs-cpt-m14 resumed and finished**: from checkpoint-1800 to 2912 in
+  three links at 13-15 s a step (batch 1, accumulation 16, expandable
+  segments), past step 1809 where it had run out of memory. As on the
+  untrained 14B (rs-m14, 407), the reasoning SFT costs devbig (399).
+* Answers not read yet: no promotion on these numbers.
+
+Next (`plans/2026-12-15-night.sh`): both fixes on the CPT 14B, two seeds
+each: the OPD with the nx prompts, and one GRPO round before the OPD.
