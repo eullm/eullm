@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from .rewards import (
     ABSTAIN_TYPES,
+    COUNTERFACTUAL_TYPES,
     DEADLINE_TYPES,
     JUDGED_TYPES,
     PREMISE_TYPES,
@@ -25,6 +26,6 @@ from .rewards import (
     unverified_ruling,
 )
 
-__all__ = ["ABSTAIN_TYPES", "DEADLINE_TYPES", "JUDGED_TYPES", "PREMISE_TYPES", "abstains",
-           "answer_reward", "corrects", "corrects_procedibility", "denies_existence",
-           "score_answer", "unverified_ruling"]
+__all__ = ["ABSTAIN_TYPES", "COUNTERFACTUAL_TYPES", "DEADLINE_TYPES", "JUDGED_TYPES",
+           "PREMISE_TYPES", "abstains", "answer_reward", "corrects", "corrects_procedibility",
+           "denies_existence", "score_answer", "unverified_ruling"]

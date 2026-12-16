@@ -86,3 +86,10 @@ conflict-aware rewards in our own GRPO. It targets the diagnosed failure,
 fits the stack and the 1-3 A100 jobs we run, and keeps the licences clean
 because we write it. Item 2 is the second, cheaper still, on the OPD we
 already run.
+
+**Queued on 2026-12-16** (`plans/2026-12-16-cf.sh`, experiments log
+section 44). Item 1 covers deadlines only. The changed prompts are written by
+`make_counterfactual_prompts.py` and scored by the `termine_cf` reward. The
+GRPO round runs on the CPT 8B and the CPT 14B after their OPD. A
+counterfactual exam, on articles the round never sees, measures each model
+before and after.

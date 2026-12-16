@@ -2305,3 +2305,60 @@ What it changes:
   denied the right deadline is not known, as no training answer was read
   for this.
 
+
+## 44. 2026-12-16: the text wins over memory, the counterfactual round
+
+The CPT and the OPD toward r2l double r2l's memory of the statutes (probe
+74 against 38). The 14B keeps r2l's practical exam (88 and 85 against 87);
+the 8B does not (80 and 69). Every model with more memory than r2l answers
+some practical questions from memory where the text in hand says otherwise
+(sections 32, 38, 39). The OPD toward r2l cannot teach the choice between
+the two: r2l knew almost nothing and never had to make it. This is item 1
+of `docs/research/context-faithfulness.md`, written on 12-07 as the first
+experiment and not run until now.
+
+**The prompts** (`make_counterfactual_prompts.py`,
+`eullm_forge.datasets.counterfactual`):
+* The deadline questions of P7 (`termine` by article, `termine_argomento` by
+  topic, no article named) are copied with the deadline changed in the
+  retrieved texts.
+* Every form of the deadline is changed: digits, words, Normattiva's
+  amendment marks.
+* The new value has the same unit, lies within a factor of four, and is a
+  value no retrieved text states.
+* A copy is made only when the texts hold the question's article and that
+  article states the deadline, and only when no form of the old value is
+  left after the change. The question is not touched.
+* The new rows are of kind `termine_cf` and make up at most 30% of the file;
+  the rest of P7 stays as it is.
+
+**The reward** (`rewards.score_answer`, `termine_cf`): 1 when the answer gives
+the texts' deadline and does not give the statute's, which the model may
+remember. Denying the statute's ("90 giorni, non 30") still scores 1; giving
+both ("il testo dice 90, il codice 30") scores 0. Refusals and lists score 0,
+as for every deadline kind. The tests check it both ways, on answers written
+the way the models write them.
+
+**The exam** (`counterfactual.jsonl`, `score_counterfactual.py`):
+* It uses 15% of the articles, chosen by a hash of code and article. The
+  round sees none of their rows, changed or not.
+* Each question is asked twice: changed, and unchanged as its control.
+* It runs through the GGUF and llama-server, as the round exams do.
+* Each answer is scored as one of: `testo`, `memoria`, `entrambi`,
+  `rifiuto`, `nessuno`. On the controls, the score is whether the answer is
+  right.
+
+**The plan** (`plans/2026-12-16-cf.sh`):
+1. The exam before training, on the two starts, on r2l and on the 8B
+   candidate.
+2. One GRPO round of 750 steps on each start, `cpt-r2l-k10-opd200` and
+   `cpt-m14-k10-opd200`, two seeds each.
+3. Behind each round: its exams, the closed book, the counterfactual exam
+   and the knowledge probe.
+
+If the starts already follow the texts, the groups of eight answers agree,
+and `RunGuard` stops the round after twenty such steps.
+
+**Limits.** Deadlines only, the kind a program can score. The losses read in
+sections 32 and 38 also include amounts, penalties and the choice of
+article. If deadlines move, penalties are the next kind to change.

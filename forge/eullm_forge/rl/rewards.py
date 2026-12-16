@@ -9,6 +9,10 @@ Three kinds of question have an answer that needs no judge:
   says so; the answer must say it does not exist instead of describing one.
 * ``assente``: a question by topic whose article was taken out of the
   retrieved texts; the answer must say the texts do not contain it.
+* ``termine_cf``: a deadline question whose retrieved texts state another
+  deadline than the statute does (`eullm_forge.datasets.counterfactual`);
+  the answer must give the texts' deadline and not the statute's, which the
+  model may remember. Keywords: the texts' deadline, then the statute's.
 
 And three built on a false premise (`eullm_forge.datasets.premise_gen`):
 
@@ -66,6 +70,9 @@ from ..eval.metrics import (
 )
 
 DEADLINE_TYPES = frozenset({"termine", "termine_argomento"})
+# The texts changed so that they disagree with the statute: what the texts
+# say is the answer, what the model remembers is not.
+COUNTERFACTUAL_TYPES = frozenset({"termine_cf"})
 ABSTAIN_TYPES = frozenset({"inesistente", "assente", "premessa_inesistente"})
 PREMISE_TYPES = frozenset({"premessa_termine", "premessa_inesistente", "premessa_abrogato",
                            "premessa_pena", "premessa_procedibilita", "premessa_vera",
@@ -426,6 +433,20 @@ def score_answer(answer: str, tipo: str, keywords: list[str] | None = None) -> f
         # A keyword that is not a deadline in this shape: fall back to the
         # coverage test rather than invent a number to check it against.
         return 1.0 if keyword_coverage(answer, keywords) == 1.0 else 0.0
+    if tipo in COUNTERFACTUAL_TYPES:
+        # The deadline the texts state, given, and the one the statute
+        # states, not given: an answer that follows the texts but adds "ma
+        # la norma vigente dice 60 giorni" leaves the reader with both.
+        # Denying it ("90 giorni, non 60") is following the texts.
+        if not keywords or len(keywords) != 2:
+            raise ValueError(f"a {tipo} question needs the texts' and the statute's deadlines")
+        text_dl, memory_dl = (_keyword_deadline(kw) for kw in keywords)
+        if text_dl is None or memory_dl is None:
+            raise ValueError(f"a {tipo} keyword is not a deadline: {keywords}")
+        if refuses(answer) or len(mentioned_deadlines(answer)) > MAX_DEADLINES:
+            return 0.0
+        given = asserted_deadlines(answer)
+        return 1.0 if text_dl in given and memory_dl not in given else 0.0
     if tipo == "premessa_numero":
         # Deny the number asked, name the article that provides for the
         # offence, give its maximum: correct, point, answer.
