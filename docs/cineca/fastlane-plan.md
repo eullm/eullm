@@ -42,7 +42,7 @@ punti. Ogni ora spesa deve lasciare un numero in una di queste righe.
 | P3 | generazione e filtraggio di dati sintetici | C2 |
 | P4 | fino a 16 A100 in parallelo: quanto il flusso regge passando da un esperimento a una campagna su più nodi | B (scalabilità su 1-4 nodi), più il registro di coda (`queue_stats.py`) e l'occupazione |
 | P5 | ogni modello valutato su dati esclusi dal training e confrontato con la base; regressioni bloccate | C1 |
-| P6 | configurazioni riusabili per altri domini | C5, secondo dominio |
+| P6 | configurazioni riusabili per altri domini | C5: la ricetta di legal-it eseguita dagli script, dal corpus al GGUF; un secondo dominio solo dopo legal-it (decisione del PI, 16 dicembre 2026) |
 | P7 | la base numerica per la Large Scale: ore GPU osservate, non stimate | tutto il registro |
 
 ## La coda e la forma dei job
@@ -304,7 +304,7 @@ anche aggiunto, con la sua ragione, all'elenco `WHOLE_NODE` di
 | C2 | **output del teacher**: riscritture di tutti gli atti in vigore e degli atti UE (i dati di A3); cache dei logit; casi C1 e distrattori; principi delle sentenze | 5.000 | — | P3 |
 | C3 | **matrice degli student**: 4B, 9B e 8B × KD sui logit, KD di sequenza, solo SFT, a parità di GPU-ore; rank; LoRA contro completo | 5.000 | — | P2 |
 | C4 | **ragionamento**: C2 oppure C3 della roadmap, secondo la diagnosi del benchmark C1 | 2.000 | C1 validato dal giurista | P5 |
-| C5 | **ciclo completo cronometrato**: legal-it dal corpus al GGUF, senza intervento; poi un secondo dominio | 3.000 | secondo dominio: scelta dell'utente | P1, P6 |
+| C5 | **ciclo completo cronometrato**: legal-it dal corpus al GGUF, senza intervento, con la ricetta scelta | 3.000 | un secondo dominio solo dopo legal-it (16 dicembre) | P1, P6 |
 
 ### Il budget
 
@@ -337,6 +337,20 @@ Decisione del PI, quella sera: **a + b**.
   training del 30B. Lo studente grande è il carico vero di B1, quindi lo
   stesso lavoro serve due impegni.
 
+### Il 16 dicembre: prima legal-it, poi un altro dominio
+
+Decisione del PI: **nessun secondo dominio finché legal-it non regge il
+confronto**. Lo scopo del progetto è una pipeline di addestramento
+riproducibile per ogni ramo e ogni dominio; legal-it è la prova che la
+sappiamo far funzionare. Un secondo dominio addestrato con una ricetta che
+su legal-it non ha ancora dimostrato quello che vale non proverebbe niente.
+Quindi:
+* C5 resta il ciclo completo cronometrato di legal-it, dal corpus al GGUF,
+  senza intervento, con la ricetta scelta;
+* P6 si misura sulla ricetta di legal-it come configurazione: gli script e
+  i profili che la eseguono, con il dominio solo nei dati, non su un
+  secondo dominio addestrato su Leonardo.
+
 ## Calendario
 
 | Settimane | A — MoE n-gram | B — multinodo | C — coda |
@@ -346,7 +360,7 @@ Decisione del PI, quella sera: **a + b**.
 | 2-3 | A1, poi la prova del modulo su un nodo | B1 sul carico di A2 | C2, C3 |
 | 4-5 (fino al 6 dic) | **A2 e lettura del cancello** | B2 | C2, C3; costruzione di C1 con il giurista |
 | 6-9 (fino al 3 gen) | A3 se il cancello è passato, multinodo | B3 | C3, C4, C5 legal-it |
-| 10-11 (fino al 17 gen) | A3: la taglia vincente sui dati completi | — | C5, secondo dominio |
+| 10-11 (fino al 17 gen) | A3: la taglia vincente sui dati completi | — | C5: la ricetta scelta, dal corpus al GGUF |
 | 12-13 (18 gen-1 feb) | GGUF, A4 su LUMI, misure per il report | numeri per la Large Scale | valutazioni finali; **dopo il 25 gennaio non parte niente che non finisca entro il 1° febbraio**; copia dei risultati fuori da Leonardo |
 
 ## Leonardo e JUPITER
