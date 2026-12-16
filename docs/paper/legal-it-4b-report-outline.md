@@ -372,14 +372,11 @@ Measured 2026-09-22, day 20 of 61. Snapshots in
 | Quantity | Value |
 |---|---|
 | Node-hours allocated | 1,250 |
-| Node-hours consumed | 256.0 (**20.0 %**) |
+| Node-hours used | 256.0 (**20.0 %**) |
 | Calendar elapsed | 495.7 h of 1,464 (**33.9 %**) |
 | Node-hours lost to failed runs | 0.67 (job 56760964, ZeRO-3 OOM) |
 
-**Consumption is running at 61 % of the rate the calendar demands.** On this
-trajectory the allocation closes around 60 % used — roughly 490 node-hours
-unspent. Under-use is a reportable outcome and counts against the next
-request, so the reasons matter more than the number.
+Where the calendar went, and why:
 
 | Where the calendar went | hours | share |
 |---|---|---|

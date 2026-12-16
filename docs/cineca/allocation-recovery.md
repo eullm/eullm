@@ -1,19 +1,18 @@
-# Rientrare a lavoro — cosa muove davvero i nodi
+# Cosa fa partire i job su Leonardo
 
 Scritto il 22 settembre 2026, dopo 26 ore senza che nessun job partisse su
-`boost_usr_prod` e con il 20 % delle node-hour consumate a fronte del 34 %
-del calendario.
+`boost_usr_prod`.
 
 Questo documento distingue le leve reali da quelle che sembrano leve. La
-distinzione conta perché il tempo speso su una leva finta è tempo in cui
-l'allocazione continua a scorrere.
+distinzione conta perché il tempo speso su una leva finta è tempo in cui gli
+esperimenti non partono.
 
 ## La ricetta, come funziona oggi (aggiornata al 25 settembre)
 
 Quello che segue il 22 settembre era un'indagine; questa sezione è il
 risultato, raccolto in un posto solo perché fino a oggi stava sparso fra i
-commenti dei lanciatori e le conversazioni. Il consumo giornaliero, misurato
-con lo stesso metodo (`sacct`, billing/32):
+commenti dei lanciatori e le conversazioni. Il lavoro partito ogni giorno,
+misurato con lo stesso metodo (`sacct`, billing/32):
 
 | giorno | node-hour |
 |---|---|
@@ -114,8 +113,7 @@ PriorityMaxAge          = 7-00:00:00
 ```
 
 Un job da un nodo contribuisce 6 su dieci milioni. Il fairshare, con un uso
-pari a un terzo della quota, non ci sta penalizzando: se fosse quello, la
-soluzione sarebbe consumare meno, ed è l'opposto del problema.
+pari a un terzo della quota, non ci sta penalizzando.
 
 **Un'avvertenza onesta sulla lettura.** La priorità massima osservata nella
 partizione — 60.259.060 — è superiore alla somma di tutti i pesi elencati
@@ -178,8 +176,8 @@ serve comunque, perché quel 12,3 è la media di giornate a 36 e di sette
 giornate a zero — `saldo -r` le elenca. Un anello corto non alza il tetto,
 toglie gli zeri. Per questo la struttura giusta somma le due cose invece di
 sceglierne una: le catene da 24 ore restano in coda per le finestre grandi al
-99 % di efficienza, una catena ad anelli corti bruca in continuo, e i due si
-sommano fino alla quota mensile.
+99 % di efficienza, una catena ad anelli corti avanza in continuo, e le due
+cose si sommano.
 
 ## La leva che conta: catene indipendenti concorrenti
 
@@ -190,15 +188,15 @@ Tre catene significano tre job eleggibili, non ventidue.
 Con la cadenza misurata — un nodo ogni due o tre giorni per catena, ≈ 4,8 h
 di compute al giorno per catena — e 41 giorni residui:
 
-| Catene | Node-hour previste | % dell'allocazione |
-|---|---|---|
-| 1 | ~197 | 36 % |
-| 2 | ~394 | 52 % |
-| 3 | ~590 | 68 % |
-| 5 | ~985 | 99 % |
+| Catene | Node-hour di lavoro previste |
+|---|---|
+| 1 | ~197 |
+| 2 | ~394 |
+| 3 | ~590 |
+| 5 | ~985 |
 
-Il numero di catene è l'unica variabile con effetto lineare. Non il walltime,
-non le GPU per job, non la QOS — quelle spostano di poco.
+Quanto lavoro avanza insieme dipende quasi solo dal numero di catene. Non dal
+walltime, non dalle GPU per job, non dalla QOS — quelle spostano di poco.
 
 ## Correzione: non serve cancellare nulla
 
@@ -217,7 +215,8 @@ perché ogni catena aggiunge un solo job eleggibile.
 
 ## Cosa fare, in ordine
 
-1. **Portare le catene da 3 a 5.** È la leva lineare. La quarta è l'arm
+1. **Portare le catene da 3 a 5**, cioè due esperimenti in più che avanzano
+   insieme agli altri. La quarta è l'arm
    Consiglio di Stato descritto sotto; per la quinta l'ipotesi più economica è
    un'ablazione sul rank LoRA dell'arm 4B (128 → 32), che il report vuole
    comunque e che è un `student_lora_rank` diverso nello stesso YAML, con
@@ -226,8 +225,7 @@ perché ogni catena aggiunge un solo job eleggibile.
    tocca l'allocazione GPU. La curva di transfer, gli export GGUF e le misure
    di perplessità stanno tutti lì: è lavoro che avanza mentre boost tace.
 3. **Inviare la richiesta al supporto CINECA.** La reservation è lo strumento
-   che possono concedere davvero; la proroga di calendario è il ripiego che
-   converte con certezza in compute. Il testo della richiesta non sta in
+   che possono concedere davvero; la proroga di calendario è il ripiego. Il testo della richiesta non sta in
    questo repository — è corrispondenza con l'ente che ospita l'allocazione, e
    contiene nome utente e referenti del progetto.
 4. **Da valutare, non da assumere: `boost_qos_dbg` come riempitivo.** Priorità

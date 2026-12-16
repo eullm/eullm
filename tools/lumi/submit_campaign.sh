@@ -38,9 +38,8 @@
 # sbatch args overrides it; nothing is submitted when no point waits for the
 # label.
 #
-# Two chains is the default: the allocation's pace to 09-03-2027 is about a
-# node around the clock (`nodi.sh`), and queue waits between a chain's jobs
-# come off that.
+# Two chains is the default: a round is about a node's work at a time, and
+# while one chain waits in the queue between its jobs the other runs.
 #
 # Before the first submission, on a login node:
 #   bash tools/lumi/campaign_setup.sh      # models, workload sets, the queue

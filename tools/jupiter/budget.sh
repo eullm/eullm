@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# GPU-hours spent on JUPITER Booster and the daily rate that spends the rest
-# of the allocation by its end, from Slurm's own accounting (sacct):
+# GPU-hours used on JUPITER Booster, what is left and the calendar, from
+# Slurm's own accounting (sacct):
 #
 #     bash tools/jupiter/budget.sh [END_DATE] [TOTAL_GPU_HOURS]
 #
 # END_DATE defaults to 2026-12-15 and TOTAL_GPU_HOURS to 5000 (the award).
 # The allocation runs two months from its activation (14-10-2026), so the
 # plan ends mid-December; JuDoor shows 31-12-2026, kept as the margin
-# (bash tools/jupiter/budget.sh 2026-12-31 for the rate to that date).
+# (bash tools/jupiter/budget.sh 2026-12-31 for the days to that date).
 # A booster job holds whole nodes and pays for every GPU of them, so a job's
 # GPU-hours are its elapsed time times the GPUs it was given (gres/gpu in
 # AllocTRES): 4 an hour per node. Running jobs count up to now; queued ones
@@ -15,9 +15,9 @@
 # official figure, and `jutil user cpuquota` prints it on a login node, in
 # core-hours: 72 a GPU-hour (a GH200's Grace cores; the award's 5,000
 # GPU-hours are its 360,000), and it lags Slurm's accounting. Both are shown
-# at the end; this script's own figure is for steering. The last table says
-# whether the spending is on pace, to the plan's end and to JSC's; before it,
-# how long jobs wait for a node by the time they ask for.
+# at the end; this script's own figure includes today. The last table shows
+# what is billed and left, and the days to the plan's end and to JSC's;
+# before it, how long jobs wait for a node by the time they ask for.
 
 set -uo pipefail
 END="${1:-2026-12-15}"
@@ -147,9 +147,9 @@ JSC=$(jutil user cpuquota 2>/dev/null | awk -F= -v acct="$ACCOUNT" '
 [ -n "$JSC" ] && awk '{ printf "\n  JSC (jutil user cpuquota): %.1f of %.0f GPU-hours used (%.1f%%), %.1f left, period %s to %s\n", $1, $2, 100 * $1 / $2, $2 - $1, ($3 == "" ? "?" : $3), $4 }' <<<"$JSC"
 
 # Whether the spending is on pace, as on Leonardo: billed against a uniform
-# pace from the start of the period, what is left by JSC's count and by
-# Slurm's (which includes today, JSC's lags), the daily rate that spends it
-# by the plan's end and by JSC's, and the last 24 hours against them.
+# what is billed, the share of the period gone, what is left by JSC's count
+# and by Slurm's (which includes today, JSC's lags), the days to the plan's
+# end and to JSC's, and the last 24 hours.
 ROWS="$ROWS" JSC="$JSC" python3 - "$now" "$TOTAL" "$START" "$END" <<'PY2'
 import os
 import sys
@@ -179,25 +179,17 @@ for line in os.environ["ROWS"].splitlines():
     last24 += max(0.0, min(t1, now) - max(t0, now - 86400)) * gpus / 3600
 
 p0, p1 = ts(period_start), ts(jsc_end, True)
-pace = (now - p0) / (p1 - p0)
+gone = min(max((now - p0) / (p1 - p0), 0.0), 1.0)
 rows = [("Allocation", f"{total:,.0f}", f"{total / 4:,.0f}")]
 if billed is not None:
-    ahead = (billed - pace * total) / 4   # node-hours spent beyond a uniform pace
     rows += [("Billed (jutil, lags a day)", f"{billed:,.1f} ({100 * billed / total:.1f}%)", f"~{billed / 4:,.0f}"),
-             (f"Uniform pace today (from {period_start[:10]})", f"{100 * pace:.1f}%",
-              f"{ahead:+,.0f} node-hours ({'ahead' if ahead >= 0 else 'behind: unspent hours lapse'})"),
              ("Left by JSC's count", f"{total - billed:,.1f}", f"~{(total - billed) / 4:,.0f}")]
 rows.append(("Left by Slurm's count (today included)", f"{total - slurm:,.1f}", f"~{(total - slurm) / 4:,.0f}"))
-need = {}
+rows.append((f"Period gone (from {period_start[:10]})", f"{100 * gone:.1f}%", ""))
 for label, end in ((f"plan, to {plan_end}", plan_end), (f"JSC's period, to {jsc_end[:10]}", jsc_end)):
-    days = (ts(end, True) - now) / 86400
-    lo = (total - slurm) / days
-    hi = (total - billed) / days if billed is not None else lo
-    lo, hi = min(lo, hi), max(lo, hi)
-    need[end] = lo
-    rows.append((f"Needed a day, {label} ({days:.1f} days)", f"{lo:,.0f}-{hi:,.0f}", f"{lo / 4:.1f}-{hi / 4:.1f}"))
-mark = "  [!!] below the pace" if last24 < min(need.values()) else ""
-rows.append(("Last 24 hours", f"{last24:,.1f}", f"{last24 / 4:.1f}{mark}"))
+    days = max((ts(end, True) - now) / 86400, 0.0)
+    rows.append((f"Days left, {label}", f"{days:.1f}", ""))
+rows.append(("Last 24 hours", f"{last24:,.1f}", f"{last24 / 4:.1f}"))
 w = max(len(r[0]) for r in rows)
 print(f"\n  {'':{w}}  {'GPU-hours':>18}  node-hours")
 for a, b, c in rows:

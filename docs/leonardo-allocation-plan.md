@@ -4,39 +4,26 @@
 > Operational runbook: [`leonardo-runbook.md`](leonardo-runbook.md).
 > Architecture decisions: [`adr-001-offline-distillation.md`](adr-001-offline-distillation.md).
 
-## The number that governs everything
+## The calendar
 
 From 09/09 to the 02/11 deadline is 53.5 days, or 1,284 hours. The remaining
-allocation is about 1,235 node-hours.
+allocation is about 1,235 node-hours: about what one node running for the
+whole period uses. The plan is set by the calendar, not by the hours.
 
-**One node kept busy continuously for the rest of the allocation consumes
-essentially all of it.** Not approximately — 1,284 against 1,235 is a 4%
-margin over the whole period.
+### Work ready in the queue
 
-Two consequences, and the second is the one that is easy to get wrong.
-
-### The queue must never be empty
-
-Every idle hour is budget that expires. It cannot be recovered by running
-something bigger later, because the ceiling is wall-clock, not throughput.
 An imperfect experiment sitting in the queue produces a measurement; an empty
-queue produces a line missing from the final report.
+queue produces a line missing from the final report. On 2026-09-09 the old
+Phase 2 was set aside to save 170 node-hours as "the worse path"; the hours
+are there, and as a genuine end-to-end A/B baseline it answers a question
+the report asks — see the backlog below.
 
-This inverts the instinct that node-hours are scarce and should be rationed.
-They are not scarce — **calendar** is scarce, and unused allocation is the
-actual waste. It also inverts a decision made on 2026-09-09: "do not spend
-170 node-hours on the old Phase 2, it is the worse path" was reasoned as if
-those hours had an alternative use. They did not. With ~970 node-hours that
-would otherwise evaporate, running the old Phase 2 as a genuine end-to-end
-A/B baseline is defensible again — see the backlog below.
-
-### Under-use is a reportable outcome
+### The Final Report
 
 The Final Report to EuroHPC (see below) records what the allocation was used
-for. An allocation granted and left 80% idle is visible, and it is the kind
-of thing that is remembered at the next call.
+for, and why any part of it was not.
 
-## What the current plan actually consumes
+## What the current plan uses
 
 | | node-hours |
 |---|---:|
@@ -47,8 +34,8 @@ of thing that is remembered at the next call.
 | **committed to the critical path** | **~265** |
 | **remaining** | **~970** |
 
-Roughly a fifth. The rest needs work that is worth doing, not work invented
-to burn hours.
+Roughly a fifth. The backlog below holds the work worth doing with the
+rest.
 
 ## Measured, 2026-09-11
 
@@ -63,20 +50,17 @@ Not projections. From `queue_stats.py` and `budget.sh`, nine days in.
 | — idle, queue empty | 158.2 h |
 | mean nodes while busy | 1.00 |
 
-**Leonardo is not why the allocation is under-used.** Seven hours lost to a
+**Waiting for Leonardo was the smaller part.** Seven hours waiting on a
 full queue against a hundred and fifty-eight with nothing submitted, almost
 all of it between 02/09 and 08/09 while the pipeline was still being debugged.
-That is an uncomfortable line to write in the Final Report and it is the true
-one, and it is also the only half we can still change.
 
 The single largest resource wait so far is dated and worth quoting: the
 Phase-1 chain stalled **from 2026-09-10 21:07 to 2026-09-11 04:13**, 7h06m,
 because no node was free when the second link timed out. The handover before
 it took three minutes. A queued chain does not guarantee continuity.
 
-What that implies for the rest of the allocation: to average one busy node,
-there have to be stretches at two or three, because gaps are certain. The
-QoS permits 256 nodes and 1,000 submitted jobs per user, and
+So work that should run without gaps runs as more than one chain. The QoS
+permits 256 nodes and 1,000 submitted jobs per user, and
 `boost_usr_prod` has `OverSubscribe=NO`, so parallel jobs never share
 hardware. Nothing in the scheduler limits us — only having work ready.
 
@@ -94,7 +78,7 @@ hardware. Nothing in the scheduler limits us — only having work ready.
 
 ## Backlog — ordered by what it gives the project
 
-Keep this queue fed. Each item is a candidate the moment a node frees up.
+Each item is a candidate the moment a node frees up.
 
 1. **Old Phase 2 as an A/B baseline** (~170). Two complete models produced by
    two pipelines, which is the comparison ADR-001 Part 11 replaces with
@@ -107,15 +91,14 @@ Keep this queue fed. Each item is a candidate the moment a node frees up.
 3. **Several students from one teacher pass** (~100-200). This is what makes
    the offline cache pay: the break-even in ADR-001 Part 2 is a count of
    student runs per teacher version, so a plan with three or four students
-   moves the architecture decision as well as filling the queue.
+   moves the architecture decision as well.
 4. **The other two demo models** — `medical-de` and `finance-fr`, already in
    the project's Phase-1 deliverables. Corpus work is the blocker, not compute.
 5. **Ablations that improve the report** — K at full scale, LoRA rank, the α
    schedule, teacher precision end to end.
 
-Items 1-3 also happen to be the experiments the report most needs. That is
-not a coincidence: the allocation is sized for a research programme, and
-using it fully and using it well point the same way.
+Items 1-3 are also the experiments the report most needs: the allocation is
+sized for a research programme.
 
 ## Final Report to EuroHPC — obligatory
 

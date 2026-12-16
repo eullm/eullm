@@ -1,4 +1,4 @@
-"""How much of the allocation is spent, and how far behind the calendar.
+"""How much of the allocation is used, and what is left.
 
 LUMI-G billing, from docs.lumi-supercomputer.eu/runjobs/lumi_env/billing/:
 
@@ -7,8 +7,8 @@ LUMI-G billing, from docs.lumi-supercomputer.eu/runjobs/lumi_env/billing/:
                         max(ceil(cores / 8), ceil(memory / 64 GB), GCDs)
 
 and one node-hour is 4 GPU-hours. `lumi-allocations` is the authority; this
-recomputes the same figure from `sacct` so the pace can be checked against
-the calendar in one place, and so the two can be compared when they differ.
+recomputes the same figure from `sacct`, with the jobs still running, so
+the two can be compared when they differ.
 """
 
 from __future__ import annotations
@@ -140,22 +140,6 @@ def burning(jobs: list) -> float:
     return sum(j["rate"] for j in jobs if j["state"] == "RUNNING")
 
 
-def recovery(budget_node_hours: float, start: dt.date, end: dt.date, behind: float,
-             burn_node_hours_per_day: float) -> dict:
-    """How fast the gap to the straight line closes at the current burn: the
-    line's own rate, and the days until the gap is made up (None when it
-    does not close, 0 when there is none)."""
-    days = (end - start).days or 1
-    line = budget_node_hours / days
-    if behind <= 0:
-        catch_up = 0.0
-    elif burn_node_hours_per_day > line:
-        catch_up = round(behind / (burn_node_hours_per_day - line), 1)
-    else:
-        catch_up = None
-    return {"line_node_hours_per_day": round(line, 1), "catch_up_days": catch_up}
-
-
 def parse_downtime(text: str) -> list:
     """The machine's announced downtimes, `FIRST:LAST,...` with both days in
     (`2027-01-11:2027-01-29`), as (first, last) dates in order."""
@@ -189,9 +173,9 @@ def runs_out(left_node_hours: float, rate_node_hours_per_day: float, now: dt.dat
              end: dt.date, downtime=()) -> dict:
     """When what is left is spent at a rate a day: the date, and how many days
     before the end date that is (None for both when nothing is spent at that
-    rate, or when it lasts past the end). Spending the allocation by need
-    rather than by the straight line makes this the date by which more
-    hours have to be asked for. Nothing is spent during a downtime."""
+    rate, or when it lasts past the end): the date by which more hours
+    are asked for, if the work needs them. Nothing is spent during a
+    downtime."""
     if rate_node_hours_per_day <= 0:
         return {"date": None, "days_early": None}
     need = dt.timedelta(days=max(left_node_hours, 0.0) / rate_node_hours_per_day)
@@ -212,29 +196,6 @@ def runs_out(left_node_hours: float, rate_node_hours_per_day: float, now: dt.dat
     return {"date": when.date().isoformat(), "days_early": round(early, 1)}
 
 
-def margin(budget_node_hours: float, start: dt.date, end: dt.date, now: dt.datetime,
-           spent_node_hours: float, downtime=()) -> dict:
-    """How far the spend is ahead of the straight line from the start to the
-    end of `end` (negative: behind it), in node-hours and in days of that
-    line's rate: the days without a job (a maintenance, no way to log in)
-    the allocation can take before an hour of it goes unspent at the end.
-    The PI's rule since 04-11-2026: always ahead, never on the line.
-
-    The line runs only while the machine is up: an announced `downtime`
-    (LUMI's 11-29 January 2027) is left out of it, so the line is steeper
-    before it and flat across it, and the margin says how far ahead the
-    spend is of what the days the machine will be up require."""
-    begin = dt.datetime.combine(start, dt.time())
-    finish = dt.datetime.combine(end + dt.timedelta(days=1), dt.time())
-    span = up_seconds(begin, finish, downtime)
-    done = (min(up_seconds(begin, min(max(now, begin), finish), downtime) / span, 1.0)
-            if span > 0 else 1.0)
-    ahead = spent_node_hours - budget_node_hours * done
-    rate = budget_node_hours / (span / 86400) if span > 0 else 0.0
-    return {"ahead_node_hours": round(ahead, 1), "line_node_hours_per_day": round(rate, 1),
-            "days": round(ahead / rate, 1) if rate else None}
-
-
 def read_sacct(start: str, account=None) -> list:
     cmd = ["sacct", "-X", "-n", "-P", "-S", start, "-E", "now", "-o", SACCT_FIELDS]
     if account:
@@ -246,26 +207,18 @@ def read_sacct(start: str, account=None) -> list:
     return parse_sacct(out.stdout)
 
 
-def pace(budget_node_hours: float, start: dt.date, end: dt.date, now: dt.datetime,
-         spent_node_hours: float) -> dict:
-    """Where the spend stands against a straight line from start to end."""
+def standing(budget_node_hours: float, start: dt.date, end: dt.date, now: dt.datetime,
+             spent_node_hours: float) -> dict:
+    """What is used of the allocation, what is left, and the calendar."""
     total_h = (dt.datetime.combine(end, dt.time()) - dt.datetime.combine(start, dt.time()))
     total_h = total_h.total_seconds() / 3600
     elapsed_h = (now - dt.datetime.combine(start, dt.time())).total_seconds() / 3600
     elapsed_h = min(max(elapsed_h, 0.0), total_h)
-    left_h = total_h - elapsed_h
-    target = budget_node_hours * elapsed_h / total_h if total_h else 0.0
-    remaining = budget_node_hours - spent_node_hours
-    per_day = remaining / (left_h / 24) if left_h > 0 else None
     return {
         "budget_node_hours": budget_node_hours,
         "spent_node_hours": round(spent_node_hours, 1),
         "spent_pct": round(100 * spent_node_hours / budget_node_hours, 1),
+        "left_node_hours": round(budget_node_hours - spent_node_hours, 1),
         "calendar_pct": round(100 * elapsed_h / total_h, 1) if total_h else None,
-        "target_to_date": round(target, 1),
-        "behind_node_hours": round(target - spent_node_hours, 1),
-        "days_left": round(left_h / 24, 1),
-        "needed_node_hours_per_day": round(per_day, 1) if per_day is not None else None,
-        # Nodes kept busy around the clock from now on to spend the rest.
-        "needed_nodes_continuous": round(per_day / 24, 2) if per_day is not None else None,
+        "days_left": round((total_h - elapsed_h) / 24, 1),
     }
