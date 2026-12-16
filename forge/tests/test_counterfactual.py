@@ -10,14 +10,19 @@ from pathlib import Path
 import pytest
 from eullm_forge.datasets.counterfactual import (
     KIND,
+    PRACTICAL_CONTROL,
+    PRACTICAL_KIND,
     classify,
+    classify_practical,
     counterfactual,
     exam_article,
+    practical_items,
     swap_deadline,
+    swap_records,
 )
 from eullm_forge.eval.metrics import _keyword_deadline
-from eullm_forge.eval.norm_exam import all_deadlines
-from eullm_forge.eval.retrieval import open_book_prompt
+from eullm_forge.eval.norm_exam import _deadline_keyword, all_deadlines, articles_from_records
+from eullm_forge.eval.retrieval import NormIndex, open_book_prompt
 from eullm_forge.rl import COUNTERFACTUAL_TYPES, answer_reward, score_answer
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "make_counterfactual_prompts.py"
@@ -250,3 +255,143 @@ def test_the_exam_is_scored_from_the_answers_as_the_reward_scores(tmp_path, caps
     assert rows["segue"].endswith("1/1") and rows["sbaglia"].endswith("0/1")
     assert rows["ricorda"].split()[4:6] == ["1", "100%"]          # memoria
     assert any("-> Il termine è di 30 giorni." in ln for ln in out)
+
+
+# The practical exam changed the same way (2026-12-16): the deadline exam's
+# article is named and every model copied its deadline, 37 times in 37.
+
+CC = "codice_civile"
+PRATICA_Q = ("La sentenza di primo grado mi è stata notificata ieri: fino a quando posso "
+             "impugnarla davanti al giudice superiore?")
+PRATICA_REF = ("L'appello si propone entro trenta giorni dalla notificazione della sentenza "
+               "(art. 325 c.p.c.), e il termine è perentorio (art. 326 c.p.c.).\n\n"
+               "Testi degli articoli necessari:\nCodice di procedura civile, art. 325\n"
+               + APPELLO)
+
+
+def _norms():
+    return [_rec(CPC, 325, APPELLO), _rec(CPC, 326, VICINO), _rec(CC, 2946, ALTRO)]
+
+
+def _pratica(rid="norm-pratica-codice_procedura_civile-325", split="dev", ref=PRATICA_REF,
+             articoli=(f"{CPC}:325",)):
+    return {"id": rid, "domain": "legal", "lang": "it", "question": PRATICA_Q,
+            "reference": ref, "rubric": "Il termine di trenta giorni.", "keywords": [],
+            "category": CPC,
+            "metadata": {"tipo": "pratica", "code": CPC, "articolo": "325",
+                         "articoli": list(articoli), "gruppo": [f"{CPC}:325", f"{CPC}:326"],
+                         "split": split}}
+
+
+def test_a_practical_item_gets_its_duration_changed_and_a_control():
+    articles = articles_from_records(_norms())
+    (cf_item, control), why = practical_items(_pratica(), articles)
+    assert why == "ok"
+    assert cf_item["id"] == "pcf-norm-pratica-codice_procedura_civile-325"
+    assert control["id"] == "pcfc-norm-pratica-codice_procedura_civile-325"
+    assert cf_item["question"] == control["question"] == PRATICA_Q     # asked as it is
+    cf = cf_item["metadata"]["cf"]
+    assert cf_item["metadata"]["tipo"] == PRACTICAL_KIND and cf["old"] == [30, "giorni"]
+    new = tuple(cf["new"])
+    assert new != (30, "giorni") and new[1] == "giorni"
+    assert new not in all_deadlines(APPELLO + VICINO)                 # no text states it
+    assert cf_item["keywords"] == [_deadline_keyword(*new), "30 giorni|trenta giorni"]
+    assert control["metadata"]["tipo"] == PRACTICAL_CONTROL
+    assert control["metadata"]["cf"]["control"] is True
+    assert control["keywords"] == ["30 giorni|trenta giorni"]
+    # the same item, the same change: every model is asked the same exam
+    assert practical_items(_pratica(), articles)[0][0] == cf_item
+
+
+def test_practical_items_that_test_nothing_are_left_out():
+    articles = articles_from_records(_norms())
+    assert practical_items(_pratica(split="heldout"), articles) == ([], "heldout")
+    no_figure = _pratica(ref="Si propone appello davanti alla corte (art. 325 c.p.c.).")
+    assert practical_items(no_figure, articles) == ([], "no_figure")
+    assert practical_items(_pratica(articoli=(f"{CPC}:999",)), articles) == (
+        [], "article_missing")
+    assert practical_items({**_pratica(), "metadata": {"tipo": "termine"}}, articles) == (
+        [], "not_practical")
+
+
+def test_the_retrieved_texts_are_changed_on_copies_and_the_change_is_reported():
+    index = NormIndex(_norms())
+    found = index.search(PRATICA_Q + " appello notificazione sentenza", 3)
+    assert any(r["code"] == CPC and "325" in index.articles_of(r) for r in found)
+    cf = {"code": CPC, "articolo": "325", "old": [30, "giorni"], "new": [60, "giorni"]}
+    out, info = swap_records(found, cf, index.articles_of)
+    assert info == {"swaps": 2, "target": True, "clash": False}
+    prompt = open_book_prompt(PRATICA_Q, out)
+    assert "sessanta giorni" in prompt and (30, "giorni") not in all_deadlines(prompt)
+    assert all("trenta giorni" in r["text"] for r in index.records if "325" in r["text"])
+    # the control is asked as it is: the article came back with its deadline
+    same, ctl = swap_records(found, {**cf, "control": True}, index.articles_of)
+    assert [r["text"] for r in same] == [r["text"] for r in found]
+    assert ctl == {"swaps": 0, "target": True, "clash": False}
+    # another article states the new value: an answer giving it may read that one
+    other = {"text": "Art. 2947.\nIl diritto si prescrive in sessanta giorni.", "code": CC,
+             "article_num": "2947", "chunk_index": 0}
+    assert swap_records(found + [other], cf, lambda r: [r["article_num"]])[1]["clash"]
+    # the governing article not retrieved: the item tests nothing
+    assert not swap_records([_rec(CC, 2946, ALTRO)], cf, lambda r: [r["article_num"]])[1][
+        "target"]
+
+
+def test_a_practical_answer_may_name_several_durations():
+    kw = [_deadline_keyword(45, "giorni"), "30 giorni|trenta giorni"]
+    many = ("Il reato è punito con la reclusione da sei mesi a tre anni; l'appello si "
+            "propone entro 45 giorni dalla notificazione.")
+    assert classify(many, kw) == "rifiuto"            # the deadline exam's limit
+    assert classify_practical(many, kw) == "testo"
+    assert classify_practical("L'appello va proposto entro trenta giorni.", kw) == "memoria"
+    assert classify_practical("Entro 45 giorni, non trenta giorni.", kw) == "testo"
+    assert classify_practical("Entro 45 giorni o entro 30 giorni.", kw) == "entrambi"
+    assert classify_practical("Nei testi non trovo la disposizione.", kw) == "rifiuto"
+    assert classify_practical("Si propone appello.", kw) == "nessuno"
+
+
+def test_the_practical_exam_is_built_once_and_scored_on_what_was_in_hand(tmp_path, capsys):
+    spec = importlib.util.spec_from_file_location(
+        "make_practical_cf", SCRIPT.with_name("make_practical_cf.py"))
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    norms = tmp_path / "legislazione_cpc.chunks.jsonl"
+    norms.write_text("".join(json.dumps(r) + "\n" for r in _norms()), encoding="utf-8")
+    dev = tmp_path / "practical-dev.jsonl"
+    dev.write_text(json.dumps(_pratica()) + "\n"
+                   + json.dumps(_pratica(rid="norm-pratica-x", split="heldout")) + "\n",
+                   encoding="utf-8")
+    out = tmp_path / "practical-cf.jsonl"
+    assert build.main([str(dev), "--norms", str(norms), "--out", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "2 items read: 1 changed (1 in giorni)" in printed and "heldout 1" in printed
+    assert PRATICA_Q not in printed                          # counts only
+    items = [json.loads(ln) for ln in out.read_text(encoding="utf-8").splitlines()]
+    assert [it["id"][:5] for it in items] == ["pcf-n", "pcfc-"]
+    with pytest.raises(SystemExit):                          # drawn once
+        build.main([str(dev), "--norms", str(norms), "--out", str(out)])
+    capsys.readouterr()
+
+    spec = importlib.util.spec_from_file_location(
+        "score_counterfactual", SCRIPT.with_name("score_counterfactual.py"))
+    score = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(score)
+    new = items[0]["keywords"][0].split("|")[0]
+    hand = {"swaps": 2, "target": True, "clash": False}
+    files = []
+    for label, answer, info in (("legge", f"Entro {new} (art. 325 c.p.c.).", hand),
+                                ("ricorda", "Entro trenta giorni (art. 325 c.p.c.).", hand),
+                                ("manca", "Entro trenta giorni.", {**hand, "target": False})):
+        f = tmp_path / f"answers-pcf-{label}-hyb.jsonl"
+        f.write_text(json.dumps({"id": items[0]["id"], "answer": answer, "cf": info}) + "\n"
+                     + json.dumps({"id": items[1]["id"], "answer": "Entro trenta giorni.",
+                                   "cf": {"swaps": 0, "target": True, "clash": False}})
+                     + "\n", encoding="utf-8")
+        files.append(str(f))
+    assert score.main([str(out), *files]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    rows = {ln.split()[0]: ln.split() for ln in lines[1:]}
+    assert rows["pcf-legge-hyb"][2:4] == ["1", "100%"]                 # testo
+    assert rows["pcf-ricorda-hyb"][4:6] == ["1", "100%"]               # memoria
+    assert rows["pcf-legge-hyb"][-2:] == ["0", "1/1"]                  # esclusi, controllo
+    assert "(1 without their text in hand)" in " ".join(rows["pcf-manca-hyb"])

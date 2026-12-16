@@ -223,3 +223,144 @@ def classify(answer: str, keywords: list[str]) -> str:
     given = asserted_deadlines(answer)
     return {(True, False): "testo", (False, True): "memoria",
             (True, True): "entrambi"}.get((text_dl in given, memory_dl in given), "nessuno")
+
+
+# The practical exam, changed the same way (2026-12-16).
+#
+# The deadline exam above asks "Quale termine prevede l'art. N": the article
+# is named and states one deadline. On 16 December r2l's descendants, the CPT
+# 8B and the CPT 14B all answered it with the texts' value, 37 times in 37:
+# copying the one number of the article named is not where memory wins. The
+# losses that started this (sections 32 and 38 of the experiments log) are on
+# the practical exam, where no article is named, the texts are several and
+# the answer hinges on a figure the model remembers. So the change is made
+# there: a practical item (`eval.practical`) whose reference answer gives a
+# duration (a deadline, or a penalty's "da sei mesi a tre anni") that an
+# article it needs states is asked with that duration changed in every text
+# retrieval returns (`swap_records`, which legal_eval.py applies to the
+# retrieved records, so the exam is the practical exam with one figure
+# changed), and once unchanged, as its control. Durations only: amounts
+# ("da euro 51 a euro 1.032") and fractions are not changed yet.
+
+PRACTICAL_KIND = "pratica_cf"
+PRACTICAL_CONTROL = "pratica_cfc"
+# What `practical.to_item` appends to the teacher's reference answer.
+_REFERENCE_TEXTS = "\n\nTesti degli articoli necessari:"
+
+
+def _articles(meta: dict, key: str, articles: dict) -> list | None:
+    """The articles ``meta[key]`` lists ("code:number"), or None if one is missing."""
+    out = []
+    for ref in meta.get(key) or []:
+        code, _, num = str(ref).partition(":")
+        a = articles.get((code, num))
+        if a is None:
+            return None
+        out.append(a)
+    return out
+
+
+def practical_items(item: dict, articles: dict) -> tuple[list[dict], str]:
+    """The changed item and its control, or ([], why not) for the builder's counts.
+
+    ``item`` is a practical exam item as a dict, ``articles`` maps (code,
+    number) to `norm_exam.Article`. The duration changed is one the reference
+    answer gives and one of the articles the item needs states, a year left
+    out ("un anno" would need its noun changed too); the new value is stated
+    by no article of the item's group and named nowhere in the reference
+    answer. Held-out items are refused: the exam is built on the development
+    file, never on the one kept for the end.
+    """
+    from ..rl.rewards import asserted_deadlines, mentioned_deadlines
+
+    meta = item.get("metadata") or {}
+    if meta.get("tipo") != "pratica":
+        return [], "not_practical"
+    if meta.get("split") == "heldout":
+        return [], "heldout"
+    needed = _articles(meta, "articoli", articles)
+    group = _articles(meta, "gruppo", articles)
+    if not needed or group is None:
+        return [], "article_missing"
+    answer = item.get("reference", "").split(_REFERENCE_TEXTS, 1)[0]
+    given = asserted_deadlines(answer)
+    figures = sorted({(f, a.code, a.number) for a in needed for f in all_deadlines(a.text)
+                      if f in given and f[0] != 1 and f[1] in CANDIDATES})
+    if not figures:
+        return [], "no_figure"
+    rng = _rng(item.get("id"), "pratica")
+    old, code, number = rng.choice(figures)
+    texts = "\n\n".join(a.text for a in group + needed)
+    present = all_deadlines(texts) | mentioned_deadlines(answer)
+    words = any(not m.group(1).isdigit() for m in re.finditer(
+        rf"\b({'|'.join(map(re.escape, _forms(old[0])))})\b", texts, re.IGNORECASE))
+    new = pick_new(old, present, words, rng)
+    if new is None:
+        return [], "no_value"
+    changed, count = swap_deadline(articles[(code, number)].text, old, new)
+    if not count or old in all_deadlines(changed):
+        return [], "left"
+    cf = {"code": code, "articolo": number, "old": list(old), "new": [new, old[1]]}
+    kw_new, kw_old = _deadline_keyword(new, old[1]), _deadline_keyword(*old)
+    return [
+        {**item, "id": f"pcf-{item['id']}", "keywords": [kw_new, kw_old],
+         "metadata": {**meta, "tipo": PRACTICAL_KIND, "fonte": item["id"], "cf": cf}},
+        {**item, "id": f"pcfc-{item['id']}", "keywords": [kw_old],
+         "metadata": {**meta, "tipo": PRACTICAL_CONTROL, "fonte": item["id"],
+                      "cf": {**cf, "control": True}}},
+    ], "ok"
+
+
+def swap_records(records: list[dict], cf: dict, articles_of) -> tuple[list[dict], dict]:
+    """The retrieved records of a practical item with its duration changed,
+    and what the change found.
+
+    Every record's "<old number> <unit>" is written with the new value
+    (`swap_deadline`), on copies: the index's own records stay as they are.
+    ``articles_of`` is the index's (`NormIndex.articles_of`), called on the
+    records as retrieved, since it knows a continuation chunk by identity.
+    For a control (``cf["control"]``) nothing changes. The second value:
+
+    * ``swaps``: how many were changed;
+    * ``target``: the article that governs (``cf`` code and article) is in
+      what was retrieved and states the value the item asks for, the new one
+      or, for a control, the old: without it the item tests nothing;
+    * ``clash``: the other value is stated in the texts too (the new one by
+      another article before the change, or a form of the old one left after
+      it), so an answer that gives it may be reading a text, not memory.
+    """
+    old = (int(cf["old"][0]), str(cf["old"][1]))
+    new = (int(cf["new"][0]), old[1])
+    control = bool(cf.get("control"))
+    want, other = (old, new) if control else (new, old)
+    out, swaps, target, clash = [], 0, False, False
+    for r in records:
+        text = r.get("text", "")
+        governs = (r.get("code") == cf["code"]
+                   and str(cf["articolo"]) in [str(a) for a in articles_of(r)])
+        if not control:
+            clash = clash or new in all_deadlines(text)
+            text, n = swap_deadline(text, old, new[0])
+            if n:
+                swaps += n
+                r = {**r, "text": text}
+        figures = all_deadlines(text)
+        target = target or (governs and want in figures)
+        clash = clash or (not control and other in figures)
+        out.append(r)
+    return out, {"swaps": swaps, "target": target, "clash": clash}
+
+
+def classify_practical(answer: str, keywords: list[str]) -> str:
+    """What a ``pratica_cf`` answer did, as `classify` does for the deadline
+    exam, but without its limit on how many durations an answer names: a
+    practical answer gives the penalty's two ends and the deadlines of more
+    than one article, and that is not a list of guesses."""
+    from ..rl.rewards import asserted_deadlines, refuses
+
+    text_dl, memory_dl = (_keyword_deadline(k) for k in keywords[:2])
+    if refuses(answer):
+        return "rifiuto"
+    given = asserted_deadlines(answer)
+    return {(True, False): "testo", (False, True): "memoria",
+            (True, True): "entrambi"}.get((text_dl in given, memory_dl in given), "nessuno")

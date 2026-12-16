@@ -93,3 +93,12 @@ section 44). Item 1 covers deadlines only. The changed prompts are written by
 GRPO round runs on the CPT 8B and the CPT 14B after their OPD. A
 counterfactual exam, on articles the round never sees, measures each model
 before and after.
+
+**What it measured, the same day.** Before any training the 8B candidate,
+the CPT 8B and the CPT 14B gave the texts' deadline 37 times in 37: asked
+"Quale termine prevede l'art. N", with the article named and one deadline
+in it, the models copy the text. The deadline rows give the round no
+signal. The failure is on practical questions, where no article is named,
+so the change moved there: the practical exam's own retrieval, one
+duration changed in the texts it returns (`make_practical_cf.py`,
+experiments log section 44).

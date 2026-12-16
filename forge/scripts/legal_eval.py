@@ -469,20 +469,34 @@ def main() -> int:
         gate = ContextGate(args.gate, args.gate_threshold)
         print(f"[eval] context gate {args.gate}, threshold {gate.threshold:.3f}, "
               f"mode {args.gate_mode}", flush=True)
-    contexts, in_hand, prompts, gate_p = {}, {}, [], {}
+    contexts, in_hand, prompts, gate_p, cf_info = {}, {}, [], {}, {}
     for it in items:
         content = it.question
         if index:
             found, note = retrieve(index, it, args.k, absent=args.absent,
                                    note=not args.no_note)
+            retrieved = found
+            if it.metadata.get("cf"):
+                # the practical counterfactual exam (make_practical_cf.py): one
+                # duration changed in the texts retrieved, on copies, the
+                # question as it is
+                from eullm_forge.datasets.counterfactual import swap_records
+                found, cf_info[it.id] = swap_records(found, it.metadata["cf"],
+                                                     index.articles_of)
             if gate:
                 gate_p[it.id] = gate.prob(it.question, found)
                 if gate_p[it.id] < gate.threshold and args.gate_mode == "note" and not note:
                     note = GATE_NOTE
             contexts[it.id] = [norm_label(r) for r in found] + ([note] if note else [])
-            in_hand[it.id] = articles_in_hand(index, found)
+            # the index knows a continuation chunk by identity: the records it
+            # returned, not their changed copies
+            in_hand[it.id] = articles_in_hand(index, retrieved)
             content = open_book_prompt(it.question, found, note=note)
         prompts.append(chat_prompt(tok, content, think=args.think, system=system))
+    if cf_info:
+        print(f"[eval] counterfactual: {len(cf_info)} items, the governing article in hand "
+              f"for {sum(i['target'] for i in cf_info.values())}, the other value also "
+              f"in the texts for {sum(i['clash'] for i in cf_info.values())}", flush=True)
     # Retrieval is done: its models leave the GPU to the model that answers.
     if hasattr(index, "release"):
         index.release()
@@ -595,6 +609,7 @@ def main() -> int:
                                        if it.id in gate_p else {}),
                                     "unsourced_articles": unsourced[it.id],
                                     "absent": args.absent,
+                                    **({"cf": cf_info[it.id]} if it.id in cf_info else {}),
                                     **({"reasoning": reasonings[it.id]} if args.think else {})},
                                    ensure_ascii=False) + "\n")
     if args.csv:
