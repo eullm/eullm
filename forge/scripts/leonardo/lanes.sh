@@ -64,6 +64,33 @@ closed_book() {
         sbatch ${CB_SBATCH:-} ${2:+-d afterok:$2} -J eullm-exam-cb "$L/sbatch_norm_exam.slurm" >/dev/null
 }
 
+# the counterfactual exam of a round (make_counterfactual_prompts.py
+# --exam-out): its GGUF through llama-server, as the round exams ask, after
+# <after> when given and the GGUF is not there yet. <tok> is a directory with
+# the round's tokenizer and chat template: any model of its family, since a
+# round's merged weights may have been pruned. Scored by
+# score_counterfactual.py from $CO.
+CFX=$E/counterfactual.jsonl
+CO=$E/cf-answers
+cf_exam() {  # name tok [after]
+    local n=$1 tok=$2 after=${3:-} g=$G/$1/gguf/$1-q4_k_m.gguf a
+    a=$CO/answers-cf-$n.jsonl
+    if [ -s "$a" ] && [ "$(wc -l < "$a")" -ge "$(wc -l < "$CFX")" ]; then
+        echo "cf-$n: answered already"; return 0
+    fi
+    if queued "eullm-exam-cf-$n"; then echo "cf-$n: queued already"; return 0; fi
+    [ -s "$CFX" ] || { echo "!! cf-$n: no exam at $CFX" >&2; return 1; }
+    [ -e "$tok/config.json" ] || { echo "!! cf-$n: no tokenizer at $tok" >&2; return 1; }
+    # a GGUF already written needs no dependency (its packaging may be gone
+    # from Slurm's memory, and afterok on it would be refused)
+    [ -s "$g" ] && after=""
+    [ -s "$g" ] || [ -n "$after" ] || { echo "!! cf-$n: no GGUF at $g and nothing to wait for" >&2; return 1; }
+    mkdir -p "$CO"
+    echo "cf-$n: job $(EXAM_ITEMS=$CFX EXAM_OUT=$CO EXAM_MODELS="cf-$n=$tok" EXAM_GGUF="cf-$n=$g" \
+        sbatch --parsable -t 01:00:00 ${after:+-d afterok:$after} -J "eullm-exam-cf-$n" \
+        "$L/sbatch_norm_exam.slurm")"
+}
+
 # a round whose packaging ended without a GGUF and has nothing queued any more
 # (its start was missing, its training failed) is moved aside so that the
 # functions below submit it again: on 2026-12-03 r2l-k1150 fell behind a
