@@ -875,7 +875,13 @@ JUPITER, named by its Slurm job id.
   Leonardo, whose checkers and report judge every teacher of the pilot.
   The licence (modified MIT, a clause on serving third parties) allows the
   trial; before any production use the PI reads the clause. To run once
-  JUPITER is back from its maintenance. The jobs queued on the 26th (four lines, 162 jobs) are to be
+  JUPITER is back from its maintenance.
+
+  **16-12, back.** The queue of the 26th ran to its end before the
+  maintenance (its last judge 3136979 completed): 117 node-hours, 238
+  left by Slurm and 239 by JSC for 15.6 days to 31-12, 15.3 a day. Nothing
+  ran from the 13th to the 16th. `results_table.py` puts each model's
+  judged sets and regression on one line, read from every judge's log. The jobs queued on the 26th (four lines, 162 jobs) are to be
   checked once the system is back.
 
   General abilities (GSM8K / ARC-E / ARC-C, 400 each; g9r-r2 353 / 361 /
