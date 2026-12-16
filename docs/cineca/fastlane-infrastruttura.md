@@ -234,6 +234,30 @@ Restano a 3 GPU la CPT (le serve la memoria di tre schede), le catene del
 30B e le domande nuove (scritte da un lavoro solo, che su 2 GPU potrebbe
 non finire nelle due ore).
 
+## 16 dicembre 2026: l'accesso ai login sospeso
+
+**Sera, i login chiusi.** Alle 20:21 l'avviso HPC-News di CINECA "Leonardo
+& Pitagora: Temporary suspension of login nodes access due to security
+vulnerability": per una nuova vulnerabilità di sicurezza critica l'accesso
+ai nodi di login di Leonardo e di Pitagora è sospeso, con effetto
+immediato, mentre si applicano le contromisure. Secondo l'avviso:
+* i job in esecuzione continuano e sono sorvegliati, quelli in coda
+  partono come al solito;
+* i dati restano raggiungibili dai data mover del cluster;
+* la riapertura sarà annunciata su HPC-News.
+
+È il secondo fatto di sicurezza in pochi giorni: il 12/12 i due nodi della
+partizione seriale (login08, login13) erano già giù dopo un incidente di
+sicurezza (`forge/CLAUDE.md`, regola 4).
+
+Per noi: finché i login restano chiusi non si dà nessun comando su
+Leonardo, quindi niente `git pull` e nessun nuovo invio. Quello che era in
+coda va avanti da sé, come vuole la regola 8 di `forge/CLAUDE.md`. Aspettano
+la riapertura l'esame pratico controfattuale (`plans/2026-12-16-pcf.sh`,
+scritto lo stesso pomeriggio) e, se non era già stato dato, il blocco degli
+anelli in attesa dei due giri 14B del giro controfattuale, che senza il
+blocco vanno avanti fino alla fine.
+
 ## Cosa ci è costato
 
 Da tenere aggiornato con `sacct` e con le serie sopra:
@@ -241,6 +265,8 @@ Da tenere aggiornato con `sacct` e con le serie sopra:
   misurata; i job morti quel giorno avevano errori nostri, cioè le catene
   A1 e il file sbagliato dell'esame di Flash-Next);
 * ore di lavoro ferme per il fermo del 4/11: dal pomeriggio alle 18 circa;
+* login chiusi per la vulnerabilità del 16/12: dalle 20:21 alla riapertura
+  (da scrivere quando HPC-News la annuncia); i job hanno continuato a girare;
 * attese in coda per forma di job: dai rapporti delle prove e da
   `queue-stats`;
 * dal 1/12, i pacchetti finiti su una GPU perché la coda seriale era piena
