@@ -13,7 +13,7 @@
 set -uo pipefail
 ACCOUNT="${SBATCH_ACCOUNT:-e-aif-2026pg01-1434}"
 TOTAL="${JUPITER_GPU_HOURS:-5000}"
-PLAN_END="${JUPITER_PLAN_END:-2026-12-15}"
+PLAN_END="${JUPITER_PLAN_END:-2026-12-31}"
 START="${JUPITER_START:-2026-10-14}"
 
 ROWS=$(sacct -X -n -P -A "$ACCOUNT" -S "$START" -E now -o State,AllocTRES,Start,End 2>/dev/null)

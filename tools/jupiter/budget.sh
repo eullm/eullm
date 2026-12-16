@@ -4,7 +4,7 @@
 #
 #     bash tools/jupiter/budget.sh [END_DATE] [TOTAL_GPU_HOURS]
 #
-# END_DATE defaults to 2026-12-15 and TOTAL_GPU_HOURS to 5000 (the award).
+# END_DATE defaults to 2026-12-31 and TOTAL_GPU_HOURS to 5000 (the award).
 # The allocation runs two months from its activation (14-10-2026), so the
 # plan ends mid-December; JuDoor shows 31-12-2026, kept as the margin
 # (bash tools/jupiter/budget.sh 2026-12-31 for the rate to that date).
@@ -20,7 +20,7 @@
 # how long jobs wait for a node by the time they ask for.
 
 set -uo pipefail
-END="${1:-2026-12-15}"
+END="${1:-2026-12-31}"
 TOTAL="${2:-5000}"
 ACCOUNT="${SBATCH_ACCOUNT:-e-aif-2026pg01-1434}"
 START="${JUPITER_START:-2026-10-14}"
