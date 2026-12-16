@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # LUMI-G node-hours at a glance, as tools/jupiter/nodi.sh on JUPITER: each of
-# the last 7 days, the average a day, what is left and what a day must spend
-# to use it by the plan's end, and what runs and waits now. One node-hour is
+# the last 7 days, the average a day, what is left, the days to the plan's
+# end, and what runs and waits now. One node-hour is
 # 4 GPU-hours: a standard-g node for an hour; small-g bills 0.5 a GCD-hour
 # (bench/campaign/budget.py).
 #
@@ -18,7 +18,7 @@
 #   LUMI_NODE_HOURS=4500       what the allocation holds
 #   LUMI_DOWN=2027-01-11:2027-01-29   announced downtimes, FIRST:LAST,... (both
 #                              days in): no job runs then, so they are left out
-#                              of the straight line and of the days to go
+#                              of the days to go
 #                              (CSC's notice of 27-11-2026: LUMI offline from
 #                              11 January, back by the end of 29 January 2027)
 
@@ -79,23 +79,11 @@ else:
 for first, last in down:
     if dt.datetime.combine(last + dt.timedelta(days=1), dt.time()) > now:
         print(f"  LUMI down {first} to {last} ({(last - first).days + 1} days): no job runs then, "
-              f"left out of the days below and of the straight line")
+              f"left out of the days below")
 for label, end in (("to the plan's end", plan_end), ("to the allocation's end", alloc_end)):
     to_go = budget.up_seconds(now, dt.datetime.combine(end + dt.timedelta(days=1), dt.time()),
                               down) / 86400
-    need = left / to_go
-    print(f"  {label} {end}: {to_go:5.1f} days, {need:5.1f} node-hours a day "
-          f"({need / 24:.2f} nodes busy around the clock)")
-# Days without a job are covered only by spending ahead of the line (PI, 04-11-2026).
-alloc_total = billed["allocated"] / per if billed else total
-m = budget.margin(alloc_total, start, plan_end, now, alloc_total - left, down)
-if m["ahead_node_hours"] >= 0:
-    print(f"  ahead of the straight line {start} to {plan_end}: {m['ahead_node_hours']:,.0f} "
-          f"node-hours, {m['days']:.1f} days without a job before an hour is left over")
-else:
-    print(f"  BEHIND the straight line {start} to {plan_end} by {-m['ahead_node_hours']:,.0f} "
-          f"node-hours ({-m['days']:.1f} days at its {m['line_node_hours_per_day']:.1f} a day): "
-          f"a day without a job now leaves hours unspent at the end")
+    print(f"  {label} {end}: {to_go:5.1f} days with the machine up")
 if week > 0:
     out = budget.runs_out(left, week / 7, now, plan_end, down)
     if out["date"]:

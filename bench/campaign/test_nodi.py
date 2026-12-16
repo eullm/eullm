@@ -1,6 +1,6 @@
 """tools/lumi/nodi.sh: the node-hours of each of the last 7 days, the average
-a day, what is left and what a day must spend to use it by the plan's end,
-from sacct and lumi-allocations (stand-ins here, as squeue)."""
+a day, what is left and the days to the plan's end, from sacct and
+lumi-allocations (stand-ins here, as squeue)."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def test_a_job_is_billed_on_the_days_it_ran():
                     dt.date(2026, 10, 25): 2.0}
 
 
-def test_nodi_prints_the_week_and_the_pace_to_the_plans_end(tmp_path):
+def test_nodi_prints_the_week_what_is_left_and_the_days_to_the_plans_end(tmp_path):
     now = dt.datetime.now().replace(microsecond=0)
     day = dt.datetime.combine(now.date() - dt.timedelta(days=3), dt.time())
     rows = [f"1|eullm-campaign|standard-g|COMPLETED|86400|1|cpu=56,gres/gpu=8,mem=480G,node=1|"
@@ -68,49 +68,18 @@ def test_nodi_prints_the_week_and_the_pace_to_the_plans_end(tmp_path):
     assert "3,466 node-hours billed by lumi-allocations (updated 2026-10-25 06:00:00)" in out
     assert "to the plan's end 2027-03-09" in out and "to the allocation's end 2027-03-12" in out
     assert "the hours run out on" not in out and "they last past 2027-03-09" in out
-    assert "the straight line 2026-09-12 to 2027-03-09" in out
+    assert "days with the machine up" in out
+    assert "straight line" not in out and "around the clock" not in out
     assert "Running: eullm-campaign/small-g x1" in out
     assert "Waiting: eullm-campaign/standard-g x2" in out
 
 
-def test_the_margin_is_the_spend_ahead_of_the_straight_line_in_days_of_it():
-    """04-11-2026: 1,648 of 4,500 node-hours spent 53.9 days into the 179 from
-    12-09-2026 to the end of 09-03-2027; the line had 1,355 by then, so 293
-    ahead, about 11.6 days of its 25.1 a day without a job."""
-    now = dt.datetime(2026, 11, 4, 21, 40)
-    m = budget.margin(4500, dt.date(2026, 9, 12), dt.date(2027, 3, 9), now, 1648)
-    assert m["line_node_hours_per_day"] == 25.1
-    assert 290 < m["ahead_node_hours"] < 296 and 11.5 < m["days"] < 11.8
-    behind = budget.margin(4500, dt.date(2026, 9, 12), dt.date(2027, 3, 9), now, 1200)
-    assert behind["ahead_node_hours"] < 0 and behind["days"] < 0
-    # Before the start nothing is due; after the end all of it.
-    assert budget.margin(100, dt.date(2026, 9, 12), dt.date(2027, 3, 9),
-                         dt.datetime(2026, 9, 1), 0)["ahead_node_hours"] == 0
-    assert budget.margin(100, dt.date(2026, 9, 12), dt.date(2027, 3, 9),
-                         dt.datetime(2027, 4, 1), 100)["ahead_node_hours"] == 0
-
-
-def test_an_announced_downtime_is_left_out_of_the_line():
-    """CSC's notice of 27-11-2026: LUMI offline 11-29 January 2027. On
-    26-11-2026, 2,289 of 4,500 node-hours spent were 380 ahead of the line
-    over the whole calendar (15.1 days); over the 160 days the machine is up
-    the line is steeper (28.1 a day) and the spend only about 150 ahead."""
+def test_an_announced_downtime_is_left_out_of_the_days_to_go():
+    """CSC's notice of 27-11-2026: LUMI offline 11-29 January 2027."""
     now = dt.datetime(2026, 11, 26, 21, 40)
-    start, end = dt.date(2026, 9, 12), dt.date(2027, 3, 9)
     down = budget.parse_downtime("2027-01-11:2027-01-29")
     assert down == [(dt.date(2027, 1, 11), dt.date(2027, 1, 29))]
-    plain = budget.margin(4500, start, end, now, 2289)
-    assert 375 < plain["ahead_node_hours"] < 385
-    m = budget.margin(4500, start, end, now, 2289, down)
-    assert m["line_node_hours_per_day"] == 28.1
-    assert 140 < m["ahead_node_hours"] < 160 and 5.0 < m["days"] < 5.7
-    # Across the downtime the line stands still, and after the end all of it is due.
-    during = [budget.margin(4500, start, end, dt.datetime(2027, 1, d), 3500, down)
-              for d in (12, 28)]
-    assert during[0]["ahead_node_hours"] == during[1]["ahead_node_hours"]
-    assert budget.margin(4500, start, end, dt.datetime(2027, 4, 1), 4500, down)[
-        "ahead_node_hours"] == 0
-    # 19 days of it fall between now and the end: none of them can be spent.
+    # 19 days of it fall between now and the end: no job runs in them.
     up = budget.up_seconds(now, dt.datetime(2027, 3, 10), down) / 86400
     assert 84.0 < up < 84.2
 

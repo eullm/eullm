@@ -303,7 +303,7 @@ probe() {  # job-name last-label label=round...
 
 # what runs, what waits, what failed lately, and what each chain still has
 lanes_status() {
-    bash "$L/budget.sh" | grep -E "consumed|straight|behind"
+    bash "$L/budget.sh" | grep -E "consumed|calendar"
     # %b is e.g. gres/gpu:2,gres/tmpfs:10G: the GPUs only, not the last number
     squeue --me -h -o "%t %b" | awk '{g=0; if (match($2, /gpu(:[A-Za-z0-9_]+)?:[0-9]+/)) {n=split(substr($2,RSTART,RLENGTH),a,":"); g=a[n]+0}
         if ($1=="R") r+=g; else p+=g}

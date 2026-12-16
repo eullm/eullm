@@ -22,12 +22,10 @@
 #     every job that writes a checkpoint would have been next;
 #   * a base model moved to the fast scratch (move_to_scratch.sh) whose copy
 #     has been purged: the symlink on $WORK points at nothing;
-#   * no GPU job running or queued at all. On 2026-10-04 the allocation spent
-#     1.8 node-hours in a day with ~530 left for 29 days, and it was the user
-#     who noticed. Idle GPUs are flagged, unspent hours are not: the rule is
-#     never to run out of useful work, not to burn the budget on filler.
-#     What is left of the allocation, and the daily pace that would use it,
-#     is shown next to the pace of the last day.
+#   * no GPU job running or queued at all: no line of the plan is moving.
+#     On 2026-10-04 a whole day went by with nothing queued, and it was the
+#     user who noticed. What has been used of the allocation, and what is
+#     left, is shown beside it, never flagged.
 #
 # Read-only: it submits, cancels and writes nothing. It prints counts and
 # log lines of the pipeline, never the held-out exam.
@@ -214,44 +212,33 @@ used="$(local_hours "$SINCE")"
 echo "   $gpu_jobs GPU job(s) running or queued; ${used:-0.0} local hours" \
      "($(awk -v u="${used:-0}" 'BEGIN {printf "%.1f", u / 32}') node-hours) since $SINCE"
 if [ "$gpu_jobs" -eq 0 ]; then
-    flag "no GPU job running or queued: the allocation is idle -- decide the next useful GPU work now"
+    flag "no GPU job running or queued: no line of the plan is moving -- queue its next step now"
 fi
-# The allocation: how much is left and the daily pace that would use it by
-# its end, against the pace of the window above. Shown, never flagged: the
-# aim is better models, not a spent budget (forge/CLAUDE.md, rule 8).
+# The allocation: what has been used, what is left and when it ends. Shown,
+# never flagged (forge/CLAUDE.md, rule 8).
 B_TOTAL="${EULLM_BUDGET_HOURS:-40000}"
 B_START="${EULLM_BUDGET_START:-2026-09-02}"
 B_END="${EULLM_BUDGET_END:-2026-11-02}"
 spent="$(local_hours "$B_START")"
 now="$(date +%s)"
 end="$(date -d "$B_END 23:59" +%s 2>/dev/null || echo "$now")"
-since_s="$(date -d "${SINCE/T/ }" +%s 2>/dev/null || echo $((now - 86400)))"
-awk -v total="$B_TOTAL" -v spent="${spent:-0}" -v used="${used:-0}" -v now="$now" \
-    -v end="$end" -v since="$since_s" -v start="$B_START" -v stop="$B_END" 'BEGIN {
+awk -v total="$B_TOTAL" -v spent="${spent:-0}" -v now="$now" \
+    -v end="$end" -v start="$B_START" -v stop="$B_END" 'BEGIN {
     left = total - spent; days = (end - now) / 86400
     printf "   allocation: %.0f of %.0f local hours used since %s, %.0f left", spent, total, start, left
     if (days <= 0) { print "; it has ended"; exit }
-    printf " for %.1f days = %.0f a day (%.1f node-hours)\n", days, left / days, left / days / 32
-    window = (now - since) / 86400
-    if (window <= 0) exit
-    rate = used / window
-    printf "   pace of the window above: %.0f local hours a day", rate
-    if (rate * days < left)
-        printf "; at that pace %.0f would be left unused on %s", left - rate * days, stop
-    print ""
+    printf "; it ends on %s, in %.1f days\n", stop, days
     print "   (saldo -b is the bill; it is a day behind these figures)"
 }'
 # The bill itself, where saldo is (Leonardo's login nodes). The figures above
 # are this script's own count, a day ahead of saldo and not the same thing:
-# on 2026-10-13 they said 63% used where saldo said 59.0%, and a catch-up
-# plan was first worked out on the wrong one. The even pace is the share of
-# the allocation's days gone by: below it, hours are being left behind.
+# on 2026-10-13 they said 63% used where saldo said 59.0%, and a plan was
+# first worked out on the wrong one.
 if command -v saldo >/dev/null 2>&1; then
     D8='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
     # an allocation still open only, $EULLM_ACCOUNT first, as budget.sh: saldo
     # lists the ended Playground before the Fast Lane, and on 2026-12-12 this
-    # line showed the Playground's 100.7% as "ahead" with the Fast Lane at
-    # 20% of its hours and 43% of its days
+    # line showed the Playground's figures in place of the Fast Lane's
     read -r s_acct s_start s_end s_total _ s_used s_pct _ < <(saldo -b 2>/dev/null |
         awk -v d="^$D8\$" -v acct="${EULLM_ACCOUNT:-}" -v today="$(date +%Y%m%d)" '
             $2 ~ d && $3 ~ d && $3 >= today {
@@ -263,15 +250,9 @@ if command -v saldo >/dev/null 2>&1; then
         s0="$(date -d "$s_start" +%s)"; s1="$(date -d "$s_end 23:59" +%s)"
         awk -v acct="$s_acct" -v total="$s_total" -v used="$s_used" -v pct="$s_pct" \
             -v s0="$s0" -v s1="$s1" -v now="$now" -v stop="$s_end" 'BEGIN {
-            share = (now - s0) / (s1 - s0); if (share > 1) share = 1; even = total * share
-            gap = used - even; word = gap < 0 ? "behind" : "ahead"; if (gap < 0) gap = -gap
-            printf "   bill (saldo -b, %s): %.0f of %.0f local hours, %s%%; the even pace is %.1f%%:" \
-                   " %.0f local hours (%.0f node-hours) %s\n", acct, used, total, pct, share * 100,
-                   gap, gap / 32, word
-            days = (s1 - now) / 86400
-            if (days > 0)
-                printf "   to use the rest by %s: %.0f local hours a day (%.1f node-hours)\n",
-                       stop, (total - used) / days, (total - used) / days / 32
+            day = (now - s0) / 86400; all = (s1 - s0) / 86400; if (day > all) day = all
+            printf "   bill (saldo -b, %s): %.0f of %.0f local hours, %s%%; day %.0f of %.0f, ends %s\n",
+                   acct, used, total, pct, day, all, stop
         }'
     fi
 fi

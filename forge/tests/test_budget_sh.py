@@ -39,4 +39,4 @@ def test_billed_by_gpu_and_the_open_allocation(tmp_path):
     assert "allocation        240000 core-h" in out           # the Fast Lane, not the Playground
     assert "consumed             168 core-h" in out           # 80 + 48 + 32 + 8
     assert "still bookable       104 core-h" in out           # 16 + 24 + 64
-    assert "straight line" in out and "GPUs round the clock" in out
+    assert "calendar        day " in out and " of 92, ends 20270202" in out

@@ -253,13 +253,11 @@ python3 "$EULLM_REPO/forge/scripts/leonardo/queue_stats.py" 2026-09-02 \
     --json "$WORK/eullm_runs/qstats/queue_stats_$(date +%Y%m%d_%H%M).json"
 ```
 
-Node-hours are not this allocation's binding constraint; **calendar is** (see
-[`leonardo-allocation-plan.md`](leonardo-allocation-plan.md)). One node kept
-busy continuously for the whole two months consumes essentially the entire
-grant, so every idle hour expires unrecoverably.
+The calendar, not the node-hours, sets this allocation's plan (see
+[`leonardo-allocation-plan.md`](leonardo-allocation-plan.md)).
 
-`queue_stats.py` splits the idle time by cause, because the two halves mean
-opposite things in the Final Report:
+`queue_stats.py` splits the time with no job running by cause, because the
+two halves mean opposite things in the Final Report:
 
 | | |
 |---|---|

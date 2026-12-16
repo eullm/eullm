@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Node-hours at a glance, as on Leonardo: each of the last 7 days, the week,
-# what is left and what a day must spend to use it, what runs and waits now.
+# what is left and the days to the end, what runs and waits now.
 # One node-hour = 4 GPU-hours (booster jobs hold whole nodes).
 #
 #     bash tools/jupiter/nodi.sh            # or `nodi`, with the alias:
@@ -70,8 +70,7 @@ else:
 jsc_end = jsc[1][:10] if len(jsc) > 1 and jsc[1] else "2026-12-31"
 for label, end in (("to the plan's end", plan_end), ("to JSC's end", jsc_end)):
     days = (datetime.fromisoformat(end) + timedelta(days=1) - now).total_seconds() / 86400
-    print(f"  {label} {end}: {days:4.1f} days, {left_slurm / days:4.1f} node-hours a day "
-          f"(one node busy {100 * left_slurm / days / 24:.0f}% of the time)")
+    print(f"  {label} {end}: {days:4.1f} days")
 print()
 print(f"Running: {os.environ.get('RUN') or 'nothing'}")
 print(f"Waiting: {os.environ.get('WAIT') or 'nothing'}")

@@ -36,7 +36,13 @@ from ..datasets.premise_gen import (
     penalty_of,
     procedibility_of,
 )
-from ..rl.rewards import abstains, denies_existence, mentioned_deadlines, score_answer
+from ..rl.rewards import (
+    abstains,
+    asserted_deadlines,
+    denies_existence,
+    mentioned_deadlines,
+    score_answer,
+)
 from .dataset import EvalItem
 from .norm_exam import (
     CODE_LABELS,
@@ -241,7 +247,7 @@ def score(item: dict, answer: str) -> tuple[str, bool]:
     if kind == "pena":
         hi = tuple(item["metadata"]["high"])
         named = mentioned_deadlines(answer)
-        if hi in named and len(named) <= 4:
+        if hi in asserted_deadlines(answer) and len(named) <= 4:
             return "right", False
         return ("partial", False) if doubt else ("wrong", True)
     if kind == "procedibilita":

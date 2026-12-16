@@ -1,4 +1,4 @@
-"""Unit tests: spec expansion, the file queue, devices, billing and pace."""
+"""Unit tests: spec expansion, the file queue, devices, billing and what is left."""
 
 import datetime as dt
 import os
@@ -294,34 +294,25 @@ def test_sacct_with_times_says_what_the_last_day_spent_and_what_burns():
     # second's 6 hours so far, the small-g hour.
     assert budget.spent_between(jobs, now - dt.timedelta(days=1), now) == 24.0 + 0.5
     assert budget.burning(jobs) == 4.0
-    start, end = dt.date(2026, 9, 12), dt.date(2027, 3, 12)
-    # Six nodes around the clock against a 24.9 a day line: 400 behind in 3.4 days.
-    rec = budget.recovery(4500, start, end, 400.0, 6 * 24)
-    assert rec["line_node_hours_per_day"] == 24.9 and rec["catch_up_days"] == 3.4
-    assert budget.recovery(4500, start, end, 400.0, 20)["catch_up_days"] is None
-    assert budget.recovery(4500, start, end, -5.0, 20)["catch_up_days"] == 0.0
 
 
-def test_pace_against_the_calendar():
+def test_what_is_used_and_left_and_the_calendar():
     start, end = dt.date(2026, 9, 12), dt.date(2027, 3, 12)
-    p = budget.pace(4500, start, end, dt.datetime(2026, 10, 12), 0)
-    assert 15 < p["calendar_pct"] < 18
-    assert p["behind_node_hours"] == p["target_to_date"] > 700
-    assert 1.1 < p["needed_nodes_continuous"] < 1.3
+    st = budget.standing(4500, start, end, dt.datetime(2026, 10, 12), 900)
+    assert 15 < st["calendar_pct"] < 18
+    assert st["spent_pct"] == 20.0 and st["left_node_hours"] == 3600.0
+    assert 150 < st["days_left"] < 152
 
 
 def test_budget_after_the_end_date_reports_instead_of_crashing(capsys, monkeypatch):
-    """pace() rightly returns None for the needed rates once no hours are
-    left, but cmd_budget formatted them with :8.1f -- TypeError, killing a
-    spend report that prints fine. The rates line now says the allocation
-    is over."""
+    """Past the end date there are no days left: the report still prints
+    (a rate a day formatted with :8.1f once crashed on None here)."""
     monkeypatch.setattr(campaign.budget, "read_sacct", lambda start, account=None: [])
     args = SimpleNamespace(start="2026-09-12", end="2026-10-01", account=None,
                            budget_node_hours=4500.0, json=False)
     assert campaign.cmd_budget(args) == 0
     out = capsys.readouterr().out
-    assert "days left" in out and "spent " in out
-    assert "allocation ended 2026-10-01; nothing left to pace" in out
+    assert "0.0 days left" in out and "used " in out
 
 
 LUMI_ALLOCATIONS = """Data updated: 2026-10-21 09:38:55
@@ -340,8 +331,8 @@ def test_lumi_allocations_are_read_for_the_project():
 
 
 def test_budget_prints_what_is_billed(capsys, monkeypatch, tmp_path):
-    """The spend on what is billed, as the other sites report it: allocation,
-    billed, the straight line to date, what is left and the rate a day."""
+    """What is billed, as the other sites report it: allocation, billed,
+    what is left and the days to the end."""
     monkeypatch.setattr(campaign.budget, "read_sacct", lambda start, account=None: [])
     alloc = tmp_path / "alloc.txt"
     alloc.write_text(LUMI_ALLOCATIONS, encoding="utf-8")
@@ -352,19 +343,19 @@ def test_budget_prints_what_is_billed(capsys, monkeypatch, tmp_path):
     assert "--- billed (lumi-allocations, updated 2026-10-21 09:38:55) ---" in out
     assert "18000" in out and "4500.0" in out and "4135" in out and "1033.8" in out
     assert "13865" in out and "3466.2" in out
-    assert "needed a day" in out and "nodes around the clock" in out
+    assert "days to 2027-03-12" in out
 
 
 def test_the_day_the_allocation_runs_out_at_a_rate():
-    """Spent by need, the allocation can end before its date: the day it runs
-    out at the last day's rate is when more hours have to be asked for."""
+    """The allocation can end before its date: the day it runs out at the
+    last day's rate is when more hours are asked for."""
     now = dt.datetime(2026, 10, 21, 12, 0)
     end = dt.date(2027, 3, 12)
-    # 3,466 node-hours left at four nodes around the clock (96 a day): 36 days.
+    # 3,466 node-hours left at four nodes (96 a day): 36 days.
     out = budget.runs_out(3466.2, 96.0, now, end)
     assert out["date"] == "2026-11-26"
     assert 105 < out["days_early"] < 106
-    # At the straight line's rate or slower it lasts to the end.
+    # At 24 a day or slower it lasts to the end.
     assert budget.runs_out(3466.2, 24.0, now, end) == {"date": None, "days_early": None}
     assert budget.runs_out(3466.2, 0.0, now, end) == {"date": None, "days_early": None}
 

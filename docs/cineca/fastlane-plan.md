@@ -22,7 +22,7 @@
 |---|---|
 | Ore | 30.000 GPU-ore = 7.500 ore nodo = 240.000 ore locali di `saldo` (8 core per GPU) |
 | Calendario | 92 giorni; **nessuna proroga** ("extensions … are not granted"; Access Policy EuroHPC, decisione GB 14/2025, 3.3.1.3: "No extensions can be granted for these access calls"; Terms of Reference AIF V3, 31-03-2026, sezione 4: "no project extensions are possible for these access modes. No allocation of additional resources is possible"). CINECA (2 novembre): il progetto parte alla data ufficiale o quando la registrazione è completa, e **finisce comunque il 2 febbraio** |
-| Ritmo | la *budget linearization policy* di CINECA: quota mensile = totale / 3 = **80.000 ore locali = 10.000 GPU-ore al mese**. Sotto la quota la priorità è più alta, sopra scende; quello che avanza a fine mese resta, ma con priorità più bassa |
+| Quota mensile | la *budget linearization policy* di CINECA: quota mensile = totale / 3 = **80.000 ore locali = 10.000 GPU-ore al mese**. Sotto la quota la priorità è più alta, sopra scende; quello che avanza a fine mese resta, ma con priorità più bassa |
 | Sotto-utilizzo | Access Policy, 3.3.1.4 (Playground e Fast Lane): "the allocated usage will be monitored on a monthly basis and in case of under-usage the PI will be requested to duly justify the reason. In case of repeated behaviour, the project will be penalised by a decrease of allocated resources". La penalità è un taglio delle ore del progetto, dopo un sotto-utilizzo ripetuto; prima viene chiesta la giustificazione. Per queste due modalità il sotto-utilizzo non è fra gli abusi che "are recorded and considered in future calls" (scopi diversi da quelli dichiarati, comportamento non etico, violazione delle regole d'uso); per l'accesso ordinario (2.2.6) lo è, ma solo "without justification". I Terms of Reference (sezione 4) chiedono di informare "promptly the EuroHPC JU and the AI Factory" di ogni cambio "on the distribution of the usage of the resources within the agreed time plan". Novembre è finito sotto la quota (al 12 dicembre 47.993 ore locali in tutto, contro 80.000 al mese) e dicembre ci resta per la coda e per il fermo del 9 dicembre: la giustificazione va scritta a CINECA e a EuroHPC JU prima che venga chiesta (mail di lunedì 14 dicembre) |
 | Spazio | `$WORK` era **1 TB**; CINECA l'ha portato a **5 TB** (ticket tts-hpc #86782, 3 novembre 2026, attivo dal 4 novembre in tarda mattinata). La scratch veloce `$FAST` resta 1 TB fisso |
 | Collaboratori | li aggiunge il PI da UserDB ("My Projects" → progetto → "edit" → "collaborators"), dopo che si sono registrati loro stessi |
@@ -45,40 +45,33 @@ punti. Ogni ora spesa deve lasciare un numero in una di queste righe.
 | P6 | configurazioni riusabili per altri domini | C5, secondo dominio |
 | P7 | la base numerica per la Large Scale: ore GPU osservate, non stimate | tutto il registro |
 
-## Il numero che governa tutto
+## La coda e la forma dei job
 
-30.000 GPU-ore in 92 giorni sono **326 GPU-ore al giorno**. Le 16 GPU
-dichiarate, accese giorno e notte, fanno 384: serve tenerle occupate all'85%
-per tre mesi.
+30.000 GPU-ore in 92 giorni, con una quota di 10.000 al mese (le condizioni,
+sopra). Quanto del piano si fa in tre mesi lo decide la forma dei job che
+partono: sulla 1147 partivano solo anelli da 3 GPU per 2 ore, e un
+esperimento lungo era una catena di anelli.
 
-Sulla 1147 non ci siamo mai andati vicino:
-* le giornate migliori (fine settembre) erano 40-50 ore nodo, cioè 160-200 GPU-ore;
-* negli ultimi undici giorni la media è stata circa 23 ore nodo, cioè 90 GPU-ore.
+Cosa si è misurato sulla 1147 (`allocation-recovery.md`), e cosa ne segue:
 
-**Serve quindi 1,6 volte la nostra giornata migliore, tutti i giorni.** Il
-rischio della Fast Lane non è restare senza idee: è restare indietro con la coda.
-
-Le leve, misurate sulla 1147 (`allocation-recovery.md`):
-
-1. **Il numero di catene concorrenti** è l'unica leva lineare. Con anelli da
-   3 GPU servono almeno 6-8 catene vive in ogni momento, più job da una GPU
-   (valutazioni, giudice, SFT corti) che riempiono i buchi.
-2. **Il rendimento di un anello.** Su un anello da 2 ore se ne vanno ~14 minuti
-   all'avvio: 3 per gli import, 11 per caricare il teacher da 61 GB. È il 20%
-   delle ore, cioè **~6.000 GPU-ore** dell'assegnazione se non cambia niente.
-   Si recuperano in due modi:
+1. **Le linee lavorano in parallelo.** Ogni linea del piano (A, B, C) ha le
+   sue catene, e i job da una GPU (valutazioni, giudice, SFT corti) girano
+   accanto: un esperimento non aspetta che ne finisca un altro.
+2. **Il rendimento di un anello.** Su un anello da 2 ore se ne vanno ~14
+   minuti all'avvio: 3 per gli import, 11 per caricare il teacher da 61 GB.
+   È il 20% di ogni anello passato a non addestrare. Si riduce in due modi:
    * la cache offline dei logit del teacher (ADR-001: conviene quando il
      teacher è fisso e gli student variano, cioè esattamente C3): gli anelli
      degli student non caricano più il teacher;
    * anelli più lunghi, se il sondaggio del primo giorno dice che il nuovo
      progetto li fa partire.
 3. **Il limite di GPU.** Se CINECA applica davvero un tetto di 16 GPU
-   (`GrpTRES`), l'85% di occupazione è il massimo teorico: lo si chiede e lo si
+   (`GrpTRES`), è quanti esperimenti girano insieme: lo si chiede e lo si
    legge il primo giorno.
-4. **Lavoro sempre pronto.** In lista ci devono essere sempre almeno due
-   settimane di job pronti da accodare (la tabella dei WP qui sotto). Una
-   catena che finisce va sostituita nello stesso messaggio (regola 8 di
-   `forge/CLAUDE.md`).
+4. **Il passo dopo è già scritto.** Ogni linea ha il suo prossimo job pronto
+   prima che finisca quello in corso (la tabella dei WP qui sotto), e un
+   messaggio che chiude un lavoro propone il passo dopo di ogni linea che ne
+   è senza (regola 8 di `forge/CLAUDE.md`).
 
 ### Manutenzioni già pianificate (`scontrol show reservation`, 4 novembre 2026)
 
@@ -90,8 +83,8 @@ Le leve, misurate sulla 1147 (`allocation-recovery.md`):
 
 Il 23-25 novembre il Booster è fermo: sono due giorni su 92, e nessun job
 che finirebbe dopo le 8:00 del 23 parte nelle ore prima. Dal 10 al 14
-novembre manca un quinto dei nodi e la coda sarà più lenta. Il ritmo di
-novembre va tenuto più alto prima, non recuperato dopo.
+novembre manca un quinto dei nodi e la coda sarà più lenta: quello che
+chiede nodi interi va accodato prima del 10 o dopo il 14.
 
 ### Fermi non pianificati
 
@@ -104,28 +97,15 @@ per i job morti nel fermo (una catena riparte da sola dall'ultimo
 salvataggio; un job singolo va rilanciato), e un controllo che la copia in
 `archive-1147` sia rimasta intera.
 
-### Traguardi cumulativi
+### La quota mensile
 
-| Data | GPU-ore spese | Lineare |
-|---|---:|---:|
-| 15 novembre | 3.000 | 4.200 |
-| 1 dicembre | 9.000 | 9.400 |
-| 15 dicembre | 14.500 | 14.000 |
-| 1 gennaio | 20.000 | 19.500 |
-| 15 gennaio | 25.000 | 24.100 |
-| 1 febbraio | 30.000 | 29.700 |
-
-La prima quindicina sta sotto la linea perché c'è la messa in opera. Ogni
-lunedì si confronta `budget.sh` con questa tabella. **Più del 10% sotto il
-traguardo vuol dire due catene in più dalla lista, quella settimana stessa**,
-non "si recupera dopo": il 2 febbraio non si sposta.
-
-**Perché la linea conta due volte.** Con la *linearization policy* le ore
-non spese in un mese passano al mese dopo con priorità più bassa: chi resta
-indietro a novembre aspetta di più in coda proprio a dicembre, quando deve
-recuperare. Superare la quota del mese abbassa la priorità allo stesso modo.
-Il traguardo di ogni mese è quindi la sua quota, 10.000 GPU-ore, non di più
-e non di meno: è quello che `saldo -b` mostra come quota mensile.
+Con la *linearization policy* (le condizioni, sopra) la quota è di 10.000
+GPU-ore al mese: sotto la quota la priorità in coda è più alta, sopra
+scende, e quello che avanza passa al mese dopo con priorità più bassa.
+`saldo -b` mostra la quota del mese e quanto ne è stato usato; `budget.sh`
+aggiunge i job in corso e in coda, che `saldo` conta solo quando finiscono.
+Il piano è fatto di esperimenti: la tabella dei WP dice cosa si fa e in che
+ordine, e le ore sono quelle che quegli esperimenti chiedono.
 
 ## Il primo giorno, prima di qualsiasi training
 
@@ -164,9 +144,9 @@ e non di meno: è quello che `saldo -b` mostra come quota mensile.
 
    | Se il report dice | Allora |
    |---|---|
-   | nodi interi da 8-24 ore partono in poche ore | catene di nodi interi lunghe: rendimento ~99% invece di ~80%, bastano 3-4 nodi sempre occupati |
-   | partono solo 3 GPU per 2 ore, come sulla 1147 | 6-8 catene concorrenti, cache dei logit, e **subito** una richiesta a CINECA di una reservation o di una QOS adatta, citando le 16 GPU della proposta |
-   | 16 + 16 girano insieme | il tetto sale a 768 GPU-ore al giorno: basta un'occupazione del 42% invece dell'85% |
+   | nodi interi da 8-24 ore partono in poche ore | catene di nodi interi lunghe: rendimento ~99% invece di ~80% |
+   | partono solo 3 GPU per 2 ore, come sulla 1147 | più esperimenti da 3 GPU in parallelo, cache dei logit, e **subito** una richiesta a CINECA di una reservation o di una QOS adatta, citando le 16 GPU della proposta |
+   | 16 + 16 girano insieme | due campagne da 16 GPU possono girare insieme (linea B) |
    | un motivo di limite (`QOS…Limit`, `Assoc…`) | quella forma non è permessa: non si aspetta, si chiede a CINECA |
 
    **Il primo `limits.txt` (3 novembre 2026, 11:04):**
@@ -227,7 +207,7 @@ e non di meno: è quello che `saldo -b` mostra come quota mensile.
 
 1. **Un MoE con il modulo n-gram "mini" sul legal-it** (linea A).
 2. **La validazione di Forge su più nodi** (linea B).
-3. Tutto il resto, cioè gli impegni della proposta che riempiono la coda (linea C).
+3. Tutto il resto, cioè gli impegni della proposta (linea C).
 
 L'ordine è di importanza, non di ore. La linea A nella fase mini costa poco
 (circa 1.000 GPU-ore) ma decide dove vanno le 7.000 della sua fase di scala.
@@ -315,7 +295,7 @@ indicando che è la misura promessa nella proposta. Lo script multinodo va
 anche aggiunto, con la sua ragione, all'elenco `WHOLE_NODE` di
 `test_leonardo_job_shape.py`.
 
-### Linea C — gli impegni che riempiono la coda
+### Linea C — gli impegni del progetto
 
 | | Cosa | GPU-ore | Cancello | Impegni |
 |---|---|---:|---|---|
@@ -337,16 +317,16 @@ anche aggiunto, con la sua ragione, all'elenco `WHOLE_NODE` di
 | riserva | 3.450 |
 | **Totale** | **30.000** |
 
-Senza cancelli ci sono ~17.500 GPU-ore (A0-A2, B, C0-C3, C5): bastano a
-riempire la coda fino a dicembre inoltrato, quando A2 e C1 hanno già dato
-il loro esito.
+Senza cancelli ci sono ~17.500 GPU-ore (A0-A2, B, C0-C3, C5): è il lavoro
+che non aspetta l'esito di nessun altro, e porta il piano fino a dicembre
+inoltrato, quando A2 e C1 hanno già dato il loro.
 
 ### Il 1° dicembre: il posto di A3
 
-Al 1° dicembre il progetto era a 1.094 ore nodo consumate su 2.440 della
-linea retta. Le 7.000 ore di A3 erano cadute con il cancello di A2-mini
+Al 1° dicembre le 7.000 ore di A3 erano cadute con il cancello di A2-mini
 (registro, sezione 15), e al loro posto non era entrato nessun lavoro della
-stessa taglia. Da allora la ricetta girava su 8B e 4B, a 2-3 GPU per lavoro.
+stessa taglia: la domanda di cosa dia la ricetta su uno studente grande
+restava senza un esperimento. Da allora la ricetta girava su 8B e 4B, a 2-3 GPU per lavoro.
 Decisione del PI, quella sera: **a + b**.
 * **a: la ricetta su uno studente grande** (C3), Qwen3-30B-A3B-Instruct-2507,
   il backbone di A1. Primo passo la LoRA di conoscenza sul corpus pulito, con
@@ -410,12 +390,12 @@ novembre (domande 5 e 7), la terza il 1° dicembre (domanda 8).
 6. Data di fine allineata all'inizio effettivo. *Risposta: no*, finisce il 2
    febbraio comunque.
 7. Aumento di `$WORK` a 4 TB (su EFP la richiesta risulta: storageRequest 4096 GB). *Fatto: 5 TB* dal 4 novembre.
-8. Il limite di 10 lavori in coda per utente su `lrd_all_serial`. Per usare
-   le ore senza lavori su più nodi, che aspettano ore per partire, il lavoro
-   si spezza in molti lavori da 1-3 GPU. Ognuno ha un passo seriale (unione
+8. Il limite di 10 lavori in coda per utente su `lrd_all_serial`. I lavori
+   su più nodi aspettano ore per partire, quindi il lavoro si spezza in molti
+   lavori da 1-3 GPU. Ognuno ha un passo seriale (unione
    e GGUF), e con dieci posti un piano di più giorni non entra in coda: il
-   1/12 ne ha rifiutato metà, e la coda era vuota con 1.345 ore nodo di
-   ritardo (`fastlane-infrastruttura.md`, 1 dicembre). La QOS della
+   1/12 ne ha rifiutato metà, e il resto del piano è rimasto fuori dalla
+   coda (`fastlane-infrastruttura.md`, 1 dicembre). La QOS della
    partizione ha 10 in coda, 2 in esecuzione, 8 core e 30,8 GB per utente,
    quindi gira un pacchetto alla volta. `qos_mserial` (20 core, 77 GB,
    `OverPartQOS`, nessun limite di invio) risolverebbe, ma il nostro account

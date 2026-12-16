@@ -40,19 +40,18 @@ Item 5 is where the engine enters: EULLM Engine serving the teacher's GGUF
 with continuous batching on GH200 is the natural "faster backend", and the
 proposal says the engine is "validated on the aarch64 host with CUDA" here.
 
-## The number that governs everything
+## The size of the allocation
 
-5,000 GPU-hours over ~61 days is **~82 GPU-hours a day: one node with all
-four GPUs busy around the clock uses 96**. The allocation is spent by keeping
-one node busy for about 52 of the 61 days, or two nodes for half of them.
+5,000 GPU-hours over ~61 days: a node of four GPUs is 96 GPU-hours a day, so
+the allocation is about 52 days of one node, or half as many of two.
 
-Leonardo taught the cost of a slow start: its first two weeks ran at ~12
-node-hours a day against 20 needed, because whole-node jobs of 4–24 h were
-rarely placed, and only 2-hour resumable chains fixed it. The award letter
-says the same thing from the other side: usage is expected to begin within
-the first month, the AI Factory may allocate "according to a pre-defined
-consumption pattern", and a prioritisation policy applies. Ask JSC for both
-on the first day, and measure placement before committing to a job shape.
+Leonardo taught the cost of a slow start: in its first two weeks whole-node
+jobs of 4–24 h were rarely placed, and only 2-hour resumable chains fixed it.
+The award letter says the same thing from the other side: usage is expected
+to begin within the first month, the AI Factory may allocate "according to a
+pre-defined consumption pattern", and a prioritisation policy applies. Ask
+JSC for both on the first day, and measure placement before committing to a
+job shape.
 
 ## Before the start date
 

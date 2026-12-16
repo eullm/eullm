@@ -28,8 +28,8 @@
 # CINECA bills 8 local hours per GPU-hour on Booster (32 a node-hour): a
 # 1-GPU job is a quarter of a node, not a node. Until 2026-11-20 this script
 # counted every job as a whole node and read 1,767 node-hours consumed where
-# saldo had about 650: the Fast Lane looked ahead of its pace while it was
-# far behind it.
+# saldo had about 650: the figure that plans were read against was wrong by
+# a factor of almost three.
 
 set -uo pipefail
 
@@ -126,19 +126,13 @@ printf '  COMMITTED       %8s core-h  = %8s node-h   %5s%%\n' \
     "$COMMITTED_CH" "$(nodeh "$COMMITTED_CH")" "$(pct "$COMMITTED_CH")"
 printf '  free to promise %8s core-h  = %8s node-h   %5s%%\n' \
     "$FREE_CH" "$(nodeh "$FREE_CH")" "$(pct "$FREE_CH")"
-# The straight line: where an even spend would be today, and the pace the
-# rest needs. The end date is saldo's (column 3).
-read -r PACE_LINE PACE_NEED DAYS_LEFT <<<"$(awk -v t="$TOTAL" -v c="$CONSUMED_CH" \
+# The calendar: the day of the allocation and its end, saldo's (column 3).
+read -r DAY_NOW DAYS_ALL <<<"$(awk \
     -v s="$(date -d "$SINCE" +%s)" -v e="$(date -d "${ALLOC_END:0:4}-${ALLOC_END:4:2}-${ALLOC_END:6:2}" +%s)" \
-    -v now="$(date +%s)" 'BEGIN { d = (e - s) / 86400; done = (now - s) / 86400; left = d - done
-        printf "%.0f %.0f %.0f", t * done / d, (left > 0 ? (t - c) / left : 0), left }')"
-printf '\n  straight line   %8s core-h  = %8s node-h   (an even spend, today)\n' \
-    "$PACE_LINE" "$(nodeh "$PACE_LINE")"
-# rounded by awk, printed as text: bash's printf reads "%f" in the locale's
-# decimal comma (it_IT on the login nodes) and refused "-828.469"
-printf '  ahead (+) / behind (-) %s node-h; the rest needs %s node-h a day (%s GPUs round the clock) for %s days\n' \
-    "$(awk -v a="$CONSUMED_CH" -v b="$PACE_LINE" -v c="$CORES_PER_NODE" 'BEGIN {printf "%+.0f", (a-b)/c}')" \
-    "$(nodeh "$PACE_NEED")" "$(awk -v v="$PACE_NEED" -v g="$CORES_PER_GPU" 'BEGIN {printf "%.0f", v/g/24}')" "$DAYS_LEFT"
+    -v now="$(date +%s)" 'BEGIN { d = (e - s) / 86400; done = (now - s) / 86400
+        if (done > d) done = d
+        printf "%.0f %.0f", done, d }')"
+printf '\n  calendar        day %s of %s, ends %s\n' "$DAY_NOW" "$DAYS_ALL" "$ALLOC_END"
 printf '\n  month           %8s core-h quota, %s used\n' "$MONTH_TOTAL" "$MONTH_USED"
 printf '  saldo settled   %8s core-h              (lags: cross-check only)\n' "$SETTLED"
 

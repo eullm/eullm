@@ -65,14 +65,13 @@ follow-up itself), or is quick. A job does its own finishing too (merging
 parts, a summary in its log), so the user only reads the result.
 
 - **LUMI-G** (EuroHPC EHPC-DEV-2026D09-278, `project_465003366`): engine
-  inference and benchmarks only, on MI250X (gfx90a). Spent on what the
-  work really needs, not held to the straight line: a round on each engine
-  that touches inference, on as many nodes as it takes; if the hours run
-  out early, more are asked for (PI, 21-10-2026). Always ahead of the
-  straight line to 09-03-2027, never on it: days without a job (a
-  maintenance, no way to log in) must leave no hour unspent at the end, and
-  `tools/lumi/nodi.sh` prints the margin in days (PI, 04-11-2026).
-  `docs/lumi/allocation-plan.md`,
+  inference and benchmarks only, on MI250X (gfx90a). Used for what the
+  work needs: a round on each engine change that touches inference, on as
+  many nodes as it takes; if the hours run out early, more are asked for
+  (PI, 21-10-2026). The rounds are queued ahead, so a day without a job (a
+  maintenance, no way to log in) does not hold the campaign up;
+  `tools/lumi/nodi.sh` prints what is used and left and the days to the
+  plan's end, 09-03-2027. `docs/lumi/allocation-plan.md`,
   `docs/lumi/lumi-g.md`, `tools/lumi/`.
 - **JUPITER Booster** (EuroHPC EHPC-AIF-2026PG01-1434, JSC budget
   `e-aif-2026pg01-1434`, 5,000 GPU-hours): Forge, with the engine as
@@ -88,8 +87,8 @@ parts, a summary in its log), so the user only reads the result.
   goes into `docs/jupiter/dossier.md` too, the record that is sent out.
 - **Leonardo** (CINECA): Forge on A100 64GB. The Playground `AIFAC_P02_1147`
   ended 2026-11-02; the **Fast Lane EHPC-AIF-2026FL01-1400** (30,000
-  GPU-hours, 2026-11-02 → 2027-02-02, no extension) carries on, and its pace,
-  work packages and commitments are in `docs/cineca/fastlane-plan.md`.
+  GPU-hours, 2026-11-02 → 2027-02-02, no extension) carries on, and its work
+  packages and commitments are in `docs/cineca/fastlane-plan.md`.
   The queue changes from day to day: on 3-11-2026 3-GPU jobs of 24 h started
   at once, on 4-11-2026 (7,025 jobs pending) they got no planned start, so
   links are 2 h unless that day's queue says otherwise (rules in

@@ -229,25 +229,25 @@ seems to change (`docs/cineca/fastlane-plan.md`, "Il primo giorno").
    and that the same chain is not already queued, and stops at the first
    failed check, so running it twice cannot duplicate jobs.
 
-8. **The GPU queue is never empty, and nothing in it is filler.** Every
-   message that ends a piece of work states what GPU work is running or
-   queued next, and if there is none, proposes the next *useful* GPU job
-   in that same message — the user should never be the one to notice the
-   allocation is idle. On 2026-10-04 a day went by at 1.8 node-hours with
-   ~530 left for 29 days, and it was the user who noticed. The aim is not
-   to spend the hours; running out early with better models is fine, burning
-   them on runs that answer nothing is not. `status.sh` flags an empty GPU
-   queue with `[!!]`.
-   **A day left to the queue is sized from when each chain ends, not from
-   how much there is.** On 2026-11-05 the user left for the day with "the
-   day covered": a rewrite pass estimated at hours had 8,900 items left and
-   ended in 26 minutes, the other chains ended by 08:40, nothing was queued
-   behind them, and the GPUs stood idle for eleven hours. Before saying a
-   day is covered: write down when each queued chain ends (steps left ×
-   seconds a step, or items left ÷ items an hour, from its own log), and
-   queue useful work behind the earliest ends until the last one is past
-   the next time the user is back. And a run that diverges stops: the
-   trainers skip a non-finite loss and stop for good after a few in a row
+8. **Planned work does not wait on a person.** Each line of the plan has
+   its next step queued behind the one before it (dependencies, chains, a
+   job that submits its own follow-up). Every message that ends a piece of
+   work says what is running and what each line does next; when a line has
+   no next step queued, the same message proposes the one that answers the
+   next question of the plan. Nothing is queued that answers none. On
+   2026-10-04 a whole day went by with nothing queued, and it was the user
+   who noticed. `status.sh` flags a queue with no GPU job in it with `[!!]`.
+   **When the user leaves, the queue holds what each line does next, sized
+   from when each chain ends, not from how much there is.** On 2026-11-05
+   the user left for the day with "the day covered": a rewrite pass
+   estimated at hours had 8,900 items left and ended in 26 minutes, the
+   other chains ended by 08:40, nothing was queued behind them, and the next
+   steps waited eleven hours for the user. Before saying a day is covered:
+   write down when each queued chain ends (steps left × seconds a step, or
+   items left ÷ items an hour, from its own log), and queue the next steps
+   behind the earliest ends until the last one is past the next time the
+   user is back. And a run that diverges stops: the trainers skip a
+   non-finite loss and stop for good after a few in a row
    (`ngram_train.py --max-bad-steps`), since the LoRA control of that night
    trained on NaN for its last twenty hours.
 

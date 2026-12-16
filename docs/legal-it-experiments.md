@@ -2249,14 +2249,16 @@ probe (all and norm).
 | CPT 8B + GRPO (`cpt-r2l-k10-g1`) | 73 | 67 | 438 | 435 | 57 | 3 |
 | + OPD 200, seed 0 | 74 | 65 | 448 | 449 | 74 | 13 |
 | + OPD 200, seed 1 | 73 | 66 | 445 | 443 | 78 | 9 |
-| CPT 14B + OPD 200 (`cpt-m14-k10-opd200`), seed 0 | | | 441 | 442 | 88 | 13 |
-| same, seed 1 | | | 449 | 451 | 85 | 9 |
+| CPT 14B + OPD 200 (`cpt-m14-k10-opd200`), seed 0 | 74 | 66 | 441 | 442 | 88 | 13 |
+| same, seed 1 | 74 | 65 | 449 | 451 | 85 | 9 |
 | `rs-cpt-m14` (reasoning SFT on the CPT 14B) | | | 399 | 400 | 78 | 3 |
 
 * **The CPT 14B's OPD is above the candidate on the practical exam on both
   seeds** (88 and 85 against 82), the first model to be so on two seeds,
   level on devbig (441 and 449 against 451; hybnn 442 and 451 against 444)
-  and on the traps (13 and 9 against 11).
+  and on the traps (13 and 9 against 11). Its knowledge probe (74/66 and
+  74/65, read after the table was first written) is the CPT 8B's: the OPD
+  keeps what the CPT put in, on the 14B as on the 8B.
 * **The two fixes of the CPT 8B move it little.** Mean of the two seeds,
   against the OPD alone: devbig 445 (nx) and 446.5 (GRPO first) against
   440.5, practical 75.5 and 76 against 74.5, traps 8 and 11 against 6.
@@ -2270,3 +2272,36 @@ probe (all and norm).
 
 Next (`plans/2026-12-15-night.sh`): both fixes on the CPT 14B, two seeds
 each: the OPD with the nx prompts, and one GRPO round before the OPD.
+
+## 43. 2026-12-15: the deadline check paid for a deadline the answer denied
+
+Found by running the reward on sentences an outside review suggested, not
+by reading training answers. For a 60-day deadline, `score_answer` gave 1.0
+to "Il termine è di 30 giorni, non 60 giorni" and to "Non 60 giorni ma 30
+giorni": it asked whether the right deadline was among those named, and a
+denied one is named. The same test was in the exam's check without a judge
+(`paired.verifiable`, the devbig deadline column of `compare_graded.py`),
+in the premise rewards that reuse it (`premessa_termine`,
+`premessa_sentenza*`, `premessa_pena`, `premessa_numero`) and in the
+closed-book penalty items.
+
+The fix (`rewards.asserted_deadlines`): a deadline preceded by "non", "non
+è (di)", "anziché", "invece di/che", or followed by "non è
+previsto/stabilito/fissato/indicato" or "non esiste", is counted among
+those named (for the limit of two) and never as the one given. "Non
+oltre", "non prima di", "non meno di", "non inferiore a" are how a statute
+writes a deadline and still count as given; the tests hold both lists.
+
+What it changes:
+* **Exams**: `compare_graded.py` and `score_closed_book.py` score from the
+  stored answers each time they run, so every model of a comparison is
+  scored by the same check; a figure written before the fix and one after
+  are not compared without scoring both again.
+* **GRPO**: `cpt-m14-k10-g1` (`plans/2026-12-15-night.sh`) was running when
+  the fix was merged. Its links import the reward when they start, so the
+  links that started after the pull on Leonardo train on the fixed check;
+  which ones those were is read from `sacct` start times against the pull.
+  The earlier rounds trained on the old check; how often their answers
+  denied the right deadline is not known, as no training answer was read
+  for this.
+
