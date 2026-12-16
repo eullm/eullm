@@ -881,7 +881,36 @@ JUPITER, named by its Slurm job id.
   maintenance (its last judge 3136979 completed): 117 node-hours, 238
   left by Slurm and 239 by JSC for 15.6 days to 31-12, 15.3 a day. Nothing
   ran from the 13th to the 16th. `results_table.py` puts each model's
-  judged sets and regression on one line, read from every judge's log. The jobs queued on the 26th (four lines, 162 jobs) are to be
+  judged sets and regression on one line, read from every judge's log.
+
+  The four lines of the 26th, each round as shipped (Q4 through the
+  engine, judged; GSM8K and ARC-Challenge of 400):
+
+  | | devbig | held-out | practical | pr. held-out | trap | para | closed | GSM8K | ARC-C |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | g9prm-r6 (old corpus) | 442 + 8 | 203 + 1 | 82 + 10 | 47 + 4 | 382 | 960 | 244 | 356 | 352 |
+  | e1-g9-cl (clean corpus) | 416 + 15 | 185 + 4 | 68 + 14 | 40 + 9 | 383 | 924 | 152 | 350 | 274 |
+  | g9clb-r1 | 444 + 8 | 202 + 1 | 68 + 15 | 44 + 8 | 382 | 922 | 133 | 360 | 269 |
+  | g9clc-r2 | 437 + 9 | 194 + 2 | 72 + 17 | 41 + 8 | 374 | 928 | 247 | 352 | 251 |
+  | e1-q27 (clean corpus) | 393 + 37 | 169 + 12 | 72 + 19 | 38 + 10 | 369 | 813 | 146 | 380 | 379 |
+  | **g27e-r3** | 444 + 9 | **205 + 3** | 73 + 17 | 46 + 8 | **385** | 887 | 239 | **382** | **383** |
+  | g27e-r4 | 443 + 11 | 205 + 4 | 77 + 14 | 44 + 7 | 383 | 866 | 227 | 382 | 384 |
+  | g27m-r4 (no memory step) | 436 + 11 | 195 + 9 | 74 + 0 | 48 + 3 | 341 | 867 | 215 | 374 | 386 |
+
+  The 9B's path again on the cleaned corpus (g9cl, eight rounds) keeps
+  the held-out within the seed noise (194-202 against 203) but loses a
+  quarter of ARC-Challenge (244-274 against 352), from the memory step
+  itself (e1-g9-cl 274): the cleaned corpus is larger, and two epochs of
+  it cost the 9B what they did not cost the 27B (e1-q27 379). The 27B
+  through the memory step and four rounds (g27e) is the first candidate
+  trained only on the cleaned corpus that matches g9prm-r6 on the held-out
+  exam (205 against 203), the trap test and devbig, with its general
+  abilities whole; it trails on the rewritten traps (866-894 against 960)
+  and the practical exam's full answers. GRPO on the 27B as released
+  (g27m) stays below it on every exam set: the memory step is worth it on
+  the 27B too. g27v left no rows. Next: two more rounds of g27e from r4,
+  a second seed from r3, the released 27B in Q4 through the engine
+  (q27base), and the Mistral Large 4 pilot. The jobs queued on the 26th (four lines, 162 jobs) are to be
   checked once the system is back.
 
   General abilities (GSM8K / ARC-E / ARC-C, 400 each; g9r-r2 353 / 361 /
