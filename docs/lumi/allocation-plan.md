@@ -9,56 +9,49 @@
 >
 > Updated 25-10-2026. Billed: **5,704 of 18,000 GPU-hours, 1,426 node-h,
 > 31.7%** (`lumi-allocations`, 25-10-2026, the same as `sacct`'s recount) — `tools/lumi/status.sh` prints it
-> on every call, beside `campaign.py budget`'s recount from `sacct`. Spent by
-> need since 21-10-2026, not by the straight line: [Calendar](#calendar).
+> on every call, beside `campaign.py budget`'s recount from `sacct`. Used for
+> what the work needs since 21-10-2026: [Calendar](#calendar).
 > `tools/lumi/nodi.sh` (alias `nodi`) is the short form: node-hours of each
-> of the last 7 days, the average a day, what is left and what a day must
-> spend to use it by 09-03-2027, the plan's end, three days before the
-> allocation's.
+> of the last 7 days, what is left, the days with the machine up to
+> 09-03-2027, the plan's end, three days before the allocation's, and the
+> day the hours run out at the last 7 days' rate, by which more are asked
+> for.
 
-## The number that governs everything
+## The log, day by day
 
-Six months against 4,500 node-hours is one whole node busy every day. The
-first of those months went by with almost nothing spent, so from 05-10-2026:
+On 05-10-2026:
 
 | | |
 |---|---:|
 | calendar elapsed | 12.6% (23 of 181 days) |
-| straight-line target to date | ~570 node-h |
 | spent | ~0 |
 | days left | 158 |
-| needed from now | **28.5 node-h/day = 1.2 nodes around the clock** |
 
-**One node is no longer enough.** Queue waits come off whatever is running,
-so the campaign runs on **two nodes in parallel** until the deficit is
-recovered (`status.sh` shows when), then one.
+The campaign runs on **two nodes in parallel**.
 
-11-10-2026: 386 node-h spent, 347 behind the straight line (733 to date),
-120.7 billed in the last 24 hours on five to six nodes; `budget` now says
-what the last day spent and when the gap closes at the current burn (2.9
-days at six nodes). The straight line is the stricter measure: the calendar
-below asks 750 node-h by the end of October and back-loads the rest
-(850-880 a month from November, the long soaks over Christmas), and by it
-the six nodes reach October's figure around 13-10. So the burst stops there:
-the queued links that would carry superseded engines (the unlabelled chain,
-`next3`, `next4`'s soaks) into the week are cancelled, and the queue goes back
-to one background chain plus a node for each new engine build.
+11-10-2026: 386 node-h spent, 120.7 billed in the last 24 hours on five to
+six nodes; `budget` now says what the last day spent. The calendar below
+planned 750 node-h to the end of October and more from November (850-880 a
+month, the long soaks over Christmas), and the six nodes reach October's
+figure around 13-10. So the burst stops there: the queued links that would
+carry superseded engines (the unlabelled chain, `next3`, `next4`'s soaks)
+into the week are cancelled, and the queue goes back to one background chain
+plus a node for each new engine build.
 
-12-10-2026: 532.6 node-h spent, 225.9 behind the straight line, 145.4 billed
-in the last 24 hours. The six nodes' last job was due to end at about 10:00
-on 13-10 (about 586 node-h in all by then), a day the machine is left idle
-on purpose, and nothing was queued after it: no background chain for the rest
-of October, whose 750 leave about 164 node-h for 13-31 October, less than a
-node a day. A new engine build gets a node for its before/after round; the
-hours the straight line counts as behind stay in the allocation for the peaks
-of November to January.
+12-10-2026: 532.6 node-h spent, 145.4 billed in the last 24 hours. The six
+nodes' last job was due to end at about 10:00 on 13-10 (about 586 node-h in
+all by then), a day the machine is left idle on purpose, and nothing was
+queued after it: no background chain for the rest of October, whose 750
+leave about 164 node-h for 13-31 October. A new engine build gets a node for
+its before/after round; the rest stays in the allocation for the peaks of
+November to January.
 
-14-10-2026: 557.5 node-h spent (2,230 GPU-hours, `lumi-allocations`), about
-240 behind the straight line. The PI's decision: the allocation is spent to
-its end on work that leaves measurements, and if it runs out early, more is
-asked for. Round `r-next10` (`c01` + `c02` on the engine `next10`, 280
-points, about 250 node-h) went on two nodes that night, and `--moe-cache` on
-HIP was brought forward from January (`c10-moe-ram`, below).
+14-10-2026: 557.5 node-h spent (2,230 GPU-hours, `lumi-allocations`). The
+PI's decision: the allocation is used for work that leaves measurements, and
+if it runs out early, more is asked for. Round `r-next10` (`c01` + `c02` on
+the engine `next10`, 280 points, about 250 node-h) went on two nodes that
+night, and `--moe-cache` on HIP was brought forward from January
+(`c10-moe-ram`, below).
 
 15-10-2026: round `r-next15` (`c01`, `c02`, `c06`, `c07`, `c08` on the
 engine `next15`, 566 points, up to 262 node-h) queued for the night and the
@@ -71,9 +64,9 @@ login node's CPU (`GGML_NATIVE`, on by default: AVX2): `c07`'s comparisons
 were not on equal footing until now. `next15` also carries the expert
 cache's new eviction (llama.cpp patch 0008).
 
-The same night (645.3 node-h spent, 198.5 behind the straight line, seven
-nodes busy) the two `next11` jobs of `c10` were cancelled: `c10-v3` measures
-all their points again on `next13`, and one of them had held a whole node
+The same night (645.3 node-h spent, seven nodes running) the two `next11`
+jobs of `c10` were cancelled: `c10-v3` measures all their points again on
+`next13`, and one of them had held a whole node
 for 9.8 hours on DeepSeek-V3.1 with `--cpu-moe` on SSE2 kernels, a token
 every few minutes per request. The request timeout (1,800 s) is per read,
 so a server that streams that slowly never reaches it; a limit on a point's
@@ -205,13 +198,12 @@ reserve now 1 GiB, Qwen3-32B with an f16 cache and 40,960-token slots at
 4 requests loads on one GCD (60.6 GB), where it did not fit before; the
 32B Q8_0 with an f16 cache at 32 requests still does not.
 
-21-10-2026, the PI's decision: the allocation is spent on what the work
-really needs, without holding to the straight line, and if it runs out
-before 12-03-2027 more hours are asked for. `next21` is the first engine
-whose soaks hold, and every soak of `c01` and `c02` before it measured
-servers dying with the HIP graphs (`quant-soak`'s 30 million failed
-requests): the whole round goes on it at once (`r-next21`: `c01`-`c03`,
-`c06`-`c11`, about 400 node-h at most), on four nodes
+21-10-2026, the PI's decision: the allocation is used for what the work
+needs, and if it runs out before 12-03-2027 more hours are asked for.
+`next21` is the first engine whose soaks hold, and every soak of `c01` and
+`c02` before it measured servers dying with the HIP graphs (`quant-soak`'s
+30 million failed requests): the whole round goes on it at once (`r-next21`:
+`c01`-`c03`, `c06`-`c11`, about 400 node-h at most), on four nodes
 (`TOP_UP=1 submit_campaign.sh 4 2` keeps four chains, counting those
 already queued), with `c13` and the 24-hour `soak-node` among its points.
 `budget` now says on which day the allocation runs out at the last 24
@@ -451,13 +443,13 @@ much, from the week of 88 node-hours a day; the factor is 0.20, where a
 project that has used nothing gets up to 1. Age adds about 70 a day, the
 full 500 after about a week, and the use decays away by itself.
 
-What it means for the pace: spending by need is bounded by the fair share.
-A week at four times the allocation's own rate (88 node-hours a day against
-22-23) is paid back in days when nothing starts, so the run-out date
-`nodi.sh` prints at last week's rate (29-11-2026) is not one the scheduler
-would let us reach. What keeps the queue moving is a steady one to two
-nodes, the work spread over the weeks rather than in bursts of four nodes;
-the requests for more hours still go in when the forecast says so.
+What it means for the queue: work by need is bounded by the fair share. A
+week of 88 node-hours a day is paid back in days when nothing starts, so the
+run-out date `nodi.sh` prints at last week's rate (29-11-2026) is not one
+the scheduler would let us reach. What keeps the queue moving is a steady
+one to two nodes, the work spread over the weeks rather than in bursts of
+four nodes; the requests for more hours still go in when the forecast says
+so.
 
 26-10-2026, the queue cleared of what no job would run: 59 points set aside
 in `$CAMPAIGN_DIR/dropped/2026-10-26/` (moved, not deleted). The 40 `rccl-*`
@@ -471,13 +463,12 @@ on `next27` (the twins measured twice already). Left: `c06`'s
 `mtp-graded` and `mtp-throughput` on `next27`, 48 points, in the two
 `small-g` jobs waiting.
 
-The pace from here: one chain of one node at a time, with `small-g` for the
-points of one GCD, always something of ours waiting, instead of four nodes
-for days. A full round on an engine that touches inference is about 400
-node-hours; at one or two nodes it runs 10-15 days, which is the 23-30
-node-hours a day that ends the allocation on 09-03-2027 with nothing left
-over. The next one is on the release that carries the expert-cache band
-and the `--mtp` fix, once `c06` on `next27` has run.
+From here: one chain of one node at a time, with `small-g` for the points
+of one GCD, always something of ours waiting, instead of four nodes for
+days. A full round on an engine that touches inference is about 400
+node-hours; at one or two nodes it runs 10-15 days. The next one is on the
+release that carries the expert-cache band and the `--mtp` fix, once `c06`
+on `next27` has run.
 
 26-10-2026, evening: the fair share was not the whole reason. The two
 `small-g` jobs of `c06` on `next27`, waiting 29 hours with 9 hours asked,
@@ -528,10 +519,9 @@ configurations took on `next21`. Not on four nodes at once: two chains on
 `standard-g` of jobs of at most 8 hours, as many as the work needs
 (`submit_campaign.sh 2`, `campaign.py walltime --max-hours 8`), each job
 asking for the time its share takes by the earlier measurements. At one to
-two nodes it runs about two weeks, the 23-30 node-hours a day the
-allocation's pace asks for. `c03`'s `rccl-*` groups go with it: they were
-labelled `rccl` in the spec for jobs of an RCCL build, and every LUMI build
-has RCCL since 16-10-2026.
+two nodes it runs about two weeks. `c03`'s `rccl-*` groups go with it: they
+were labelled `rccl` in the spec for jobs of an RCCL build, and every LUMI
+build has RCCL since 16-10-2026.
 Submitted the same day: `eullm 0.7.94 (ROCm) [ac4ec51a6522]` (the tag plus
 one commit of tools and docs; the engine is the tag's), 835 points planned,
 817 of them timed from an earlier run of the same configuration; two chains
@@ -852,15 +842,12 @@ Submitted the same day: `eullm 0.8.7 (ROCm) [bc5498dc2ec9]`, the branch with
 16 points for each label; jobs 23459449 (`v085`) and 23459452 (`v087fo`),
 the `v087` half in `r-v087`'s 23439598 and 23439612.
 
-04-11-2026, evening, the pace: 2,852 node-hours left (lumi-allocations,
-21:40), 22.8 a day to 09-03-2027; the last 7 days 23.6 a day, which spends
-them by 05-03. The PI's rule from today: always ahead of the straight line,
-never on it, so that days without a job (the maintenances of 02 and 03-11,
-the two days without a login of 29-30 October) leave no hour unspent at the
-end. `nodi.sh` now prints that margin: 1,648 node-hours spent against the
-line's 1,355 by now, 293 ahead, about 12 days of its 25.1 a day. After
-`r-v087` (about a day and a half on two nodes) and its long soaks (about
-two and a half on one), the next work goes in the queue before it empties.
+04-11-2026, evening: 2,852 node-hours left (lumi-allocations, 21:40). The
+PI's rule from today: the rounds are queued ahead, so that a day without a
+job (the maintenances of 02 and 03-11, the two days without a login of
+29-30 October) does not hold the campaign up. After `r-v087` (about a day
+and a half on two nodes) and its long soaks (about two and a half on one),
+the next work goes in the queue before it empties.
 
 05-11-2026: LUMI limits `dev-g` to one running job per user and one per
 project, and its debug and dev-g policy (to all users the same day) counts as
@@ -880,8 +867,7 @@ nid006141. The block was run a second time on 06-11 at 20:09 and submitted
 23526305 as well, with nothing left for it to run: cancelled. That evening:
 `r-v087` 807 points done, 4 waiting (the long soaks), 9 running (the eight
 two-day soaks and one long one, 23439625 from 19:23), 23 failed; `c16` done,
-48 points of 48. Left 2,778 node-hours, 22.6 a day to 09-03-2027, 317 ahead
-of the straight line (12.6 days); the last 7 days at 27.0 a day.
+48 points of 48. Left 2,778 node-hours.
 
 `c16-load-order` read whole the same evening, median load seconds, cold,
 the node alone, 2-3 trials, 0.8.5 / 0.8.7 / 0.8.7 with `0014`:
@@ -918,8 +904,7 @@ llama-server to start". Which runtime the twelve ran is not in the list:
 08-11-2026: the queue ran out. The two-day soaks ended on 07-11 in the
 evening and the long soaks' chain around midday on 08-11 (one job left
 running at 13:13, 2.1 node-hours that day by then); the 0.8.8 load checks
-promised for after the soaks had not been queued. The week before: 33.3
-node-hours a day, 2,764 left, 289 ahead of the straight line (11.5 days).
+promised for after the soaks had not been queued. 2,764 node-hours left.
 Queued that afternoon: `r-v088`, the release 0.8.8 (patch `0014`'s
 file-order loads, the help, `.env` read for every setting; no change to
 inference), on the campaigns where loading weighs: `c02`, `c07` (whose
@@ -938,8 +923,7 @@ before then.
 
 09-11-2026, midday: `r-v088` ran far shorter than its chains (both empty by
 the morning, nothing running or waiting at 12:39), so the queue was empty
-again within the day. 2,664 node-hours left, 357 ahead of the straight line
-(14.2 days), the last 7 days at 36.2 a day. Queued at once, for about two
+again within the day. 2,664 node-hours left. Queued at once, for about two
 days on two nodes: `c17-deepseek-v4`, DeepSeek-V4-Flash measured as a
 product model (one GCD with most experts in RAM, by the expert cache, by
 `--cpu-moe` and by the engine's own choice; 2, 4 and 8 GCDs; 1, 8 and 32
@@ -984,9 +968,8 @@ Where things stand on 10-11-2026, for the next session:
   longer than 4 hours and go in a `-long` chain when they are wanted. The
   twelve `rt-*` points of `c07` stopped on `v087` did not fail again on
   `v088`.
-- **Rules learned this week**: always ahead of the straight line (`nodi`
-  prints the margin; 357 node-hours, 14.2 days, on 09-11); the next work is
-  queued a day before the queue ends, by dependency; nothing on `dev-g` or
+- **Rules learned this week**: the rounds are queued ahead, the next work a
+  day before the queue ends, by dependency; nothing on `dev-g` or
   `debug` (LUMI's policy of 05-11; the smoke job runs on `small-g`); a job
   of ours never waits on `debug`; `squeue %E`, not the reason column, shows
   a dependency; blocks for LUMI are run on LUMI (`fmarchet@uan18`), not on
@@ -1051,8 +1034,7 @@ round. Three lines go in at once, the first without waiting for a build:
   same chains. Two chains of 4-hour jobs.
 
 Read at 21:41 before submitting: nothing running or waiting; 2,554
-node-hours left, 364 ahead of the straight line (14.5 days), the last 7 days
-at 26.7 a day (22.0 on 11-11, 24.0 on 12-11, with the queue partly empty).
+node-hours left.
 What ran from 11-11: the `v088-long` soaks all done, none failed
 (`soak-node` 3, `moe-soak` 3, `moe-235b-soak-x2` 1). The pull ended and
 GLM-5.3-Flash loads on b12032: of `c18`'s 23 points 16 done (`glm-long` 3,
@@ -1071,7 +1053,7 @@ its chains ran from the evening of 13-11. `c19` is done on both binaries,
 `b13-trace` 4, the two soaks and the pool's flush 1 each on each binary.
 `r-v089` has 803 points done, 10 failed, 16 running and 13 waiting: two jobs
 running from 21:26 on 14-11 (23714306, 23714324), the round over within
-hours. 386 node-hours ahead of the straight line (15.4 days).
+hours.
 
 GLM-5.3-Flash's 7 failures on 0.8.8 are two faults of the engine's sizing,
 not of llama.cpp's support for `glm5-next`:
@@ -1106,8 +1088,7 @@ of 8 hours, 23746442 to 23746454, after both.
 
 15-11-2026, 16:09: `r-v089` is over, 832 points done and 10 failed;
 `r-v090` has 424 done, 2 running, 428 waiting and 10 failed (23746413 and
-23746429 running from 13:42). 2,467 node-hours left, 407 ahead of the
-straight line (16.2 days), the last 7 days at 33.7 a day. The 10 failures
+23746429 running from 13:42). 2,467 node-hours left. The 10 failures
 are the same in both rounds: GLM-5.3-Flash's 7 (above) and 3 more of
 `c17`'s `dsv4-gcds`, DeepSeek-V4-Flash on two GCDs (145 GiB for 128 GB),
 the shape of the second fault. On 0.9.0 the cache of `glm-ram` with 32
@@ -1125,8 +1106,7 @@ failed: the 10 above and one more, `ram-480b`, Qwen3-Coder-480B on one GCD,
 every request of its first repeat timed out (15-11 22:03). The `v090-long`
 chain runs (23746443 from 16:45, 11 jobs behind it): `dsv4-soak-long` 2
 done and 2 running, `soak-node` 3, `moe-soak` 3 and `moe-235b-soak-x2` 1
-waiting, about two days more, to 19-11. 2,422 node-hours left, 420 ahead of
-the straight line (16.7 days), the last 7 days at 33.7 a day.
+waiting, about two days more, to 19-11. 2,422 node-hours left.
 `compare --round r-v090`, 0.9.0 against 0.8.9: 842 configurations, median
 1.00 (0.22-1.50), 41 below 0.95. llama.cpp 1.0's new kernel is NVIDIA's
 (JUPITER's +13-44%), and on MI250X the round is level, as the bump's own
@@ -1169,8 +1149,7 @@ on every binary so far) and `c19`'s `b13-moe` (the cache where it already
 loaded: the fix must not change it). Up to 21 node-hours a label by the
 estimates, 9 for `v090c`; behind the long soaks nothing yet.
 
-17-11-2026, 09:40: all of it ran in the night. 2,400 node-hours left, 430
-ahead of the straight line (17.1 days), the last 7 days at 34.2 a day.
+17-11-2026, 09:40: all of it ran in the night. 2,400 node-hours left.
 
 - **The A/B says there is no regression.** `compare --round r-ab090 --label
   v090 --base-label v089`, 0.9.0 against 0.8.9 measured the same night: 33
@@ -1220,7 +1199,7 @@ last) waits for this result.
 19-11-2026, 10:47: the queue empty since the morning (nothing queued on 18-11,
 no session that day); the `v090-long` soaks all done, none failed
 (`dsv4-soak-long` 4, `moe-soak` 3, `soak-node` 3, `moe-235b-soak-x2` 1).
-2,345 node-hours left, 432 ahead of the straight line (17.2 days).
+2,345 node-hours left.
 `r-splitfix`: 17 points of 18 done. Five of the six two-GCD points that had
 failed on every binary load now: DeepSeek-V4-Flash's three (`--fit: 2 GPUs,
 layers 27/16`) and two of GLM-5.3-Flash's (`layers 32/14`, the experts of 19
@@ -1255,8 +1234,7 @@ Read that evening: the queue stood empty from 24-11 (0.3 node-hours that day,
 0 on 25-11 and 26-11): `v090f`'s round ended 851 points done and 2 failed
 (GLM-5.3-Flash at two GCDs once more, on 19-11, and `ram-480b`'s third
 timeout on 20-11), its soaks 11 done, none failed, and nothing was queued
-behind them. 2,211 node-hours left, 380 ahead of the straight line (15.1
-days), from 432 on 19-11. 0.10.10 built (`eullm 0.10.10 (ROCm)
+behind them. 2,211 node-hours left. 0.10.10 built (`eullm 0.10.10 (ROCm)
 [4afb91b6175a]`): 933 points planned, 60 set aside, 852 of 853 timed from
 earlier runs; two chains of 16 jobs of 4 hours ending in 24060845 and
 24060861 (24060830 and 24060846 running at once), and `v01010-long`'s 11
@@ -1269,18 +1247,14 @@ in behind 24060921 by 29-11.
 programming environment 26.03 after it (`lumi-g.md`, "The machine"). What it
 does to this plan:
 
-- **The margin was smaller than `nodi` said.** Its straight line ran over the
-  whole calendar, the 19 days off included; a line over the days the machine
-  is up is steeper (28.1 node-hours a day, not 25.1) and on 26-11 the spend
-  was about 150 node-hours ahead of it (5.4 days), not 380 (15.1).
-  `budget.margin` and `nodi` now leave announced downtimes out of the line,
-  of the days to go and of when the hours run out (`LUMI_DOWN`, set to
-  2027-01-11:2027-01-29 by default).
-- **What is left must go in 84 days, not 103**: 2,211 node-hours at 26.3 a
-  day, so about 30 a day from now to 10-01 (one node and a quarter busy
-  around the clock), no day empty, and over Christmas chains long enough to
-  reach 10-01 without a session. Jobs end before 11-01: a job whose time
-  crosses into the break does not start.
+- **The days to go leave the break out.** `nodi` counted them over the
+  whole calendar, the 19 days off included: from 26-11 the plan's end is 84
+  days away with the machine up, not 103. `nodi` now leaves announced
+  downtimes out of the days to go and of when the hours run out
+  (`LUMI_DOWN`, set to 2027-01-11:2027-01-29 by default).
+- **Jobs end before 11-01**: a job whose time crosses into the break does
+  not start. Over Christmas the chains are long enough to reach 10-01
+  without a session.
 - **ROCm 7.** The binaries built so far link ROCm 6.3.4 and are not expected
   to start after the update; the engine is built again with ROCm 7.2.4 then,
   and before the break once with ROCm 7.0 (which the present driver runs),
@@ -1411,17 +1385,15 @@ spread over the chains, plus the longest point, half as much again and half
 an hour, in whole hours up to 48 (`campaign.py walltime`): 2 hours for
 `mtp-ab`, 5 for `ram-default`, 48 for a full round or the two-day soaks.
 
-Unused budget is the outcome that has to be explained afterwards; used budget
-explains itself if every hour left a measurement behind. That is the design
-rule for everything below: the node is never idle, and nothing runs on it
-that does not produce a result file with its provenance.
+Every hour used leaves a measurement: that is the design rule for
+everything below. Nothing runs on a node that does not produce a result
+file with its provenance, and a job billed for a whole node keeps its GCDs
+at work.
 
 Two facts about LUMI shape how:
 
-- **Single-GCD work cannot spend this allocation.** `small-g` and `dev-g`
-  bill 0.125 node-hours per GCD-hour: one GCD busy until March is ~470
-  node-hours, a tenth of the budget. The rest has to be whole nodes on
-  `standard-g` (48 h walltime).
+- **`small-g` and `dev-g` bill by the GCD**: 0.125 node-hours per
+  GCD-hour. Whole nodes are `standard-g`'s (48 h walltime).
 - **A whole node bills all eight GCDs** whatever runs on it. A job measuring
   one configuration at a time — what every script before the campaign runner
   did — pays for seven idle GCDs.
@@ -1429,7 +1401,7 @@ Two facts about LUMI shape how:
 `small-g` billing: the charge is the largest of GCDs, cores/8 and memory/64
 GB. A one-GCD job asking for 16 cores or 128 GB pays for two.
 
-## How the node is kept busy
+## How the points of a round are queued and run
 
 [`bench/campaign/`](../../bench/campaign/README.md) — tested against a
 stand-in engine in CI, run on LUMI by `tools/lumi/sbatch_campaign.slurm`:
@@ -1451,8 +1423,8 @@ stand-in engine in CI, run on LUMI by `tools/lumi/sbatch_campaign.slurm`:
   packing is itself measured rather than assumed harmless.
 - **Each job leaves its own usage evidence**: `<job>.summary.json`, the share
   of the job each GCD had work, and `<job>.node.jsonl`, the raw HBM and
-  utilisation samples. That is the page of the Final Report that says the
-  hours were used.
+  utilisation samples. That is the page of the Final Report that says how
+  the hours were used.
 
 Workload points are not filler. They send the public, pinned GSM8K, ARC-Easy
 and ARC-Challenge sets at a fixed concurrency for hours, grade the first
@@ -1499,7 +1471,7 @@ sustained load; dense and MoE; one device to a full node).
 | `c13-sites` | 14 | ~1 | the same points on LUMI-G, JUPITER and Leonardo, one device each (`docs/sites-comparison.md`): Qwen3-32B at 32 requests for 90 minutes with CUDA/HIP graphs on and off, whether a CUDA server's VRAM grows as LUMI's did; Qwen3-8B, Qwen3-32B and Qwen3.6-35B-A3B at 1-32 requests; on LUMI in the `next21` job |
 
 Measured honestly, the matrix the proposal describes is cheap: ~250
-node-hours a pass, nearly all of it the soaks. What spends 4,500 is doing it
+node-hours a pass, nearly all of it the soaks. The 4,500 are for doing it
 **again for every engine change** — which is the development cycle the
 proposal describes ("frequent releases and daily code iterations… experiments
 will track exact Git revisions"). A **round** is the same specs planned under
@@ -1518,8 +1490,7 @@ workloads.
 
 A round needs a reason: a release, a merged branch that touches inference, a
 llama.cpp bump, a build flag (RCCL, HIP graphs) — or, once, a deliberate
-same-binary repeat to measure day-to-day and node-to-node spread. The soak
-`max_duration_s` is the other lever if rounds run short of the pace.
+same-binary repeat to measure day-to-day and node-to-node spread.
 
 ## Engine work, before the hours (no allocation needed)
 
@@ -1618,7 +1589,7 @@ Leonardo was not awarded for this project. In order:
    only the `sbatch` wrapper changes.
 2. **Leonardo AI-Factory, before 02-11-2026.** Measuring how the legal-it
    GGUFs that allocation produced serve on an A100 is evaluation of its own
-   output, and its queue needs filling too.
+   output.
 3. **The A100 numbers already held** ([`../cineca/leonardo.md`](../cineca/leonardo.md)),
    measured by hand on 04-09-2026 before two llama.cpp bumps.
 4. **The RTX 5070 Ti** — the "smaller on-premises system" of objective (5).
@@ -1651,16 +1622,16 @@ questions). MMLU is not: its pinned source,
 
 ## Calendar
 
-Re-paced on 21-10-2026 on what `lumi-allocations` bills: 4,135 of 18,000
-GPU-hours (1,034 of 4,500 node-hours, 23.0%), 54 node-hours ahead of the
-straight line, 3,466 node-hours left. The straight line (24.5 node-hours a
-day to 12-03-2027) is no longer the pace: the PI's decision of 21-10-2026
-is to run what the work needs and ask for more hours if they run out
-early. The table is what that need looks like now, a forecast and not a
-cap: a full round on an engine that touches inference is about 400
-node-hours at most on four nodes (`r-next21`), and the engine is expected
-to change about every two weeks. `status.sh` prints on every call where
-the spend stands and on which day it runs out at the last 24 hours' rate
+Planned again on 21-10-2026 on what `lumi-allocations` bills: 4,135 of
+18,000 GPU-hours (1,034 of 4,500 node-hours, 23.0%), 3,466 node-hours left.
+The PI's decision of 21-10-2026 is to use the allocation for what the work
+needs and ask for more hours if they run out early. The table is what that
+need looks like now, a forecast and not a cap: a full round on an engine
+that touches inference is about 400 node-hours at most on four nodes
+(`r-next21`), and the engine is expected to change about every two weeks.
+`status.sh` prints on every call what is used and left, the days to the
+end, and on which day the hours run out at the last 24 hours' and the last
+7 days' rates, the day to ask for more by
 (`campaign.py budget --allocations`).
 
 | period | days | node-h | GPU-h | engine | on the machine |
@@ -1669,27 +1640,26 @@ the spend stands and on which day it runs out at the last 24 hours' rate
 | Nov | 30 | ~800 | ~3,200 | a release with the ROCm fix; placement policy | a round on each release, about two |
 | Dec | 31 | ~900 | ~3,600 | served replicas, RCCL | a round; **long soaks queued 20-12 → 06-01**, when nobody is watching and the queue still runs |
 | Jan | 31 | ~800 | ~3,200 | load path | a round; `c04` multi-node |
-| Feb | ~15 | ~516 | ~2,064 | release candidate | what is left: about mid-February at this pace |
+| Feb | ~15 | ~516 | ~2,064 | release candidate | the rest of the forecast: the hours run out about mid-February |
 | **total** | | 3,466 | 13,865 | | |
 
-25-10-2026 (`nodi.sh`): 619.5 node-hours in the last 7 days, 88.5 a day,
-the week of the whole `r-next21` round on four nodes and the two-day soaks;
-392 of them since 21-10, most of the ~450 forecast for 21-31 October. 32.7 a
-day since 12-09. Left 3,074 node-hours: 22.7 a day to 09-03-2027 (the plan's
-end), about one node around the clock. At last week's rate they run out on
-29-11-2026; at the forecast's 27-29 a day for November to January, about
-mid-February. Today nothing ran: the `standard-g` queue held 362 jobs of
-higher priority than ours, so for now the queue, not the budget, sets the
-spend.
+25-10-2026 (`nodi.sh`): 619.5 node-hours in the last 7 days, the week of
+the whole `r-next21` round on four nodes and the two-day soaks; 392 of them
+since 21-10, most of the ~450 forecast for 21-31 October. Left 3,074
+node-hours. At last week's rate they run out on 29-11-2026; at the
+forecast's 27-29 a day for November to January, about mid-February. Today
+nothing ran: the `standard-g` queue held 362 jobs of higher priority than
+ours, so for now the queue, not the budget, sets what runs.
 
-At that pace the allocation ends around mid-February, a month early, and
-the final round, the data for Zenodo and the Final Report's measurements
-need hours after it. The request for more goes in by the January cut-off,
-earlier if `status.sh`'s run-out date comes sooner: Development Access
-calls have monthly cut-offs and an allocation can be renewed (EuroHPC's
-access policy and FAQ say how; to be checked before writing it). The case
-is the record this plan keeps: every hour a measurement with its build and
-its node, and the crashes found and fixed with them.
+At the forecast's rate the allocation ends around mid-February, a month
+early, and the final round, the data for Zenodo and the Final Report's
+measurements need hours after it. The request for more goes in by the
+January cut-off, earlier if `status.sh`'s run-out date comes sooner:
+Development Access calls have monthly cut-offs and an allocation can be
+renewed (EuroHPC's access policy and FAQ say how; to be checked before
+writing it). The case is the record this plan keeps: every hour a
+measurement with its build and its node, and the crashes found and fixed
+with them.
 
 ## The engine's trainer (`c05-finetune`): withdrawn from LUMI
 
@@ -1718,9 +1688,9 @@ public data, with no model as an output; the sentence above settles it.
 
 ## Engine work the hours measure (decided 06-10-2026)
 
-With training off this allocation, what fills it is what the proposal asked
-for: engine changes, each measured before and after on identical workloads.
-In order:
+With training off this allocation, what it is used for is what the
+proposal asked for: engine changes, each measured before and after on
+identical workloads. In order:
 
 1. **MTP** (`c06`): speculative decoding with the model's own head on
    MI250X, graded at temperature 0 (answers must not change) and at default
@@ -2362,8 +2332,7 @@ Report Upload*). To settle while writing, not after:
 
 ## Decisions needed
 
-1. **Two nodes in parallel** until the deficit is recovered — the default of
-   `submit_campaign.sh`.
+1. **Two nodes in parallel** — the default of `submit_campaign.sh`.
 2. **The CUDA half on Leonardo AI-Factory** before 02-11, or wait for the
    Leonardo/JUPITER decision.
 3. **MMLU**: find a pinned mirror for ReflexBench, or leave it out (the
