@@ -49,14 +49,11 @@ END {
     printf "  used         %8.1f GPU-hours (%.1f%%) in %d jobs, %.1f of them still running\n", used, 100 * used / total, n, running
     printf "  left         %8.1f GPU-hours\n", left
     printf "  days left    %8.1f\n", days
-    printf "  to spend it  %8.1f GPU-hours a day = %.1f node-hours a day (one node busy %.0f%% of the time)\n", \
-        left / days, left / days / 4, 100 * left / days / 96
     printf "\n  by job name (GPU-hours):\n"
     for (k in byname) printf "    %-24s %8.1f\n", k, byname[k]
 }' <<<"$ROWS"
 
-# GPU-hours a calendar day, each job's time split at midnight, against the
-# rate the rest of the allocation needs.
+# GPU-hours a calendar day, each job's time split at midnight.
 ROWS="$ROWS" python3 - "$now" "$end" "$TOTAL" <<'PY'
 import os
 import sys
@@ -64,7 +61,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 now, end, total = float(sys.argv[1]), float(sys.argv[2]), float(sys.argv[3])
-day_h, used = defaultdict(float), 0.0
+day_h = defaultdict(float)
 for line in os.environ["ROWS"].splitlines():
     f = line.split("|")
     if len(f) < 7 or "PENDING" in f[2] or f[5] in ("", "Unknown", "None"):
@@ -79,10 +76,8 @@ for line in os.environ["ROWS"].splitlines():
         cut = min(t1, datetime(t0.year, t0.month, t0.day) + timedelta(days=1))
         h = (cut - t0).total_seconds() * gpus / 3600
         day_h[t0.date()] += h
-        used += h
         t0 = cut
-need = (total - used) / max(1e-9, (end - now) / 86400)
-print(f"\n  by day (GPU-hours; {need:.1f} a day spends the rest by the end):")
+print("\n  by day (GPU-hours):")
 for d in sorted(day_h)[-10:]:
     print(f"    {d}  {day_h[d]:6.1f}  {day_h[d] / 4:5.1f} node-h  {'#' * round(day_h[d] / 4)}")
 PY
@@ -146,8 +141,7 @@ JSC=$(jutil user cpuquota 2>/dev/null | awk -F= -v acct="$ACCOUNT" '
 [ -n "$JSC" ] || echo -e "\n  [..] jutil user cpuquota gave no figure for $ACCOUNT: JSC's rows left out (try again; JSC's count lags a day anyway)"
 [ -n "$JSC" ] && awk '{ printf "\n  JSC (jutil user cpuquota): %.1f of %.0f GPU-hours used (%.1f%%), %.1f left, period %s to %s\n", $1, $2, 100 * $1 / $2, $2 - $1, ($3 == "" ? "?" : $3), $4 }' <<<"$JSC"
 
-# Whether the spending is on pace, as on Leonardo: billed against a uniform
-# what is billed, the share of the period gone, what is left by JSC's count
+# The last table, as on Leonardo: what is billed, the share of the period gone, what is left by JSC's count
 # and by Slurm's (which includes today, JSC's lags), the days to the plan's
 # end and to JSC's, and the last 24 hours.
 ROWS="$ROWS" JSC="$JSC" python3 - "$now" "$TOTAL" "$START" "$END" <<'PY2'

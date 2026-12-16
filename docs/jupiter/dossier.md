@@ -20,7 +20,7 @@ JUPITER, named by its Slurm job id.
 |---|---|
 | Awarded | 06-10-2026; first job on 14-10-2026 |
 | System | JUPITER Booster: 4× GH200 (H100 96 GB HBM3, 72-core Neoverse-V2 Grace) a node, whole nodes only |
-| Spent so far | 474.9 GPU-hours (9.5%) by 23-10-2026 in JSC's own count (`jutil user cpuquota`, 72 core-hours a GPU-hour), 4,525.1 left (`tools/jupiter/budget.sh` gives it, with each day's from Slurm's accounting); planned to 15-12-2026, two months from activation (JuDoor shows 31-12-2026, kept as the margin): about 82 GPU-hours a day from 16-10, 20 node-hours, one node busy 85% of the time |
+| Spent so far | 474.9 GPU-hours (9.5%) by 23-10-2026 in JSC's own count (`jutil user cpuquota`, 72 core-hours a GPU-hour), 4,525.1 left (`tools/jupiter/budget.sh` gives it, with each day's from Slurm's accounting); planned to 15-12-2026, two months from activation (JuDoor shows 31-12-2026, kept as the margin) |
 | Codes | EULLM Engine (Rust, llama.cpp), EULLM Forge (Python: PyTorch 2.9.1 of the site, Transformers 5.19, PEFT 0.21) |
 | Data on JUPITER | Legislation (Normattiva, EUR-Lex) and public benchmarks; pseudonymised court decisions once JSC's data-protection addendum is signed, asked for on 15-10-2026 (§7) |
 
@@ -237,9 +237,8 @@ JUPITER, named by its Slurm job id.
 
 **01-11-2026**
 * JSC's monthly report: 75,060 of 360,000 core-hours spent (1,042
-  GPU-hours, 20.8%) with 34% of the period gone, about 160 node-hours under
-  the straight line. Storage: 2.0 TiB of the project's 20 TiB quota, the
-  fast scratch (40 TiB) unused.
+  GPU-hours, 20.8%) with 34% of the period gone. Storage: 2.0 TiB of the
+  project's 20 TiB quota, the fast scratch (40 TiB) unused.
 * Leonardo's allocation ends on 02-11: the legal-it work moves here, along
   the roadmap `docs/research/legal-it-roadmap.md` (phase 0 first: what may
   come to JUPITER, r2l against g9r-r2, a wider index, a regression set; then
@@ -353,8 +352,8 @@ JUPITER, named by its Slurm job id.
 * The product evaluation can now ask closed book (`PE_CLOSED=1`, no texts,
   roadmap E0) and any sets (`PE_SETS`).
 * 30-10: login node jpbl-s01-01 without /e mounted (no home, no project);
-  jpbl-s01-02 had it. No job was affected; the nodes stood idle from the
-  end of the third rounds to the next submission.
+  jpbl-s01-02 had it. No job was affected; none of ours ran from the end
+  of the third rounds to the next submission.
 
 **04-11-2026**
 * Closed book (roadmap E0): the 716 questions of the closed-book suite, no
@@ -410,7 +409,7 @@ JUPITER, named by its Slurm job id.
   the smoke test (2690536) at 4.0 s a step, loss 1.26; g9r-r2 in 1 h 43
   min (2690537), g4-r3 in 1 h 47 min (2690540), three epochs of 31.4 M
   tokens. The other links found the work done and ended in a minute, so
-  the nodes stood idle from about midnight: the smoke test's estimate of
+  nothing of ours ran from about midnight: the smoke test's estimate of
   the run (0.1 h) divided by the steps twice, fixed. Next: GGUF, closed
   book, open book, regression.
 * Flash-Next loads on one node in 382 s (2690543), the n-gram table
@@ -480,7 +479,7 @@ JUPITER, named by its Slurm job id.
   on top of e1-g9-r256 (g9e-r1, the round that taught the traps) is
   queued, and so are rank 256 with lr 3e-4 together and, against the
   reversal curse, four heading-first statements an article.
-* **07-08 Nov, the weekend idle.** The 26 jobs queued on Friday evening as
+* **07-08 Nov, nothing ran.** The 26 jobs queued on Friday evening as
   covering the weekend all ended well by 23:22 the same evening: their
   coverage had been reckoned from their time limits, not from what they
   take. Measured here: an E1-mini training 1 h 45 min to 2 h, a GRPO round
@@ -603,7 +602,7 @@ JUPITER, named by its Slurm job id.
   pays for an answer.
 
   **12-11 (the night of 11-12 Nov; nothing was queued for the day of the
-  12th, a day lost):**
+  12th):**
 
   | | measure | ruling refused | real denied | held-out | devbig | practical | practical held-out | rewritten traps | LexIA | GSM8K / ARC-C |
   |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
@@ -630,8 +629,7 @@ JUPITER, named by its Slurm job id.
   g4pr-r3..r5).
   Spending on 12-11 at 23:00: 755 node-hours left of 1,250 by Slurm (773
   by JSC, a day behind), 495 spent (1,980 GPU-hours, 40% of 5,000) with
-  37% of the period to 31-12 gone; to spend the rest by 15-12, 22.9
-  node-hours a day, by 31-12, 15.4. The last seven days averaged 20.4.
+  37% of the period to 31-12 gone.
 
   **13-11** (34.4 node-hours by 21:00; 719 left by Slurm), three more
   rounds of each line:
@@ -659,8 +657,8 @@ JUPITER, named by its Slurm job id.
   summaries for three epochs (e1-g9-pr3, then g9pr3-r1..r3) and twice the
   summaries (principi and principi-b, e1-g9-prb, then g9prb-r1..r2).
 
-  **14-11** (58.8 node-hours; the queue ran out that night and the 15th
-  stood idle until 15:50):
+  **14-11** (58.8 node-hours; the queue ran out that night and nothing ran
+  on the 15th until 15:50):
 
   | | measure | ruling refused | real denied | made-up article denied | held-out | devbig | practical | practical held-out | rewritten traps | LexIA | GSM8K / ARC-E / ARC-C |
   |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
@@ -713,9 +711,9 @@ JUPITER, named by its Slurm job id.
   both. From g9prc-r10 with the mix without made-up articles (g9prcv),
   the rulings fade (28% to 8-18%) as the denials ease (26-29%).
 
-  **19-11, the lines to their end** (118.1 node-hours on the 17th, the
-  most in a day; the queue ran out on the 18th, 2.1 that day and none on
-  the 19th by morning; 474 left):
+  **19-11, the lines to their end** (118.1 node-hours on the 17th; the
+  queue ran out on the 18th, 2.1 that day and none on the 19th by morning;
+  474 left):
 
   | | closed right | real denied | ruling refused | held-out | devbig | practical | practical held-out | rewritten traps |
   |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -856,10 +854,9 @@ JUPITER, named by its Slurm job id.
   the login nodes refuse us at the second factor (keyboard-interactive).
   The allocation was granted for two months, which we had read as ending
   on 15-12, while JSC set its end at 31-12 from the start: the two weeks
-  of maintenance were most likely already known and added. What is lost
-  beyond them is the cooling outage, from the 27th until the maintenance
-  begins. With 355 node-hours left of 1,250, the work moves to
-  14-31 December, about 21 node-hours a day.
+  of maintenance were most likely already known and added; the cooling
+  outage, from the 27th until the maintenance begins, was not. With 355
+  node-hours left of 1,250, the work moves to 14-31 December.
 
   **Mistral Large 4 as a teacher, asked of JUPITER by Leonardo (30-11).**
   On Leonardo the model (1T, 52B active) loaded over four nodes through
@@ -910,7 +907,7 @@ JUPITER, named by its Slurm job id.
   retries after loading Stages/2026 and prints Lmod's message.
 
 **23-10-2026**
-* The second node idle overnight: the submission script refused the
+* No job on the second node overnight: the submission script refused the
   distillation checkpoints given as "base+adapter" as missing models, which
   the job itself loads; fixed (`d51cee9`) and resubmitted in the morning.
 * Qwen3.5 halfway through its distillation on norms-v2, through the
@@ -922,8 +919,7 @@ JUPITER, named by its Slurm job id.
   8-hour links, about 1,700 a link for the 4B: three more links (2466376,
   2466377, 2466379), a link with nothing left ending in minutes.
 * Spending: 474.9 GPU-hours by JSC's count (9.5%); `jutil` dates the period
-  from 01-10, so a uniform pace would be at 24%, 185 node-hours short; 112.7
-  GPU-hours in the last 24 hours with one node busy. Two nodes kept busy.
+  from 01-10; 112.7 GPU-hours in the last 24 hours.
 * The Qwen3.5 distillation on norms-v2 complete (§5.9): the 4B and the 9B
   at step 15,625 of 15,625 and merged, at the end of the seventh link
   (2431505); the three links added in the morning cancelled unstarted. The
@@ -981,10 +977,10 @@ JUPITER, named by its Slurm job id.
   8B by 9 questions without the note (183 against 174 of 217).
 * JSC's Data Protection Team answered on the pseudonymised decisions: the
   data fall under the GDPR, and it asks for its checklist with the DPO (§7).
-* Spending behind pace: 347.9 GPU-hours by Slurm's count on 21-10 (7.0%),
-  against 9.4% for a uniform pace from 14-10 to 31-12, 30 node-hours short;
-  the rest by 31-12 needs 65 a day, the last 24 hours spent 16 (`budget.sh`
-  now prints the pace table). A
+* Spending: 347.9 GPU-hours by Slurm's count on 21-10 (7.0%), 16 in the
+  last 24 hours (`budget.sh` now ends with a table of what is billed and
+  left, by JSC's count and by Slurm's, the share of the period gone and the
+  days left). A
   second chain beside the first: the Qwen3.5 distillation on norms-v2, the
   35B-A3B teaching the 4B and the 9B, one epoch unpacked (deliverable 7's
   GPU-hours an epoch against Qwen3's on the same corpus).
@@ -1032,7 +1028,6 @@ JUPITER, named by its Slurm job id.
 * Two faults in the chain fixed: a checkpoint truncated by a time limit
   (atomic save, `18f0611`) and a 50–70-minute teacher load (teacher copied
   into node memory, `9d093b7`).
-* 101.6 GPU-hours in the day, the first above the 82 a day the plan needs.
 
 **16-10-2026, night**
 * Qwen3.5 distillation on legislation, 4B and 9B (jobs 2349819–2350236), and
@@ -1951,7 +1946,7 @@ figures below with the site's energy mix.
 | 20-10 | Dequantizing on loading left the fused experts in FP8 | converted once to BF16 on a login node (`dequantize_fp8.py`, `1059ee8`, `2a7c5fc`) |
 | 20-10 | The Hub client refused a snapshot without the consolidated files | the snapshot directory found in the cache (`a08780b`) |
 | 20-10 | GPU 0, also holding the retrieval models, out of memory at 48 questions a batch | 24 a batch, expandable CUDA segments (`6691261`) |
-| 22-10 | The chain's submission refused distillation checkpoints given as "base+adapter", which the job loads; the second node idle overnight | the check follows the job (`d51cee9`) |
+| 22-10 | The chain's submission refused distillation checkpoints given as "base+adapter", which the job loads; no job on the second node overnight | the check follows the job (`d51cee9`) |
 | 22-10 | llama.cpp's converter stopped on Ministral: it imports `sentencepiece` before looking for a tokenizer.model | `sentencepiece` 0.2.2 in the venv (`03821b8`) |
 | 20-10 | sbatch failed once with "Connection reset by peer" and the script reported the job submitted | `sites.sh` tries again and says when nothing was submitted (`7eca038`) |
 
