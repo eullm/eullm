@@ -91,6 +91,36 @@ cf_exam() {  # name tok [after]
         "$L/sbatch_norm_exam.slurm")"
 }
 
+# the practical exam with one duration changed in the texts retrieval returns
+# (make_practical_cf.py; legal_eval.py changes them after retrieval): asked
+# as the round exams ask the practical one, BM25 with the embedder and the
+# reranker, the GGUF through llama-server. <gguf> for a model that is not a
+# round of $G (r2l's is in the Playground's copy). A model over 20 GB in
+# bf16 keeps two hours, as in submit_grpo_round.sh. Scored by
+# score_counterfactual.py from $PCO.
+PCFX=$E/practical-cf.jsonl
+PCO=$E/pcf-answers
+pcf_exam() {  # name tok [after] [gguf]
+    local n=$1 tok=$2 after=${3:-} g=${4:-$G/$1/gguf/$1-q4_k_m.gguf} a t=01:00:00 size
+    a=$PCO/answers-pcf-$n-hyb.jsonl
+    if [ -s "$a" ] && [ "$(grep -c . "$a")" -ge "$(grep -c . "$PCFX")" ]; then
+        echo "pcf-$n: answered already"; return 0
+    fi
+    if queued "eullm-exam-pcf-$n"; then echo "pcf-$n: queued already"; return 0; fi
+    [ -s "$PCFX" ] || { echo "!! pcf-$n: no exam at $PCFX" >&2; return 1; }
+    [ -e "$tok/config.json" ] || { echo "!! pcf-$n: no tokenizer at $tok" >&2; return 1; }
+    [ -s "$g" ] && after=""
+    [ -s "$g" ] || [ -n "$after" ] || { echo "!! pcf-$n: no GGUF at $g and nothing to wait for" >&2; return 1; }
+    size=$(du -sLk --apparent-size "$tok" 2>/dev/null | cut -f1)
+    [ "${size:-0}" -lt 20000000 ] || t=02:00:00
+    mkdir -p "$PCO"
+    echo "pcf-$n: job $(EXAM_ITEMS=$PCFX EXAM_OUT=$PCO EXAM_MODELS="pcf-$n=$tok" EXAM_GGUF="pcf-$n=$g" \
+        EXAM_NORMS="$WORK/norms/legislazione_*.chunks.jsonl" EXAM_OPEN_ONLY=1 EXAM_OPEN_TAG=hyb \
+        EXAM_EMBEDDER=Qwen/Qwen3-Embedding-0.6B EXAM_RERANKER=Qwen/Qwen3-Reranker-0.6B \
+        sbatch --parsable -t "$t" ${after:+-d afterok:$after} -J "eullm-exam-pcf-$n" \
+        "$L/sbatch_norm_exam.slurm")"
+}
+
 # a round whose packaging ended without a GGUF and has nothing queued any more
 # (its start was missing, its training failed) is moved aside so that the
 # functions below submit it again: on 2026-12-03 r2l-k1150 fell behind a

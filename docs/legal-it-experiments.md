@@ -2362,3 +2362,55 @@ and `RunGuard` stops the round after twenty such steps.
 **Limits.** Deadlines only, the kind a program can score. The losses read in
 sections 32 and 38 also include amounts, penalties and the choice of
 article. If deadlines move, penalties are the next kind to change.
+
+**The exam before training** (16-12, `score_counterfactual.py`): 74 items,
+37 changed questions and their controls (15% of the articles of P7's
+deadline rows gave 37 pairs).
+
+| | changed | `testo` | `memoria` | other | controls right |
+|---|---:|---:|---:|---:|---:|
+| r2l-k850-g1-opd200 (8B candidate) | 37 | 37 | 0 | 0 | 37/37 |
+| cpt-r2l-k10-opd200 (CPT 8B + OPD) | 37 | 37 | 0 | 0 | 37/37 |
+| cpt-m14-k10-opd200 (CPT 14B + OPD) | 37 | 37 | 0 | 0 | 37/37 |
+
+r2l's GGUF is in the Playground's copy (`docs/cineca/leonardo.md`), not in
+`grpo/`, so the plan left it out; it was asked by hand under the same name.
+
+Read before concluding, four answers of the 14B: art. 1855 c.c. "otto
+giorni" where the statute says fifteen, art. 2264 "sei mesi" for three,
+art. 2287 "sessanta giorni" for thirty, art. 2299 "quarantacinque giorni"
+for thirty, each quoting the text it read. The scoring is right and the
+exam is the easy case: the article is named and states one deadline, and
+copying it is not where memory wins. The losses of sections 32 and 38 are
+on practical questions, where no article is named and the texts are several.
+
+**What that does to the rounds.** On the changed rows the eight answers of a
+group score alike, so they give the round no signal, and each round is a
+GRPO round on P7 after the OPD: not the recipe's order, which puts GRPO
+before the OPD (the g1 lanes). The 8B's two go on to their exams (seed 1
+trained in two links, 2 h 28 min; seed 0 in its second link): they say
+whether a GRPO round after the OPD helps. The 14B's two, with seven links
+of two hours each left, are held after their second link (`scontrol hold`,
+the PI's go-ahead), to be released if the 8B's show a gain.
+
+**The practical exam with one duration changed** (`make_practical_cf.py`,
+`counterfactual.practical_items` and `swap_records`,
+`plans/2026-12-16-pcf.sh`):
+* The development items of the practical exam whose reference answer gives
+  a duration that an article they need states: a deadline, or a penalty's
+  bounds ("da sei mesi a tre anni"). The held-out file is refused.
+* `legal_eval.py` changes the duration in every text retrieval returns,
+  after retrieval, so the question, the retrieval and the prompt are the
+  practical exam's own. The new value is stated by no article of the item's
+  group and named nowhere in the reference answer.
+* Each item is asked changed (`pratica_cf`) and as it is (`pratica_cfc`).
+  The answers record what retrieval brought: an item whose governing
+  article did not come back with the duration, or whose texts state the
+  other value too, tests nothing and is counted apart (`esclusi`).
+* Scored like the deadline exam, without its limit of two durations an
+  answer (`classify_practical`): a practical answer names a penalty's two
+  bounds and the deadlines of more than one article.
+* Asked of r2l, the 8B candidate, the CPT 8B and 14B after their OPD (two
+  seeds each), the 14B's nx and g1 lanes and the 8B's two GRPO rounds after
+  the OPD, one GPU each. Durations only: amounts and fractions are not
+  changed yet.
