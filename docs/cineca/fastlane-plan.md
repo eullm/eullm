@@ -90,9 +90,11 @@ chiede nodi interi va accodato prima del 10 o dopo il 14.
 
 | Quando | Cosa | Effetto su di noi |
 |---|---|---|
-| 4/11/2026, pomeriggio → (in corso) | login e storage di Leonardo non rispondono (avviso HPC-News di CINECA "Leonardo: login and storage access disruption") | dai login si bloccano `git`, `ls`, `tail` su `$WORK`; una nuova sessione ssh non arriva al prompt nemmeno con `bash --norc`, perché si ferma sulla `$HOME`. Le prove di 30 minuti di A2-mini non sono partite |
+| 4/11/2026, pomeriggio → 18 circa | login e storage di Leonardo non rispondono (avviso HPC-News di CINECA "Leonardo: login and storage access disruption") | dai login si bloccano `git`, `ls`, `tail` su `$WORK`; una nuova sessione ssh non arriva al prompt nemmeno con `bash --norc`, perché si ferma sulla `$HOME`. Le prove di 30 minuti di A2-mini non sono partite |
+| 16/12/2026, 20:21 → (in corso) | accesso ai nodi di login di Leonardo e Pitagora sospeso per una vulnerabilità di sicurezza critica, con effetto immediato (avviso HPC-News di CINECA "Leonardo & Pitagora: Temporary suspension of login nodes access due to security vulnerability") | i job in corso continuano e quelli in coda partono; i dati restano raggiungibili dai data mover. Nessun comando su Leonardo: niente `git pull` né nuovi invii, quindi l'esame pratico controfattuale (`plans/2026-12-16-pcf.sh`) aspetta la riapertura (`fastlane-infrastruttura.md`, 16 dicembre) |
 
-Alla ripresa: `sacct -X -S 2026-11-04 --format=JobID,JobName,State,Elapsed`
+Alla ripresa: `sacct -X -S <inizio del fermo> --format=JobID,JobName,State,Elapsed`
+(per il 4/11 `-S 2026-11-04`, per il 16/12 `-S 2026-12-16T20:00`)
 per i job morti nel fermo (una catena riparte da sola dall'ultimo
 salvataggio; un job singolo va rilanciato), e un controllo che la copia in
 `archive-1147` sia rimasta intera.
