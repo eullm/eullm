@@ -46,7 +46,7 @@ class EvalItem:
     @classmethod
     def from_dict(cls, data: dict) -> EvalItem:
         """Build an item from a plain dict, ignoring unknown keys."""
-        allowed = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        allowed = set(cls.__dataclass_fields__)  # type: ignore[attr-defined]
         return cls(**{k: v for k, v in data.items() if k in allowed})
 
     def to_dict(self) -> dict:
