@@ -47,7 +47,7 @@ def fake_answers(state):
     sample = BY_SUBJECT.get(state["subject"]) if isinstance(state, dict) else None
     expect = sample["expect"] if sample else {"team": "billing", "action": "reply"}
     team = expect["team"] or "billing"
-    teams = {t: 0.02 for t in desk.TEAMS}
+    teams = dict.fromkeys(desk.TEAMS, 0.02)
     teams[team] = 1.0 - 0.02 * (len(teams) - 1)
     kind = {"legitimate": 0.9, "phishing": 0.05, "spam": 0.05}
     if expect["action"] in ("quarantine", "spam"):
@@ -339,7 +339,7 @@ class WhatIsNotDrafted(WithFake):
     ):
         # As the Jev-Style 2B answered the lawyer's notice: shipping 0.49, legal 0.45.
         answers = fake_answers({"subject": sample("it-legal")["subject"]})
-        teams = {t: 0.0 for t in desk.TEAMS}
+        teams = dict.fromkeys(desk.TEAMS, 0.0)
         teams.update(shipping=0.49, legal=0.45, returns=0.06)
         answers["team"].update(choice="shipping", probabilities=teams)
         verdict = desk.policy(answers, [], options("http://x"))
