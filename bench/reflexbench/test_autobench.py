@@ -228,10 +228,12 @@ class DataTest(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
 
-        with mock.patch.object(ab_data.RemoteFile, "BLOCK", 4096):
-            with mock.patch("urllib.request.urlopen", lambda request, timeout: Response(request)):
-                with zipfile.ZipFile(ab_data.RemoteFile("http://x/a.zip")) as archive:
-                    self.assertEqual(archive.read("wanted.jsonl"), b'{"id": 1}\n')
+        with (
+            mock.patch.object(ab_data.RemoteFile, "BLOCK", 4096),
+            mock.patch("urllib.request.urlopen", lambda request, timeout: Response(request)),
+            zipfile.ZipFile(ab_data.RemoteFile("http://x/a.zip")) as archive,
+        ):
+            self.assertEqual(archive.read("wanted.jsonl"), b'{"id": 1}\n')
         fetched = sum(end - start + 1 for start, end in ranges)
         self.assertLess(fetched, len(blob) // 4, "only the member and the directory")
 
@@ -362,9 +364,11 @@ class MethodsTest(unittest.TestCase):
         sent = []
         for reserved, expected in ((False, "unloaded"), (True, "reserved, kept")):
             state = {"version": {}, "ps": ps(reserved)}
-            with mock.patch.object(ab_methods, "server_state", lambda *a, s=state: s):
-                with mock.patch.object(ab_methods, "post", post):
-                    done = ab_methods.release_embedder("http://x/", "e", None, 10)
+            with (
+                mock.patch.object(ab_methods, "server_state", lambda *a, s=state: s),
+                mock.patch.object(ab_methods, "post", post),
+            ):
+                done = ab_methods.release_embedder("http://x/", "e", None, 10)
             self.assertEqual(done, expected)
         unload = {"model": "e", "input": "-", "keep_alive": 0}
         self.assertEqual(sent, [("http://x/api/embed", unload)])
