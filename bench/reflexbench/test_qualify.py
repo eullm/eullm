@@ -294,7 +294,7 @@ class ClientTest(unittest.TestCase):
         post, sent = stand_in()
         with mock.patch.object(qualify, "post", post):
             server = qualify.Server("candidate", "http://x/", "my-model")
-            answers, ms, info, refusals = qualify.decide(server, self.item, "batched")
+            answers, _ms, info, refusals = qualify.decide(server, self.item, "batched")
         self.assertEqual(sent[0]["eullm"], {"mode": "batched"})
         self.assertEqual(sent[0]["model"], "my-model")
         self.assertEqual(list(sent[0]["questions"]), ["is_urgent", "team", "severity"])
@@ -322,7 +322,7 @@ class ClientTest(unittest.TestCase):
     def test_a_refused_question_is_dropped_and_the_rest_asked_again(self):
         post, sent = stand_in(refuse=("team",))
         with mock.patch.object(qualify, "post", post):
-            answers, ms, _, refusals = qualify.decide(qualify.Server("c", "http://x"),
+            answers, _ms, _, refusals = qualify.decide(qualify.Server("c", "http://x"),
                                                       self.item, "separate")
         self.assertIsNone(answers["team"])
         self.assertIsNotNone(answers["severity"])
@@ -481,7 +481,8 @@ class HttpTest(unittest.TestCase):
         try:
             url = f"http://127.0.0.1:{server.server_address[1]}"
             item = qf_data.item_from_row(labelled_rows(2)[1], 1)
-            answers, ms, info, refusals = qualify.decide(qualify.Server("c", url), item, "separate")
+            answers, ms, _info, refusals = qualify.decide(
+                qualify.Server("c", url), item, "separate")
         finally:
             server.shutdown()
             server.server_close()
