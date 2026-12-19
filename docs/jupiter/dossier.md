@@ -913,7 +913,16 @@ JUPITER, named by its Slurm job id.
   (g27m) stays below it on every exam set: the memory step is worth it on
   the 27B too. g27v left no rows. Next: two more rounds of g27e from r4,
   a second seed from r3, the released 27B in Q4 through the engine
-  (q27base), and the Mistral Large 4 pilot. The jobs queued on the 26th (four lines, 162 jobs) are to be
+  (q27base), and the Mistral Large 4 pilot.
+
+  **19-12: the queue of the 16th never ran.** The jobs queued that
+  morning, while the Slurm controller came and went after the software
+  updates, are gone without a node-hour spent (0.0 from the 14th to the
+  19th; 238 node-hours left for 12.2 days, 19.4 a day). Queued again on
+  the 19th, with two more 9B lines on the cleaned corpus, to keep the
+  general abilities the memory step cost it (ARC-Challenge 274 against
+  352): one epoch instead of two (e1-g9-c1), and two epochs at half the
+  learning rate (e1-g9-ch), each then four rounds of the g9prm-r6 mix. The jobs queued on the 26th (four lines, 162 jobs) are to be
   checked once the system is back.
 
   General abilities (GSM8K / ARC-E / ARC-C, 400 each; g9r-r2 353 / 361 /
