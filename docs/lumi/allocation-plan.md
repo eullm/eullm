@@ -1322,8 +1322,10 @@ marked below 0.95:
   GCDs of 1,157-1,158 GB/s it gave 16:14:0:0:15:0:0:2 layers, four GCDs
   empty, and the fifth asked 65,454 MiB of its 64 GB, the measure itself
   having found that the split did not fit and loading it anyway. Fixed on
-  this branch: GPUs within a tenth of the fastest one's speed keep
-  llama.cpp's split by free memory (`measured_fit::same_speed`).
+  this branch: GPUs within a tenth of the fastest one's speed share the
+  layers in proportion to the memory each can give, as llama.cpp's split by
+  free memory does, with what stays free on the first for a projector kept
+  (`measured_fit::same_speed`, `in_proportion`), and the split is measured.
 
 25-10-2026, evening, `mtp-ab` on the twins, the first measurement of MTP on
 the MI250X with drafts (jobs 23140145 on `next25` and 23140146 on `next26`,
