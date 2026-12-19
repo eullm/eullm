@@ -1294,6 +1294,14 @@ Meanwhile 0.10.20 (llama.cpp b12767), 0.10.30 (b13001, Qwen4) and 0.10.40
 beside it at once a second pass of the same binary, `v01040-rep`, in two
 more, so that the noise of a round is measured on the same days as the
 round; behind the first two, by dependency, the soaks under `v01040-long`.
+Submitted that evening: `eullm 0.10.40 (ROCm) [71aaf268c206]`; 14
+campaigns for each label, 60 points set aside for each, 853 of 853 timed
+from earlier runs. `v01040`: two chains of 16 jobs of 4 hours, ending in
+24627882 and 24627898; `v01040-rep`: two more, ending in 24627914 and
+24627930; `v01040-long`: 13 jobs of 8 hours ending in 24627945, after
+`afterany:24627882:24627898`. 77 jobs in the queue. About a day and a half
+on four nodes, then the soaks on one to about 23-24 December; the ROCm 7.2.4
+build and its test go in before then, so that the queue reaches 10-01.
 
 25-10-2026, evening, `mtp-ab` on the twins, the first measurement of MTP on
 the MI250X with drafts (jobs 23140145 on `next25` and 23140146 on `next26`,
