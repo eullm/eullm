@@ -70,6 +70,57 @@ pub struct Settled {
 /// one with fewer layers in RAM is the better.
 const SAME_BYTES: u64 = 64 << 20;
 
+/// GPUs whose read speeds all lie within this share of the fastest are cards
+/// of one kind to the placement across GPUs, whatever the measure's own
+/// spread: the fastest-first order is for cards of different makes, and among
+/// equal ones it only piles the layers onto the first few. The eight GCDs of
+/// a LUMI-G node measured 1,157-1,158 GB/s; a 5070 Ti beside a 6700 XT, the
+/// pair the order was made for, are far apart.
+const SAME_SPEED: f64 = 0.9;
+
+/// Whether the GPUs are of one speed (see [`SAME_SPEED`]); `false` when a
+/// speed could not be measured.
+fn same_speed(speeds: &[f64]) -> bool {
+    let fastest = speeds.iter().copied().fold(0.0, f64::max);
+    fastest > 0.0 && speeds.iter().all(|&s| s >= fastest * SAME_SPEED)
+}
+
+/// `n_slots` positions of a layer split shared out in proportion to the
+/// GPUs' `budgets`, the rounding to the largest remainders: llama.cpp's
+/// split by free memory, but by the memory each GPU can give the model, so
+/// that what stays free on the first for a projector and the companions is
+/// kept there too. Evenly when no budget is known.
+fn in_proportion(n_slots: u32, budgets: &[u64]) -> Vec<u32> {
+    let k = budgets.len();
+    if k == 0 {
+        return Vec::new();
+    }
+    let total: u128 = budgets.iter().map(|&b| u128::from(b)).sum();
+    let share = |i: usize| -> (u32, u128) {
+        let exact = u128::from(n_slots) * u128::from(budgets[i]);
+        match exact.checked_div(total) {
+            Some(whole) => (whole as u32, exact % total),
+            None => (
+                n_slots / k as u32,
+                u128::from(n_slots % k as u32 > i as u32),
+            ),
+        }
+    };
+    let shares: Vec<(u32, u128)> = (0..k).map(share).collect();
+    let mut counts: Vec<u32> = shares.iter().map(|&(c, _)| c).collect();
+    let mut left = n_slots - counts.iter().sum::<u32>();
+    let mut by_remainder: Vec<usize> = (0..k).collect();
+    by_remainder.sort_by(|&a, &b| shares[b].1.cmp(&shares[a].1).then(a.cmp(&b)));
+    for &i in by_remainder.iter().cycle() {
+        if left == 0 {
+            break;
+        }
+        counts[i] += 1;
+        left -= 1;
+    }
+    counts
+}
+
 /// Settle `n_cpu_moe` from `start`: while the measure is over `budget`, the
 /// experts of the next layers go to RAM, as many as cover what is over; while
 /// it is under by whole layers, the experts of the last layers in RAM come
@@ -619,7 +670,25 @@ fn run_across_gpus(
                 .saturating_sub(MARGIN_BYTES)
         })
         .collect();
-    let (counts, fits) = fastest_first(n_slots, &order, &budgets, &mut measure)?;
+    // Cards of one kind share the layers in proportion to what each can give,
+    // as llama.cpp's split by free memory does over all of them, with what
+    // stays free on the first kept. The fastest-first order gave GLM-5.3-Flash
+    // on the eight GCDs of a LUMI-G node 16:14:0:0:15:0:0:2 layers, four GCDs
+    // empty and the fifth asked 65,454 MiB of its 64 GB (27-11-2026), where
+    // every engine before 0.10.0 loaded it whole.
+    let (counts, fits, how) = if same_speed(&speeds) {
+        let counts = in_proportion(n_slots, &budgets);
+        let used = measure(&counts)?;
+        let fits = used.iter().zip(&budgets).all(|(u, b)| u <= b);
+        (
+            counts,
+            fits,
+            "in proportion to the memory each can give, the GPUs being of one speed",
+        )
+    } else {
+        let (counts, fits) = fastest_first(n_slots, &order, &budgets, &mut measure)?;
+        (counts, fits, "the fastest first")
+    };
     let split = labels
         .iter()
         .zip(&counts)
@@ -627,7 +696,7 @@ fn run_across_gpus(
         .collect::<Vec<_>>()
         .join(", ");
     let line = format!(
-        "Measured placement across the GPUs, the fastest first: {split} of {n_slots} layers \
+        "Measured placement across the GPUs, {how}: {split} of {n_slots} layers \
          (the output layer counted) ({} measures, {:.1}s)",
         measures.get(),
         started.elapsed().as_secs_f64()
@@ -841,6 +910,37 @@ mod tests {
             let on_gpu: u64 = expert_bytes.iter().skip(n as usize).sum();
             fixed + on_gpu + if n > 0 { copy } else { 0 }
         }
+    }
+
+    /// LUMI-G's eight GCDs are of one speed; a 5070 Ti beside a 6700 XT is
+    /// not, nor is a card whose speed could not be measured.
+    #[test]
+    fn cards_of_one_kind_are_told_by_their_speed() {
+        let lumi = [
+            1158.0, 1157.0, 1158.0, 1157.0, 1157.0, 1158.0, 1157.0, 1158.0,
+        ];
+        assert!(same_speed(&lumi));
+        assert!(same_speed(&[900.0, 830.0]));
+        assert!(!same_speed(&[896.0, 384.0]));
+        assert!(!same_speed(&[1158.0, 0.0]));
+        assert!(!same_speed(&[]));
+    }
+
+    /// Cards of one kind get the layers in proportion to what each can give:
+    /// GLM-5.3-Flash's 47 positions over eight GCDs, the first giving less
+    /// for what stays free on it, every GCD some and the total kept.
+    #[test]
+    fn the_layers_go_in_proportion_to_what_each_gpu_can_give() {
+        let even = in_proportion(47, &[62 * GIB; 8]);
+        assert_eq!(even.iter().sum::<u32>(), 47);
+        assert!(even.iter().all(|&c| c == 5 || c == 6), "{even:?}");
+        let mut budgets = [62 * GIB; 8];
+        budgets[0] = 52 * GIB;
+        let kept = in_proportion(47, &budgets);
+        assert_eq!(kept.iter().sum::<u32>(), 47);
+        assert!(kept[0] < kept[1], "{kept:?}");
+        assert_eq!(in_proportion(10, &[0, 0, 0]), vec![4, 3, 3]);
+        assert_eq!(in_proportion(3, &[]), Vec::<u32>::new());
     }
 
     #[test]
