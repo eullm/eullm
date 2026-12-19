@@ -123,7 +123,7 @@ def decide(server, item, mode):
     the run: it says nothing about the model.
     """
     questions = dict(item.questions)
-    out = {qid: None for qid in item.questions}
+    out = dict.fromkeys(item.questions)
     refusals = {}
     while questions:
         try:
@@ -135,7 +135,7 @@ def decide(server, item, mode):
                 questions = {q: spec for q, spec in questions.items() if q != qid}
                 continue
             if e.code == 422 or e.code >= 500:
-                refusals.update({q: e.detail for q in questions})
+                refusals.update(dict.fromkeys(questions, e.detail))
                 return out, None, {}, refusals
             raise
         for qid, question in questions.items():
