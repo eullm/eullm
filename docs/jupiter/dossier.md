@@ -919,7 +919,10 @@ JUPITER, named by its Slurm job id.
   the 19th, with two more 9B lines on the cleaned corpus, to keep the
   general abilities the memory step cost it (ARC-Challenge 274 against
   352): one epoch instead of two (e1-g9-c1), and two epochs at half the
-  learning rate (e1-g9-ch), each then four rounds of the g9prm-r6 mix. The jobs queued on the 26th (four lines, 162 jobs) are to be
+  learning rate (e1-g9-ch), each then four rounds of the g9prm-r6 mix.
+  Slurm after the upgrade takes at most 128 queued jobs a user
+  (QOSMaxSubmitJobPerUserLimit): a GRPO round with its evaluations is
+  eight jobs, so the last two rounds of g9ch wait for room in the queue. The jobs queued on the 26th (four lines, 162 jobs) are to be
   checked once the system is back.
 
   General abilities (GSM8K / ARC-E / ARC-C, 400 each; g9r-r2 353 / 361 /
