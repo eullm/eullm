@@ -1277,6 +1277,24 @@ host's. `tools/lumi/build_engine_ccpe.sh` runs `build_engine.sh` in the
 container with the host's cargo: 0.10.10 built that way next, into
 `eullm-target/v01010-rocm72`.
 
+19-12-2026: no session from 28-11, and nothing ran from about 30-11 (0.0
+node-hours each day from 13-12; 2,417.6 used since 12-09). 2,078 node-hours
+left (lumi-allocations, 18:42), 61.2 days with the machine up to 09-03.
+`r-v01010` ended 851 points done and 2 failed, its soaks 11 done, none
+failed; the second pass of the same binary was never queued, nor the ROCm
+7.2.4 build. The failures: GLM-5.3-Flash at eight GCDs (27-11, a load
+failure where every earlier binary loaded it whole: 0.10.10's split settled
+on llama.cpp's own measurement is the change to look at) and Qwen3-235B's
+cache on one GCD, a repeat of timeouts. Against 0.9.0's `v090f`, 848
+configurations, median 0.99 (0.29-35.80), 226 below 0.95, where the rounds
+before had 41: which groups, and whether a second pass of the same binary
+sees the same, is read now.
+Meanwhile 0.10.20 (llama.cpp b12767), 0.10.30 (b13001, Qwen4) and 0.10.40
+(05-12): a round on 0.10.40, `r-v01040`, label `v01040`, in two chains, and
+beside it at once a second pass of the same binary, `v01040-rep`, in two
+more, so that the noise of a round is measured on the same days as the
+round; behind the first two, by dependency, the soaks under `v01040-long`.
+
 25-10-2026, evening, `mtp-ab` on the twins, the first measurement of MTP on
 the MI250X with drafts (jobs 23140145 on `next25` and 23140146 on `next26`,
 `standard-g`, about ten minutes each; the two `small-g` copies were
