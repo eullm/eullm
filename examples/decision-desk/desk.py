@@ -442,7 +442,7 @@ class Index:
     def search(self, text, k):
         """The `k` passages closest to `text`, as (passage, cosine)."""
         query = unit(self.client.embed([QUERY_INSTRUCTION + text], self.model)[0])
-        scores = [sum(a * b for a, b in zip(query, v)) for v in self.vectors]
+        scores = [sum(a * b for a, b in zip(query, v, strict=True)) for v in self.vectors]
         ranked = sorted(range(len(scores)), key=lambda i: -scores[i])
         return [(self.passages[i], scores[i]) for i in ranked[:k]]
 
