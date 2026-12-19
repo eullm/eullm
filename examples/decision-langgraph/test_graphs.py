@@ -296,10 +296,13 @@ class TriageTest(WithStandIn):
             path.write_text(json.dumps(tickets), encoding="utf-8")
             out = io.StringIO()
             argv = ["--url", self.server.url, "--chat-model", "m", "--tickets", str(path), "--ask"]
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            with (
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch("builtins.input", side_effect=["acount", "account"]) as asked,
+            ):
                 # A mistyped team is asked again.
-                with mock.patch("builtins.input", side_effect=["acount", "account"]) as asked:
-                    triage_graph.main(argv)
+                triage_graph.main(argv)
         text = out.getvalue()
         self.assertEqual(asked.call_count, 2)  # only the unsure ticket went to a person
         self.assertIn("no team is called 'acount'", text)
