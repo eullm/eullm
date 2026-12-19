@@ -219,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         t_start = time.monotonic()
 
         def work(n, item):
-            key, a, style, k = item
+            key, a, style, _ = item
             try:
                 reply = ask(urls[n % len(urls)], rewrite_messages(a, style), args.max_tokens,
                             args.temperature, zlib.crc32(key.encode()))
