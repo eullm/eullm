@@ -70,6 +70,21 @@ pub struct Settled {
 /// one with fewer layers in RAM is the better.
 const SAME_BYTES: u64 = 64 << 20;
 
+/// GPUs whose read speeds all lie within this share of the fastest are cards
+/// of one kind to the placement across GPUs, whatever the measure's own
+/// spread: the fastest-first order is for cards of different makes, and among
+/// equal ones it only piles the layers onto the first few. The eight GCDs of
+/// a LUMI-G node measured 1,157-1,158 GB/s; a 5070 Ti beside a 6700 XT, the
+/// pair the order was made for, are far apart.
+const SAME_SPEED: f64 = 0.9;
+
+/// Whether the GPUs are of one speed (see [`SAME_SPEED`]); `false` when a
+/// speed could not be measured.
+fn same_speed(speeds: &[f64]) -> bool {
+    let fastest = speeds.iter().copied().fold(0.0, f64::max);
+    fastest > 0.0 && speeds.iter().all(|&s| s >= fastest * SAME_SPEED)
+}
+
 /// Settle `n_cpu_moe` from `start`: while the measure is over `budget`, the
 /// experts of the next layers go to RAM, as many as cover what is over; while
 /// it is under by whole layers, the experts of the last layers in RAM come
@@ -573,6 +588,18 @@ fn run_across_gpus(
             .collect::<Vec<_>>()
             .join(", ")
     );
+    // Cards of one kind: llama.cpp's split by free memory spreads the layers
+    // over all of them. The fastest-first order gave GLM-5.3-Flash on the
+    // eight GCDs of a LUMI-G node 16:14:0:0:15:0:0:2 layers, four GCDs empty
+    // and the fifth asked 65,454 MiB of its 64 GB (27-11-2026), where every
+    // engine before 0.10.0 loaded it whole.
+    if same_speed(&speeds) {
+        tracing::info!(
+            "GPUs of one speed: llama.cpp's split by free memory, the layers over all {}",
+            gpus.len()
+        );
+        return None;
+    }
     let mut order: Vec<usize> = (0..gpus.len()).collect();
     order.sort_by(|&a, &b| speeds[b].total_cmp(&speeds[a]));
 
@@ -841,6 +868,20 @@ mod tests {
             let on_gpu: u64 = expert_bytes.iter().skip(n as usize).sum();
             fixed + on_gpu + if n > 0 { copy } else { 0 }
         }
+    }
+
+    /// LUMI-G's eight GCDs are of one speed; a 5070 Ti beside a 6700 XT is
+    /// not, nor is a card whose speed could not be measured.
+    #[test]
+    fn cards_of_one_kind_keep_llama_cpps_split() {
+        let lumi = [
+            1158.0, 1157.0, 1158.0, 1157.0, 1157.0, 1158.0, 1157.0, 1158.0,
+        ];
+        assert!(same_speed(&lumi));
+        assert!(same_speed(&[900.0, 830.0]));
+        assert!(!same_speed(&[896.0, 384.0]));
+        assert!(!same_speed(&[1158.0, 0.0]));
+        assert!(!same_speed(&[]));
     }
 
     #[test]

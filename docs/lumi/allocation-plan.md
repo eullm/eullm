@@ -1302,6 +1302,28 @@ from earlier runs. `v01040`: two chains of 16 jobs of 4 hours, ending in
 `afterany:24627882:24627898`. 77 jobs in the queue. About a day and a half
 on four nodes, then the soaks on one to about 23-24 December; the ROCm 7.2.4
 build and its test go in before then, so that the queue reaches 10-01.
+Read at 21:48: four jobs running. `r-v01010` against `v090f`, the groups
+marked below 0.95:
+
+- **`c01`'s `ref-*`, decode 0.30-0.66 and tokens/s 2.96-4.88**: Qwen3.8-27B
+  UD-Q8_K_XL, a model with a projector, served one request at a time until
+  0.9.1 whatever `--batch-size` said, and since then several together. Each
+  request writes slower (29.7 to 9.4 tokens/s at 16), the server three to
+  five times as much in all: the comparison reads decode first, and here
+  that reads a gain as a loss.
+- **Qwen3-235B Q4_K_M on eight GCDs, 0.93-0.95 in five groups** (`c09`'s
+  `load-235b`, `load-nommap-235b`, `load-together-235b`, `c16`'s `lo-235b`,
+  `lo-together-235b`; 36.6 to 34.1-34.4 tokens/s), and the decision points
+  of `c08` at 0.90-0.93: about 6% in one direction, which the second pass of
+  0.10.40 on the same days tells from noise.
+- **GLM-5.3-Flash at eight GCDs failed to load**, an engine fault: since
+  0.10.0 the placement across several GPUs measures each one's speed and
+  fills the fastest first, for cards of two makes in one machine; on eight
+  GCDs of 1,157-1,158 GB/s it gave 16:14:0:0:15:0:0:2 layers, four GCDs
+  empty, and the fifth asked 65,454 MiB of its 64 GB, the measure itself
+  having found that the split did not fit and loading it anyway. Fixed on
+  this branch: GPUs within a tenth of the fastest one's speed keep
+  llama.cpp's split by free memory (`measured_fit::same_speed`).
 
 25-10-2026, evening, `mtp-ab` on the twins, the first measurement of MTP on
 the MI250X with drafts (jobs 23140145 on `next25` and 23140146 on `next26`,
