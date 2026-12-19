@@ -885,7 +885,7 @@ def carry_missing_tensors(
     index_path = out / "model.safetensors.index.json"
     index = (json.loads(index_path.read_text(encoding="utf-8")) if index_path.is_file()
              else {"metadata": {}, "weight_map": dict(out_map)})
-    index["weight_map"].update({name: shard for name in missing})
+    index["weight_map"].update(dict.fromkeys(missing, shard))
     if "total_size" in index.get("metadata", {}):
         index["metadata"]["total_size"] += offset
     index_path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
