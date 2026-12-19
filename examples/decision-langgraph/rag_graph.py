@@ -118,7 +118,7 @@ class Index:
     def rank(self, question):
         """Every passage, as (index, cosine similarity), closest first."""
         query = unit(self.eullm.embed([self.query_instruction + question], self.model)[0])
-        scores = [sum(a * b for a, b in zip(query, v)) for v in self.vectors]
+        scores = [sum(a * b for a, b in zip(query, v, strict=True)) for v in self.vectors]
         return sorted(enumerate(scores), key=lambda s: -s[1])
 
 
