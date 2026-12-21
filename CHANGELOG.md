@@ -13,7 +13,10 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
-## Unreleased
+## 0.10.50 — 2026-12-21
+
+### Added
+- **The Model hub finds an account's own models first.** A search for one word that is an account's name (`domyn`, say) lists that account's GGUF repos before other people's copies and conversions, whatever the case typed. A repo with no GGUF file in it now says so and lists the GGUF conversions of it that Hugging Face links to the original (its model tree), or, where there are none, those found by its name; each opens like a search result.
 
 ### Changed
 - **llama.cpp b13119.** Qwen4 (`qwen4exp`): GGUFs with fused QKV projections, MTP drafts normalized as vLLM and SGLang do (more drafts kept, the same answer), control vectors, and decoding with a q8_0 KV cache that no longer slows down as the conversation grows. Vulkan decodes faster (each block dequantized once per row, Flash Attention split_k). Fixed upstream: argmax returning -1 on rows of only -inf on CUDA, an int32 overflow in detokenization, a jinja comparison that ignored its operator.
