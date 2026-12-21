@@ -3336,7 +3336,10 @@ async fn chat_with(
             filter_sequences: if oai_template.is_some() {
                 Vec::new()
             } else {
-                crate::inference::default_filters(mm_think)
+                crate::inference::keep_format_markers(
+                    crate::inference::default_filters(mm_think),
+                    mm_answer_format.is_some(),
+                )
             },
             grammar: None,
             cache_prompt: sp.cache_prompt,
@@ -3465,7 +3468,10 @@ async fn chat_with(
         filter_sequences: if oai_template.is_some() {
             Vec::new()
         } else {
-            crate::inference::default_filters(think)
+            crate::inference::keep_format_markers(
+                crate::inference::default_filters(think),
+                answer_format.is_some(),
+            )
         },
         grammar,
         raw: false,
@@ -4060,7 +4066,10 @@ async fn chat_completions_with(
         filter_sequences: if oai_template.is_some() {
             Vec::new()
         } else {
-            crate::inference::default_filters(think)
+            crate::inference::keep_format_markers(
+                crate::inference::default_filters(think),
+                answer_format.is_some(),
+            )
         },
         grammar,
         raw: false,

@@ -5123,6 +5123,10 @@ async fn interactive_chat(
                 .collect();
             cli_answer_format(&backend, &pairs, think_arg)
         };
+        let filter_sequences = inference::keep_format_markers(
+            inference::GenerateRequest::default().filter_sequences,
+            answer_format.is_some(),
+        );
         let mut reader = crate::api::thinking::AnswerReader::new(answer_format, &response_prefix);
         let mut answer_text = String::new();
         let mut printer = ReasoningPrinter::new();
@@ -5132,6 +5136,7 @@ async fn interactive_chat(
             max_tokens: max_tokens.min(max_reply_tokens),
             temperature,
             stop_sequences,
+            filter_sequences,
             // Starts the answer with the reasoning block the template
             // opened, so the history below can strip the block whole.
             response_prefix,

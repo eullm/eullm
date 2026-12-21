@@ -1446,6 +1446,26 @@ pub fn default_filters(think: bool) -> Vec<String> {
     out
 }
 
+/// Markers of [`DEFAULT_HARMONY_FILTERS`] that an [`AnswerFormat`] reads an
+/// answer by. GPT-OSS, Muse Glimmer and Muse Spark open every message with
+/// `<|message|>` (`<|start|>assistant to=self<|message|>…<|eom|>`), and
+/// llama.cpp's parsers for them match it: with it filtered out of the
+/// stream, Muse-Glimmer-1.5-30B's answers reached the browser chat empty
+/// and the terminal chat as one block, reasoning and markers included
+/// (21-12-2026).
+const FORMAT_MARKERS: &[&str] = &["<|message|>"];
+
+/// `filters` less the markers its answer is read by, when an
+/// [`AnswerFormat`] reads it (`read_in_format`): the parser has to see them,
+/// and leaves them out of what the client gets. Without a format they stay
+/// filtered, as stray markers no reader would take out.
+pub fn keep_format_markers(mut filters: Vec<String>, read_in_format: bool) -> Vec<String> {
+    if read_in_format {
+        filters.retain(|f| !FORMAT_MARKERS.contains(&f.as_str()));
+    }
+    filters
+}
+
 /// Request for text generation.
 #[derive(Debug, Clone)]
 pub struct GenerateRequest {
@@ -4286,6 +4306,27 @@ mod think_filter_tests {
         let f = default_filters(false);
         assert!(f.iter().any(|s| s == "</think>"));
         assert!(f.iter().any(|s| s == "<think>"));
+    }
+
+    #[test]
+    fn an_answer_read_in_its_format_keeps_the_markers_the_format_reads() {
+        for think in [true, false] {
+            let kept = keep_format_markers(default_filters(think), true);
+            assert!(!kept.iter().any(|s| s == "<|message|>"), "{kept:?}");
+            assert_eq!(kept.len(), default_filters(think).len() - 1);
+            assert!(kept.iter().any(|s| s == "<|image>"));
+            assert_eq!(think, !kept.iter().any(|s| s == "<think>"));
+        }
+    }
+
+    #[test]
+    fn without_a_format_every_marker_is_still_filtered() {
+        let filters = default_filters(true);
+        assert_eq!(keep_format_markers(filters.clone(), false), filters);
+        // Every marker kept for a format is one the filters would remove.
+        for marker in FORMAT_MARKERS {
+            assert!(DEFAULT_HARMONY_FILTERS.contains(marker), "{marker}");
+        }
     }
 
     // The Harmony filters exist independently of thinking and must survive
