@@ -922,7 +922,13 @@ JUPITER, named by its Slurm job id.
   learning rate (e1-g9-ch), each then four rounds of the g9prm-r6 mix.
   Slurm after the upgrade takes at most 128 queued jobs a user
   (QOSMaxSubmitJobPerUserLimit): a GRPO round with its evaluations is
-  eight jobs, so the last two rounds of g9ch wait for room in the queue. The jobs queued on the 26th (four lines, 162 jobs) are to be
+  eight jobs, so the last two rounds of g9ch wait for room in the queue.
+  At 21:00 nothing had started: the six jobs free of dependencies waited
+  for Priority, with no planned start, on a Booster of 5,345 nodes busy,
+  11 idle and some 400 drained or in maintenance after it. Not the
+  budget (no limit on the association, 238 node-hours left); our fair
+  share is 0.54, priority about 352,000. The GGUF of q27base was cut to a
+  one-hour limit to fit a gap. The jobs queued on the 26th (four lines, 162 jobs) are to be
   checked once the system is back.
 
   General abilities (GSM8K / ARC-E / ARC-C, 400 each; g9r-r2 353 / 361 /
