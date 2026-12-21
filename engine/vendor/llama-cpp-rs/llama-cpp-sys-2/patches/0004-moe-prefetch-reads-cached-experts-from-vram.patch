@@ -230,10 +230,10 @@ index b53542b6a..1e2398f0a 100644
  
      sched_params_cur = params;
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 4db0f23b5..41e8f98a1 100644
+index 59645f77c..7e23b7fd6 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -1756,6 +1756,29 @@ struct llama_moe_cache::impl {
+@@ -1760,6 +1760,29 @@ struct llama_moe_cache::impl {
          return n;
      }
  
@@ -263,7 +263,7 @@ index 4db0f23b5..41e8f98a1 100644
      bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
          const auto it = layer_of.find(src);
          if (it == layer_of.end()) {
-@@ -2063,3 +2086,7 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
+@@ -2067,3 +2090,7 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
      }
      return res;
  }
