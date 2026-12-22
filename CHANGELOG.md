@@ -13,7 +13,7 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
-## Unreleased
+## 0.10.60 — 2026-12-22
 
 ### Fixed
 - **The macOS binaries are back.** 0.10.50 came out without `eullm-macos-arm64` and `eullm-macos-x64`: a system header the MoE expert cache needs is no longer included on macOS since llama.cpp b13119, and the engine did not compile there. Nothing changes on Linux and Windows.
