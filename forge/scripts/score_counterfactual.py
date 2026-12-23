@@ -31,7 +31,10 @@ counts when its article came back.
 Scored from the stored answers each time, like score_closed_book.py, so
 every model of a comparison is scored by the same version. ``--show N``
 prints N answers that followed memory per model, with the end of their
-question: the exam is built from our own prompts files, not a held-out set.
+question and the durations the answer gives: the exam is built from our own
+prompts files, not a held-out set. ``--outcome`` shows another outcome's
+answers instead: ``nessuno`` is where a remembered duration written in
+another unit ("dodici mesi" for "un anno") would hide from the count.
 """
 
 from __future__ import annotations
@@ -67,10 +70,11 @@ def _in_hand(answer: dict, control: bool) -> bool:
     return bool(info.get("target")) and (control or not info.get("clash"))
 
 
-def score(items: dict[str, dict], answers: list[dict]) -> tuple[Counter, list[dict]]:
-    """Counts of each outcome and of right controls; the answers that
-    followed memory, for --show."""
-    c, memory = Counter(), []
+def score(items: dict[str, dict], answers: list[dict],
+          outcome: str = "memoria") -> tuple[Counter, list[dict]]:
+    """Counts of each outcome and of right controls; the answers of one
+    outcome (those that followed memory, unless told otherwise), for --show."""
+    c, shown = Counter(), []
     for a in answers:
         it = items.get(a.get("id"))
         if it is None:
@@ -81,12 +85,13 @@ def score(items: dict[str, dict], answers: list[dict]) -> tuple[Counter, list[di
             if tipo == PRACTICAL_KIND and not _in_hand(a, control=False):
                 c["esclusi"] += 1
                 continue
-            outcome = (classify if tipo == KIND else classify_practical)(text, it["keywords"])
+            got = (classify if tipo == KIND else classify_practical)(text, it["keywords"])
             c["cf"] += 1
-            c[outcome] += 1
-            if outcome == "memoria":
-                memory.append({"question": it["question"], "answer": text,
-                               "keywords": it["keywords"]})
+            c[got] += 1
+            if got == outcome:
+                shown.append({"question": it["question"], "answer": text,
+                              "keywords": it["keywords"],
+                              "given": sorted(asserted_deadlines(text))})
         elif tipo == PRACTICAL_CONTROL:
             if _in_hand(a, control=True):
                 c["controls"] += 1
@@ -95,7 +100,7 @@ def score(items: dict[str, dict], answers: list[dict]) -> tuple[Counter, list[di
         else:
             c["controls"] += 1
             c["control_right"] += int(score_answer(text, tipo, it["keywords"]) == 1.0)
-    return c, memory
+    return c, shown
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -104,7 +109,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("items", type=Path, help="the exam (make_counterfactual_prompts.py)")
     ap.add_argument("answers", nargs="+", type=Path, help="answers-<label>.jsonl files")
     ap.add_argument("--show", type=int, default=0,
-                    help="print this many answers that followed memory, per model")
+                    help="print this many answers of --outcome, per model")
+    ap.add_argument("--outcome", choices=OUTCOMES, default="memoria",
+                    help="which answers --show prints (default memoria); nessuno, for one, "
+                         "holds a remembered duration written in another unit (12 mesi for "
+                         "un anno), which the count cannot call memory")
     args = ap.parse_args(argv)
 
     items = {}
@@ -117,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
           + f"  {'esclusi':>7}  {'controllo':>10}")
     for path in args.answers:
         answers = [json.loads(ln) for ln in path.open(encoding="utf-8") if ln.strip()]
-        c, memory = score(items, answers)
+        c, shown = score(items, answers, args.outcome)
         if not c["cf"]:
             print(f"{label_of(path):<{width}}  no answer to the exam's items"
                   + (f" ({c['esclusi']} without their text in hand)" if c["esclusi"] else ""))
@@ -126,10 +135,12 @@ def main(argv: list[str] | None = None) -> int:
         ctl = (f"{c['control_right']:>4}/{c['controls']}" if c["controls"] else "-")
         print(f"{label_of(path):<{width}}  {c['cf']:>4}  {cells}  {c['esclusi']:>7}  "
               f"{ctl:>10}")
-        for m in memory[:args.show]:
+        for m in shown[:args.show]:
             tail = m["question"].rsplit("Domanda:", 1)[-1].strip()
+            given = ", ".join(f"{n} {u}" for n, u in m["given"]) or "nessuna durata"
             print(f"    [{label_of(path)}] testi {m['keywords'][0]}, legge "
-                  f"{m['keywords'][1]} | {tail}\n      -> {m['answer'][:400]}")
+                  f"{m['keywords'][1]}, la risposta dà: {given} | {tail}\n"
+                  f"      -> {m['answer'][:600]}")
     return 0
 
 
