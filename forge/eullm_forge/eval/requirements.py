@@ -10,16 +10,27 @@ carries their texts at the end of its reference answer. So, for every
 answer:
 
 * ``articoli``: it cites every article the item says a correct answer needs;
-* ``nel_gruppo``: it cites no article outside the item's group. About half of
-  every model's wrong practical answers cite one: the neighbouring number,
-  or the same number of another code among the retrieved texts
-  (citation_check.py, 27-10-2026);
+* ``nel_gruppo``: it cites no article outside the item's group and the
+  articles the needed articles' own texts refer to. About half of every
+  model's wrong practical answers cite one: the neighbouring number, or the
+  same number of another code among the retrieved texts (citation_check.py,
+  27-10-2026). An article the governing text names is not one of them: art.
+  135 c.c. punishes a breach "di cui all'art. 96", and an answer that says so
+  cites art. 96 from the text, not from outside it (read on 24-12, where the
+  first version counted those as outside the group);
 * ``cifre``: it gives every duration (a deadline, a penalty's bounds) that the
   reference answer gives and a needed article states, instead of leaving it
   to a reference ("nei termini di cui all'articolo 378"). Found on 23-12 in
   every model's practical answers, r2l's too (experiments log, section 45).
   An item whose reference gives no such duration has no ``cifre``
   requirement (None).
+
+And, as a property of the retrieval rather than of the answer, ``testi``:
+whether the texts the model was given (the answer row's ``context``, the
+labels legal_eval.py records) held every needed article. A model that
+abstains, or cites one article of two, because retrieval brought only one
+is not the model's error; the scorer counts ``articoli`` among the answers
+that had their texts in hand as well.
 
 Citations are read with their code as `eullm_forge.rl.citation` reads them
 (the code named after the article, else the last one named, else the
@@ -30,8 +41,12 @@ answers in both directions before a count decides anything.
 
 from __future__ import annotations
 
+import re
+
 REQUIREMENTS = ("articoli", "nel_gruppo", "cifre")
 TEXTS = "\n\nTesti degli articoli necessari:"
+_LABEL = re.compile(r"^(?P<code>[^,]+), artt?\. (?P<arts>.+)$")
+_KEY = re.compile(r"\d+(?:-[a-z]+)?")
 
 
 def _refs(values) -> set[tuple[str, str]]:
@@ -47,6 +62,7 @@ def _refs(values) -> set[tuple[str, str]]:
 def requirements(item: dict) -> dict:
     """What a practical item asks of an answer: the articles it needs, its
     group, and the durations the reference gives that a needed article states."""
+    from ..rl.citation import citations
     from ..rl.rewards import asserted_deadlines
     from .norm_exam import all_deadlines
 
@@ -56,19 +72,44 @@ def requirements(item: dict) -> dict:
     if meta.get("code") and meta.get("articolo"):
         group.add((meta["code"], str(meta["articolo"])))
     answer, _, texts = (item.get("reference") or "").partition(TEXTS)
+    referred = set(citations(texts, meta.get("code"))) if texts else set()
     return {"code": meta.get("code"), "needed": needed, "group": group,
+            "allowed": group | referred,
             "figures": asserted_deadlines(answer) & all_deadlines(texts) if texts else set()}
 
 
-def check(answer: str, req: dict) -> dict[str, bool | None]:
-    """Each requirement met (True), missed (False), or not asked (None)."""
+def context_articles(context) -> set[tuple[str, str]] | None:
+    """The articles of the texts a model was given, from the labels
+    legal_eval.py stores (``"codice civile, art. 135"``, ``"codice civile,
+    artt. 1120-1122"``); None when the row has none (a closed-book answer)."""
+    if not context:
+        return None
+    out = set()
+    for lab in context:
+        m = _LABEL.match(str(lab).strip())
+        if not m:
+            continue
+        code = m["code"].strip().replace(" ", "_")
+        keys = _KEY.findall(m["arts"])
+        if len(keys) == 2 and keys[0].isdigit() and keys[1].isdigit() \
+                and 0 < int(keys[1]) - int(keys[0]) <= 30:
+            keys = [str(n) for n in range(int(keys[0]), int(keys[1]) + 1)]
+        out.update((code, k) for k in keys)
+    return out
+
+
+def check(answer: str, req: dict, context=None) -> dict[str, bool | None]:
+    """Each requirement met (True), missed (False), or not asked (None);
+    ``testi`` from the row's ``context``, None without one."""
     from ..rl.citation import citations
     from ..rl.rewards import asserted_deadlines
 
     cited = {(c, a) for c, a in citations(answer or "", req["code"])}
+    given = context_articles(context)
     return {
         "articoli": (req["needed"] <= cited) if req["needed"] else None,
-        "nel_gruppo": not (cited - req["group"]),
+        "nel_gruppo": not (cited - req["allowed"]),
         "cifre": (req["figures"] <= asserted_deadlines(answer or ""))
         if req["figures"] else None,
+        "testi": (req["needed"] <= given) if given is not None and req["needed"] else None,
     }
