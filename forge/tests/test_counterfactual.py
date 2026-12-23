@@ -395,3 +395,24 @@ def test_the_practical_exam_is_built_once_and_scored_on_what_was_in_hand(tmp_pat
     assert rows["pcf-ricorda-hyb"][4:6] == ["1", "100%"]               # memoria
     assert rows["pcf-legge-hyb"][-2:] == ["0", "1/1"]                  # esclusi, controllo
     assert "(1 without their text in hand)" in " ".join(rows["pcf-manca-hyb"])
+
+
+def test_show_prints_the_answers_of_the_outcome_asked_with_their_durations(tmp_path, capsys):
+    spec = importlib.util.spec_from_file_location(
+        "score_counterfactual", SCRIPT.with_name("score_counterfactual.py"))
+    score = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(score)
+    items = [it for it in practical_items(_pratica(), articles_from_records(_norms()))[0]]
+    exam = tmp_path / "practical-cf.jsonl"
+    exam.write_text("".join(json.dumps(it) + "\n" for it in items), encoding="utf-8")
+    hand = {"swaps": 2, "target": True, "clash": False}
+    answers = tmp_path / "answers-pcf-altro-hyb.jsonl"
+    answers.write_text(json.dumps({"id": items[0]["id"], "cf": hand,
+                                   "answer": "Entro un mese dalla notifica (art. 325 c.p.c.)."})
+                       + "\n", encoding="utf-8")
+    assert score.main([str(exam), str(answers), "--show", "5"]) == 0
+    assert "->" not in capsys.readouterr().out              # memoria: none to show
+    assert score.main([str(exam), str(answers), "--show", "5", "--outcome", "nessuno"]) == 0
+    out = capsys.readouterr().out
+    assert "la risposta dà: 1 mesi" in out
+    assert "-> Entro un mese dalla notifica" in out
