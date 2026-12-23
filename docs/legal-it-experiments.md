@@ -2424,3 +2424,60 @@ counterfactual exam and the knowledge probe. Every job that ran ended
 COMPLETED. The practical exam with one duration changed waited for the pull
 and was queued on 23-12, with the 14B's two rounds added to it. The rounds'
 numbers are read in the next section.
+
+## 45. 2026-12-23: a GRPO round after the OPD teaches nothing; the CPT 14B against the candidate
+
+**The counterfactual rounds** (section 44) hardly moved their starts. P7
+gives the models after the OPD no signal any more:
+* `cpt-r2l-k10-opd200-cf`: 750 steps; at the end reward 1.000, every group
+  of eight answers alike, KL 0.0012 from the start.
+* `cpt-r2l-k10-opd200-cfs1`: stopped by `RunGuard` at step 323, twenty steps
+  in a row with every group alike; KL 0.0008.
+* `cpt-m14-k10-opd200-cf`: 750 steps, reward 1.000, every group alike, KL
+  0.0022.
+* `cpt-m14-k10-opd200-cfs1`: 750 steps, reward 0.938 at the end, half the
+  groups alike, KL 0.0009.
+
+| model | probe | norm | devbig hyb | hybnn | practical | traps |
+|---|---:|---:|---:|---:|---:|---:|
+| CPT 8B + OPD 200 (the start) | 74 | 66 | 441 | 435 | 80 | 10 |
+| + GRPO round (`-cf`) | 74 | 67 | 447 | 447 | 75 | 4 |
+| same, seed 1 (`-cfs1`) | 74 | 65 | 443 | 442 | 78 | 7 |
+| CPT 14B + OPD 200 (the start) | 74 | 66 | 441 | 442 | 88 | 13 |
+| + GRPO round (`-cf`) | 75 | 65 | 444 | 445 | 87 | 13 |
+| same, seed 1 (`-cfs1`) | 73 | 65 | 448 | 447 | 82 | 12 |
+
+The rounds differ from their starts by what two seeds of one recipe differ
+(the CPT 8B's OPD: 80 and 69 on the practical exam, 10 and 2 traps). The
+deadline counterfactual exam gave 37 of 37 from the texts for every round,
+as for their starts, and 37 of 37 controls. **Closed: a GRPO round on P7
+after the OPD.** Any further reinforcement learning on these models needs
+prompts they do not already answer right, such as practical questions with
+an answer a program can check.
+
+**The 14B's other lanes** (the plan of 15-12, section 42):
+
+| | devbig hyb | hybnn | practical | traps |
+|---|---:|---:|---:|---:|
+| CPT 14B + OPD 200, seeds 0 and 1 | 441, 449 | 442, 451 | 88, 85 | 13, 9 |
+| + absent-article prompts (`opd200nx`), seeds 0 and 1 | 440, 448 | 439, 446 | 82, 80 | 5, 7 |
+| GRPO round then OPD (`g1-opd200`), seeds 0 and 1 | 440, 442 | 441, 442 | 80, 81 | 9, 7 |
+| GRPO round alone (`cpt-m14-k10-g1`) | 433 | 434 | 66 | 5 |
+
+Both fixes cost the 14B five to eight points on the practical exam and some
+traps, on both seeds. The 14B keeps the plain recipe: CPT, then 200 steps of
+OPD toward r2l.
+
+**The CPT 14B against the 8B candidate** (`compare_graded.py`, baseline
+`r2l-k850-g1-opd200`; only the 14B right : only the candidate right):
+
+| | practical | devbig hyb | devbig hybnn | traps |
+|---|---|---|---|---|
+| seed 0 | 16:10, p = 0.33 | 6:16, p = 0.052 (lenient 3:6, p = 0.51) | 14:16, p = 0.86 | 6:4, p = 0.75 |
+| seed 1 | 13:10, p = 0.68 | 7:9, p = 0.80 | 14:7, p = 0.19 (lenient 11:2, p = 0.022) | 3:5, p = 0.73 |
+
+No difference is shown on any exam, for either seed. On deadlines and absent
+articles, scored without the judge, the two are level (0:1 of 190). The 14B
+holds half as much again of the statutes (probe 74 against the candidate's
+50), and that does not make it better on the development exams with the
+texts in hand. Answers not read yet: nothing is decided on these numbers.
