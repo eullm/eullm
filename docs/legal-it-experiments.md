@@ -2481,3 +2481,46 @@ articles, scored without the judge, the two are level (0:1 of 190). The 14B
 holds half as much again of the statutes (probe 74 against the candidate's
 50), and that does not make it better on the development exams with the
 texts in hand. Answers not read yet: nothing is decided on these numbers.
+
+**The practical exam with one duration changed** (section 44,
+`plans/2026-12-16-pcf.sh`, run on 23-12): of the 145 development items, 46
+have a duration that can be changed (30 in days, 10 in years, 6 in months),
+99 have none. 11 are left out (retrieval did not bring the governing article
+back with the duration, or the texts also stated the other value), so 35 are
+scored, with 40 controls:
+
+| | from the texts | from memory | another duration or none | controls right |
+|---|---:|---:|---:|---:|
+| CPT 14B, all eight lanes | 77-89% | 0 | 9-20% | 33-37/40 |
+| CPT 8B, the OPD and its rounds | 69-77% | 0 | 17-20% | 30-33/40 |
+| the 8B candidate | 77% | 0 | 20% | 31/40 |
+| r2l | 83% | 0 | 11% | 35/40 |
+
+**No model gives the remembered duration**, not even the ones that hold the
+most statutes. Before the zero was believed, every answer counted under
+"another duration or none" was read for the 14B's two seeds and the 8B
+candidate (18 answers, `score_counterfactual.py --show 7 --outcome
+nessuno`): a remembered duration written in another unit would have been
+counted there. None is. Most cite the governing article and leave the
+duration out ("soggetta alla decadenza ... stabilite dall'art. 1495", "nei
+termini di cui all'articolo 378"). Two items changed a duration the question
+does not ask about: art. 380-bis c.p.c., where the question names the forty
+days and the answers give them; art. 73 c.cons., where the answer gives the
+year and fourteen days that apply when no information was given. **Closed:
+training the reading of figures against memory.** Durations are not where
+the losses of sections 32 and 38 come from; those were the choice of the
+article or the comma, and provisions left out. What the practical answers do
+miss, at every size and in r2l too, is the figure itself, left to a
+reference.
+
+**The reasoning SFT on the 8B, dropped.** The packaging of `rs-r2l` and
+`rs-cpt-r2l` (submitted on 09-12, before Leonardo's job numbers were reset)
+waited from then on with the reason `Reservation`, no reservation of its own
+and no dependency, and the 25 exams, judges and probes behind it with it.
+The 27 jobs were cancelled on 23-12 and not queued again: the same SFT on
+the CPT 14B (`rs-cpt-m14`, section 42) lost on every exam (devbig 399,
+practical 78, traps 3).
+
+**Queued on 23-12** (`plans/2026-12-23-heldout14.sh`): the held-out exams of
+the CPT 14B after its OPD, both seeds: the 233 statute questions with the
+note and without it, and the 70 practical ones.
