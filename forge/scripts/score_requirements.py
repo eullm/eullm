@@ -12,6 +12,9 @@ the item's group (``nel_gruppo``), and the durations the reference gives
 stated in the answer instead of left to a reference (``cifre``). One row per
 answers file: how many answers meet each requirement, of those it applies
 to, and ``tutti``, the answers that meet every requirement that applies.
+Then two columns of the retrieval, not the answer: ``testi``, the answers
+whose texts held every needed article, and ``art_testi``, ``articoli``
+among those alone.
 
 With ``--baseline``, per requirement, the items only the model meets and
 those only the baseline meets, and the exact McNemar p-value (as
@@ -37,7 +40,7 @@ from eullm_forge.eval.requirements import REQUIREMENTS, check, requirements  # n
 from eullm_forge.rl.citation import citations  # noqa: E402
 from eullm_forge.rl.rewards import asserted_deadlines  # noqa: E402
 
-COLUMNS = (*REQUIREMENTS, "tutti")
+COLUMNS = (*REQUIREMENTS, "tutti", "testi", "art_testi")
 
 
 def _held_out(path: Path) -> bool:
@@ -55,8 +58,14 @@ def score(items: dict[str, dict], path: Path) -> dict[str, dict[str, bool]]:
         it = items.get(row.get("id"))
         if it is None:
             continue
-        met = {k: v for k, v in check(row.get("answer") or "", it["req"]).items() if v is not None}
+        got = check(row.get("answer") or "", it["req"], row.get("context"),
+                    row.get("given_articles"))
+        met = {k: v for k, v in got.items() if v is not None and k in REQUIREMENTS}
         met["tutti"] = all(met.values())
+        if got["testi"] is not None:
+            met["testi"] = got["testi"]
+            if got["testi"] and got["articoli"] is not None:
+                met["art_testi"] = got["articoli"]
         out[row["id"]] = met | {"_answer": row.get("answer") or ""}
     return out
 
@@ -116,7 +125,8 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 shown += 1
                 req = items[iid]["req"]
-                ask = {"articoli": sorted(req["needed"]), "nel_gruppo": sorted(req["group"]),
+                ask = {"articoli": sorted(req["needed"]), "art_testi": sorted(req["needed"]),
+                       "testi": sorted(req["needed"]), "nel_gruppo": sorted(req["allowed"]),
                        "cifre": sorted(req["figures"])}.get(a.requirement, "")
                 cited = sorted((c or "?", n) for c, n in citations(r["_answer"], req["code"]))
                 print(f"\n    [{label}] {iid} missed {a.requirement}: asked {ask}; cited {cited}; "

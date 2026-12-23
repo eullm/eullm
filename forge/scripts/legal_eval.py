@@ -469,7 +469,7 @@ def main() -> int:
         gate = ContextGate(args.gate, args.gate_threshold)
         print(f"[eval] context gate {args.gate}, threshold {gate.threshold:.3f}, "
               f"mode {args.gate_mode}", flush=True)
-    contexts, in_hand, prompts, gate_p, cf_info = {}, {}, [], {}, {}
+    contexts, in_hand, prompts, gate_p, cf_info, given = {}, {}, [], {}, {}, {}
     for it in items:
         content = it.question
         if index:
@@ -491,6 +491,11 @@ def main() -> int:
             # the index knows a continuation chunk by identity: the records it
             # returned, not their changed copies
             in_hand[it.id] = articles_in_hand(index, retrieved)
+            # the articles whose texts were given, continuation chunks by the
+            # article they continue (score_requirements.py, the column testi;
+            # the labels in context name only the code for those)
+            given[it.id] = sorted({f"{r.get('code')}:{a}" for r in retrieved
+                                   for a in index.articles_of(r)})
             content = open_book_prompt(it.question, found, note=note)
         prompts.append(chat_prompt(tok, content, think=args.think, system=system))
     if cf_info:
@@ -608,6 +613,8 @@ def main() -> int:
                                     **({"gate": round(gate_p[it.id], 4)}
                                        if it.id in gate_p else {}),
                                     "unsourced_articles": unsourced[it.id],
+                                    **({"given_articles": given[it.id]}
+                                       if it.id in given else {}),
                                     "absent": args.absent,
                                     **({"cf": cf_info[it.id]} if it.id in cf_info else {}),
                                     **({"reasoning": reasonings[it.id]} if args.think else {})},
