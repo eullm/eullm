@@ -17,9 +17,14 @@
 #
 #   r2l, the 8B candidate, the CPT 8B and 14B after their OPD (two seeds
 #   each), the 14B's OPD on the absent-article prompts (nx, two seeds), the
-#   14B's GRPO round then OPD (g1, two seeds) and the 8B's GRPO round after
-#   its OPD (the morning's cf rounds, two seeds), the last two behind their
-#   packaging when it has not ended. The 14B's cf rounds are held.
+#   14B's GRPO round then OPD (g1, two seeds) and the GRPO round after the
+#   OPD of the 8B and of the 14B (the morning's cf rounds, two seeds each),
+#   the last ones behind their packaging when it has not ended.
+#
+# 23 December: the plan waited a week for the login nodes (closed from the
+# 16th at 20:21). The hold of the 14B's cf rounds had not been given before
+# the closure, so both trained to the end and were packaged and examined:
+# they sit this exam too.
 #
 # Scored by score_counterfactual.py, and the answers that followed memory
 # are read before anything is decided from the counts.
@@ -49,6 +54,8 @@ for n in cpt-r2l-k10-opd200-cf cpt-r2l-k10-opd200-cfs1; do pcf_exam "$n" "$R" "$
 for n in cpt-m14-k10-opd200 cpt-m14-k10-opd200s1 cpt-m14-k10-opd200nx cpt-m14-k10-opd200nxs1; do
     pcf_exam "$n" "$T14"
 done
-for n in cpt-m14-k10-g1-opd200 cpt-m14-k10-g1-opd200s1; do pcf_exam "$n" "$T14" "$(pkg_id "$n")"; done
+for n in cpt-m14-k10-g1-opd200 cpt-m14-k10-g1-opd200s1 cpt-m14-k10-opd200-cf cpt-m14-k10-opd200-cfs1; do
+    pcf_exam "$n" "$T14" "$(pkg_id "$n")"
+done
 
 sleep 5; squeue --me -h -o "%j %T" | grep "exam-pcf-" | sort | uniq -c
