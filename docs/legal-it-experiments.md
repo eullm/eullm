@@ -2414,3 +2414,13 @@ the PI's go-ahead), to be released if the 8B's show a gain.
   seeds each), the 14B's nx and g1 lanes and the 8B's two GRPO rounds after
   the OPD, one GPU each. Durations only: amounts and fractions are not
   changed yet.
+
+**23-12: what the week without logins did.** Leonardo's login nodes were
+closed from 16-12 at 20:21 until 23-12 at the latest
+(`docs/cineca/fastlane-infrastruttura.md`). The hold of the 14B's two rounds
+had not been given before the closure, so both trained to the end (six more
+links each after 20:00), were packaged, and sat their round exams, the
+counterfactual exam and the knowledge probe. Every job that ran ended
+COMPLETED. The practical exam with one duration changed waited for the pull
+and was queued on 23-12, with the 14B's two rounds added to it. The rounds'
+numbers are read in the next section.

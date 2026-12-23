@@ -258,6 +258,18 @@ scritto lo stesso pomeriggio) e, se non era già stato dato, il blocco degli
 anelli in attesa dei due giri 14B del giro controfattuale, che senza il
 blocco vanno avanti fino alla fine.
 
+**23 dicembre, di nuovo dentro.** I login erano di nuovo aperti il 23/12
+(l'ora dell'avviso di riapertura su HPC-News è da scrivere qui). Quello che
+la settimana ha fatto da sola, da `sacct` dal 16/12 alle 20:00: tutti i job
+partiti sono finiti COMPLETED, nessuno è morto per la chiusura. Il blocco dei
+giri 14B non era stato dato, quindi i due giri controfattuali del 14B sono
+arrivati in fondo (sei anelli ciascuno dopo le 20:00), con il loro
+pacchetto, gli esami, l'esame controfattuale e la sonda della conoscenza. Lo
+stesso giorno: il `git pull` della settimana prima e l'esame pratico
+controfattuale. Alla riapertura 27 job aspettavano in coda e nessuno girava,
+con zero ore GPU nelle 24 ore prima (`status.sh`), e l'allocazione era al 21%
+al giorno 52 di 93.
+
 ## Cosa ci è costato
 
 Da tenere aggiornato con `sacct` e con le serie sopra:
@@ -265,8 +277,9 @@ Da tenere aggiornato con `sacct` e con le serie sopra:
   misurata; i job morti quel giorno avevano errori nostri, cioè le catene
   A1 e il file sbagliato dell'esame di Flash-Next);
 * ore di lavoro ferme per il fermo del 4/11: dal pomeriggio alle 18 circa;
-* login chiusi per la vulnerabilità del 16/12: dalle 20:21 alla riapertura
-  (da scrivere quando HPC-News la annuncia); i job hanno continuato a girare;
+* login chiusi per la vulnerabilità del 16/12: dalle 20:21 a non oltre il
+  23/12 (l'ora della riapertura su HPC-News è da scrivere); i job hanno
+  continuato a girare e nessuno è morto per la chiusura;
 * attese in coda per forma di job: dai rapporti delle prove e da
   `queue-stats`;
 * dal 1/12, i pacchetti finiti su una GPU perché la coda seriale era piena
