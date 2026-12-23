@@ -121,6 +121,45 @@ pcf_exam() {  # name tok [after] [gguf]
         "$L/sbatch_norm_exam.slurm")"
 }
 
+# the held-out exams of a candidate, asked once and read as totals only: the
+# statute exam (make_norm_exam.py's norm-exam.jsonl, 233 questions) with the
+# note and without it, into norm-exam-answers, the directory whose answers
+# compare_graded.py refuses to print; and the practical held-out
+# (practical-heldout.jsonl, 70 questions). Each is asked as the round exams
+# ask the development sets (BM25 with the embedder and the reranker, the GGUF
+# through llama-server) and graded by its own judge with rubric v3, quietly:
+# the item ids name the articles asked. <tok> as for cf_exam.
+HX=$E/norm-exam.jsonl
+HO=$E/norm-exam-answers
+PHX=$E/practical-heldout.jsonl
+PHO=$E/practical-heldout-answers
+heldout_exam() {  # name tok
+    local n=$1 tok=$2 g=$G/$1/gguf/$1-q4_k_m.gguf t=01:00:00 size spec kind items out tag args a jn j
+    [ -s "$g" ] || { echo "!! heldout-$n: no GGUF at $g" >&2; return 1; }
+    [ -e "$tok/config.json" ] || { echo "!! heldout-$n: no tokenizer at $tok" >&2; return 1; }
+    size=$(du -sLk --apparent-size "$tok" 2>/dev/null | cut -f1)
+    [ "${size:-0}" -lt 20000000 ] || t=02:00:00
+    for spec in "statute|$HX|$HO|hyb|" "statute|$HX|$HO|hybnn|--no-note" "practical|$PHX|$PHO|hyb|"; do
+        IFS="|" read -r kind items out tag args <<< "$spec"
+        [ -s "$items" ] || { echo "!! heldout-$n: no exam at $items" >&2; return 1; }
+        a=$out/answers-$n-q4-$tag.jsonl
+        jn=eullm-heldout-$kind-$tag-$n
+        if [ -s "$a" ] && [ "$(grep -c . "$a")" -ge "$(grep -c . "$items")" ]; then
+            echo "$jn: answered already"; continue
+        fi
+        if queued "$jn"; then echo "$jn: queued already"; continue; fi
+        mkdir -p "$out"
+        j=$(EXAM_ITEMS=$items EXAM_OUT=$out EXAM_MODELS="$n-q4=$tok" EXAM_GGUF="$n-q4=$g" \
+            EXAM_NORMS="$WORK/norms/legislazione_*.chunks.jsonl" EXAM_OPEN_ONLY=1 EXAM_OPEN_TAG=$tag \
+            EXAM_OPEN_ARGS="$args" EXAM_EMBEDDER=Qwen/Qwen3-Embedding-0.6B \
+            EXAM_RERANKER=Qwen/Qwen3-Reranker-0.6B \
+            sbatch --parsable -t "$t" -J "$jn" "$L/sbatch_norm_exam.slurm") || return 1
+        echo "$jn: job $j, judge $(sbatch --parsable -t 00:40:00 -d "afterany:$j" \
+            --export="ALL,JUDGE_DIR=$out,JUDGE_QUIET=1,JUDGE_GLOB=answers-$n-q4-$tag.jsonl,JUDGE_ARGS=--rubric v3" \
+            "$L/sbatch_judge.slurm")"
+    done
+}
+
 # a round whose packaging ended without a GGUF and has nothing queued any more
 # (its start was missing, its training failed) is moved aside so that the
 # functions below submit it again: on 2026-12-03 r2l-k1150 fell behind a
