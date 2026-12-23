@@ -64,16 +64,28 @@ def test_a_requirement_the_item_does_not_ask_is_none():
 
 
 def test_the_texts_given_are_read_from_the_context_labels():
-    assert context_articles(["codice civile, artt. 1120-1122", "codice civile, art. 1136"]) == {
+    assert context_articles(["codice civile, artt. 1120-1122", "codice civile, art. 1136"]) == ({
         ("codice_civile", "1120"), ("codice_civile", "1121"), ("codice_civile", "1122"),
-        ("codice_civile", "1136")}
-    assert context_articles(["codice procedura civile, artt. 360-360-bis"]) == {
-        (CPC, "360"), (CPC, "360-bis")}
-    assert context_articles([]) is None and context_articles(None) is None
+        ("codice_civile", "1136")}, False)
+    assert context_articles(["codice procedura civile, artt. 360-360-bis"]) == (
+        {(CPC, "360"), (CPC, "360-bis")}, False)
+    # a continuation chunk is labelled with its code alone; a note is no text
+    assert context_articles(["codice civile", "Nella raccolta normativa non è presente "
+                             "l'art. 3434."]) == (set(), True)
+    assert context_articles([]) == (set(), False)
+    assert context_articles(None) is None
     req = requirements(_item())
     answer = "Entro trenta giorni (art. 325 c.p.c.)."
     assert check(answer, req, ["codice procedura civile, art. 325"])["testi"] is True
     assert check(answer, req, ["codice procedura civile, art. 326"])["testi"] is False
+    # retrieval found nothing: missed; a chunk whose article is not said: unknown
+    assert check(answer, req, [])["testi"] is False
+    assert check(answer, req, ["codice procedura civile, art. 326",
+                               "codice procedura civile"])["testi"] is None
+    # the articles legal_eval.py records since 24-12 come first
+    assert check(answer, req, ["codice procedura civile"],
+                 [f"{CPC}:325", f"{CPC}:326"])["testi"] is True
+    assert check(answer, req, None, [f"{CPC}:326"])["testi"] is False
 
 
 def _load():

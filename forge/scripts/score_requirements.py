@@ -58,7 +58,8 @@ def score(items: dict[str, dict], path: Path) -> dict[str, dict[str, bool]]:
         it = items.get(row.get("id"))
         if it is None:
             continue
-        got = check(row.get("answer") or "", it["req"], row.get("context"))
+        got = check(row.get("answer") or "", it["req"], row.get("context"),
+                    row.get("given_articles"))
         met = {k: v for k, v in got.items() if v is not None and k in REQUIREMENTS}
         met["tutti"] = all(met.values())
         if got["testi"] is not None:

@@ -26,11 +26,17 @@ answer:
   requirement (None).
 
 And, as a property of the retrieval rather than of the answer, ``testi``:
-whether the texts the model was given (the answer row's ``context``, the
-labels legal_eval.py records) held every needed article. A model that
-abstains, or cites one article of two, because retrieval brought only one
-is not the model's error; the scorer counts ``articoli`` among the answers
-that had their texts in hand as well.
+whether the texts the model was given held every needed article. A model
+that abstains, or cites one article of two, because retrieval brought only
+one is not the model's error; the scorer counts ``articoli`` among the
+answers that had their texts in hand as well. Since 24-12 legal_eval.py
+records the articles given (``given_articles``, a continuation chunk under
+the article it continues); for older answers they are read from the labels
+in ``context``, where a continuation chunk is labelled with its code alone:
+then an article not found among the labels may still have been given, and
+``testi`` is unknown (None) rather than missed. An open-book answer whose
+retrieval found nothing (``context`` an empty list) missed it; a closed-book
+one (no ``context``) has no ``testi``.
 
 Citations are read with their code as `eullm_forge.rl.citation` reads them
 (the code named after the article, else the last one named, else the
@@ -46,6 +52,7 @@ import re
 REQUIREMENTS = ("articoli", "nel_gruppo", "cifre")
 TEXTS = "\n\nTesti degli articoli necessari:"
 _LABEL = re.compile(r"^(?P<code>[^,]+), artt?\. (?P<arts>.+)$")
+_CODE_ONLY = re.compile(r"^[a-z' ]+$")
 _KEY = re.compile(r"\d+(?:-[a-z]+)?")
 
 
@@ -78,16 +85,19 @@ def requirements(item: dict) -> dict:
             "figures": asserted_deadlines(answer) & all_deadlines(texts) if texts else set()}
 
 
-def context_articles(context) -> set[tuple[str, str]] | None:
+def context_articles(context) -> tuple[set[tuple[str, str]], bool] | None:
     """The articles of the texts a model was given, from the labels
     legal_eval.py stores (``"codice civile, art. 135"``, ``"codice civile,
-    artt. 1120-1122"``); None when the row has none (a closed-book answer)."""
-    if not context:
+    artt. 1120-1122"``), and whether some text was labelled with its code
+    alone (a continuation chunk, whose article the label does not say); None
+    when the row has no context (a closed-book answer)."""
+    if context is None:
         return None
-    out = set()
+    out, partial = set(), False
     for lab in context:
         m = _LABEL.match(str(lab).strip())
         if not m:
+            partial = partial or bool(_CODE_ONLY.match(str(lab).strip()))
             continue
         code = m["code"].strip().replace(" ", "_")
         keys = _KEY.findall(m["arts"])
@@ -95,21 +105,31 @@ def context_articles(context) -> set[tuple[str, str]] | None:
                 and 0 < int(keys[1]) - int(keys[0]) <= 30:
             keys = [str(n) for n in range(int(keys[0]), int(keys[1]) + 1)]
         out.update((code, k) for k in keys)
-    return out
+    return out, partial
 
 
-def check(answer: str, req: dict, context=None) -> dict[str, bool | None]:
-    """Each requirement met (True), missed (False), or not asked (None);
-    ``testi`` from the row's ``context``, None without one."""
+def check(answer: str, req: dict, context=None, given=None) -> dict[str, bool | None]:
+    """Each requirement met (True), missed (False), or not asked (None).
+
+    ``testi`` from ``given`` (the row's ``given_articles``, "code:article")
+    when there is one, else from its ``context`` labels; None for a
+    closed-book answer, and when a label without an article leaves it open.
+    """
     from ..rl.citation import citations
     from ..rl.rewards import asserted_deadlines
 
     cited = {(c, a) for c, a in citations(answer or "", req["code"])}
-    given = context_articles(context)
+    testi = None
+    if req["needed"]:
+        if given is not None:
+            testi = req["needed"] <= _refs(given)
+        elif (read := context_articles(context)) is not None:
+            arts, partial = read
+            testi = True if req["needed"] <= arts else (None if partial else False)
     return {
         "articoli": (req["needed"] <= cited) if req["needed"] else None,
         "nel_gruppo": not (cited - req["allowed"]),
         "cifre": (req["figures"] <= asserted_deadlines(answer or ""))
         if req["figures"] else None,
-        "testi": (req["needed"] <= given) if given is not None and req["needed"] else None,
+        "testi": testi,
     }
