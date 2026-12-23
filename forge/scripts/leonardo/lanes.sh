@@ -134,7 +134,7 @@ HO=$E/norm-exam-answers
 PHX=$E/practical-heldout.jsonl
 PHO=$E/practical-heldout-answers
 heldout_exam() {  # name tok
-    local n=$1 tok=$2 g=$G/$1/gguf/$1-q4_k_m.gguf t=01:00:00 size spec kind items out tag args a jn j
+    local n=$1 tok=$2 g=$G/$1/gguf/$1-q4_k_m.gguf t=01:00:00 size spec kind items out tag args a jn jj j
     [ -s "$g" ] || { echo "!! heldout-$n: no GGUF at $g" >&2; return 1; }
     [ -e "$tok/config.json" ] || { echo "!! heldout-$n: no tokenizer at $tok" >&2; return 1; }
     size=$(du -sLk --apparent-size "$tok" 2>/dev/null | cut -f1)
@@ -144,8 +144,19 @@ heldout_exam() {  # name tok
         [ -s "$items" ] || { echo "!! heldout-$n: no exam at $items" >&2; return 1; }
         a=$out/answers-$n-q4-$tag.jsonl
         jn=eullm-heldout-$kind-$tag-$n
+        jj=eullm-judge-heldout-$kind-$tag-$n
         if [ -s "$a" ] && [ "$(grep -c . "$a")" -ge "$(grep -c . "$items")" ]; then
-            echo "$jn: answered already"; continue
+            # answered: graded too, or its judge queued, or a judge alone now
+            # (the first one failed or was refused; judge_answers.py skips
+            # grades already written)
+            if [ "$(cat "${a%.jsonl}.graded.jsonl" 2>/dev/null | grep -c .)" -ge "$(grep -c . "$a")" ]; then
+                echo "$jn: answered and graded already"
+            elif queued "$jj"; then
+                echo "$jn: answered, judge queued already"
+            else
+                echo "$jn: answered, not graded: judge $(heldout_judge "$jj" "$out" "$n-q4-$tag")"
+            fi
+            continue
         fi
         if queued "$jn"; then echo "$jn: queued already"; continue; fi
         mkdir -p "$out"
@@ -154,10 +165,13 @@ heldout_exam() {  # name tok
             EXAM_OPEN_ARGS="$args" EXAM_EMBEDDER=Qwen/Qwen3-Embedding-0.6B \
             EXAM_RERANKER=Qwen/Qwen3-Reranker-0.6B \
             sbatch --parsable -t "$t" -J "$jn" "$L/sbatch_norm_exam.slurm") || return 1
-        echo "$jn: job $j, judge $(sbatch --parsable -t 00:40:00 -d "afterany:$j" \
-            --export="ALL,JUDGE_DIR=$out,JUDGE_QUIET=1,JUDGE_GLOB=answers-$n-q4-$tag.jsonl,JUDGE_ARGS=--rubric v3" \
-            "$L/sbatch_judge.slurm")"
+        echo "$jn: job $j, judge $(heldout_judge "$jj" "$out" "$n-q4-$tag" "afterany:$j")"
     done
+}
+heldout_judge() {  # job-name dir label [dependency]: a quiet judge, rubric v3
+    sbatch --parsable -t 00:40:00 -J "$1" ${4:+-d "$4"} \
+        --export="ALL,JUDGE_DIR=$2,JUDGE_QUIET=1,JUDGE_GLOB=answers-$3.jsonl,JUDGE_ARGS=--rubric v3" \
+        "$L/sbatch_judge.slurm"
 }
 
 # a round whose packaging ended without a GGUF and has nothing queued any more
