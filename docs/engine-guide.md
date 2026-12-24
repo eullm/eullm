@@ -415,6 +415,22 @@ written to a log, a manifest or the audit trail. Without `HF_TOKEN` nothing
 changes. There is no command-line flag for it on purpose: a token on the
 command line is visible to every local user in `ps`.
 
+### How far a load is
+
+A load that takes more than 3 seconds shows a line on the terminal, rewritten
+every second:
+
+```
+Reading the model: 18.4 of 50.0 GB (36%), 1m 32s, about 2m 38s left
+```
+
+With the file mapped (the default) `Reading` is the file coming from the disk
+into memory, and `Loading` what follows, the model being placed on the GPU;
+with `--no-mmap` there is `Loading` only, which reads the file as it goes. The
+time left is an estimate from the average speed so far. Where the output goes
+to a file it is a log line every 30 seconds. The GB read before `Loading` are
+known on Linux only: macOS and Windows show the time alone until then.
+
 ### Reading the model ahead of its load (`--load-threads`, experimental)
 
 `--load-threads N` has N threads read the model file, every part of a split
@@ -874,9 +890,17 @@ gets an expert cache:
   of 58.1. `--n-ubatch` sets it either way: 512 for the fastest writing, 4096
   for the fastest reading (1,240 there, 47.1 writing).
 - reads the model into memory, as `--no-mmap` does, when pinning its experts
-  leaves a quarter of the RAM and at least 8 GiB to everything else. `--mmap`
-  keeps the file mapped. Where the RAM's size is not known (Windows), the file
-  stays mapped; `--no-mmap` reads it in anyway.
+  leaves a quarter of the RAM and at least 8 GiB to everything else, or when
+  the RAM free at that moment holds them and leaves a sixteenth of itself and
+  at least 4 GiB (Linux, outside a cgroup memory limit). `--mmap` keeps the
+  file mapped. Where the RAM's size is not known (Windows), the file stays
+  mapped; `--no-mmap` reads it in anyway.
+
+  It matters most when the experts nearly fill the RAM: Mistral 5 Nano (46.22
+  GiB of experts, 60.7 GiB of RAM, an RTX 5070 Ti, the file on a hard disk)
+  wrote 4.4 tokens/s mapped, its experts read from the disk again and again,
+  and 66 read into memory. When they do not fit, the load says `SLOW, the RAM
+  is short` and how much to free.
 
 The startup log says what it chose and why. With both, the command above
 needs neither flag:
@@ -1745,10 +1769,13 @@ graphics driver of every vendor, so there is nothing to install. The
 datacenter build (A100/H100) stays CUDA only.
 
 To build it yourself on Debian or Ubuntu, Vulkan's build needs its headers,
-the shader compiler and the SPIR-V headers besides CUDA's toolkit:
+CMake 3.22.1 or later and Python 3 besides CUDA's toolkit. The first build also
+downloads the sources of the shader compiler (Shaderc, about 3 minutes to
+compile), which goes into the binary: the shaders are compiled when a card
+first needs them, at every start, and `glslc` is no longer needed:
 
 ```bash
-sudo apt install libvulkan-dev glslc spirv-headers
+sudo apt install libvulkan-dev cmake python3
 cargo build --release --features cuda,vulkan
 ```
 

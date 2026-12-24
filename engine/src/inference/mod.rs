@@ -647,11 +647,13 @@ fn sized_moe_cache(
 /// to `f`: `gpu_layers` (`check_gpu_support`'s) on the GPU, the MTP layers
 /// where `--mtp` drafts, the file mapping, the split across GPUs and the
 /// experts kept in RAM. `measured_fit` measures with the same ones, so the
-/// measure and the load cannot place the model differently. Err: a
+/// measure and the load cannot place the model differently. `progress`
+/// follows the load; a measure, which reads no weights, has none. Err: a
 /// `--tensor-split` llama.cpp refuses.
 pub(crate) fn with_text_model_params<R>(
     config: &InferenceConfig,
     gpu_layers: i32,
+    progress: Option<&crate::load_progress::LoadProgress>,
     f: impl FnOnce(&LlamaModelParams) -> R,
 ) -> Result<R, String> {
     let model_params = if gpu_layers >= 0 {
@@ -661,6 +663,10 @@ pub(crate) fn with_text_model_params<R>(
     };
     // MTP layers are skipped at load unless asked for (`--mtp`).
     let model_params = model_params.with_load_mtp(config.mtp > 0);
+    let model_params = match progress {
+        Some(progress) => model_params.with_progress_callback(progress.callback()),
+        None => model_params,
+    };
     // `--no-mmap`: experts kept in RAM go to the backend's pinned host buffer.
     // Only when asked: llama.cpp's default load mode (auto) maps the file
     // unless a device cannot use mapped memory, and is left to decide.
@@ -2342,6 +2348,8 @@ impl InferenceEngine {
             tracing::info!("Split across the GPUs: {}", config.gpu_split.describe());
         }
         let model_params = config.gpu_split.apply(model_params)?;
+        let progress = crate::load_progress::LoadProgress::start(&config.model_path);
+        let model_params = model_params.with_progress_callback(progress.callback());
         let mut model_params = pin!(model_params);
         // Patterns passed to `add_cpu_buft_override` are stored as raw pointers
         // (not copied) inside `model_params`, so they must outlive the
@@ -2373,6 +2381,7 @@ impl InferenceEngine {
             ahead.finish();
         }
         let model = model.map_err(|e| format!("Failed to load model: {e}"))?;
+        progress.finish();
 
         tracing::info!("Model loaded successfully.");
 

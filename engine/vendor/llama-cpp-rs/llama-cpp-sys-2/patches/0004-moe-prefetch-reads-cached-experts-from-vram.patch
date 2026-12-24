@@ -31,20 +31,26 @@ taken from VRAM, the first time there is any.
 
 EuLLM patch on llama.cpp b11925, after 0003.
 
+Regenerated on b13685: the cache keeps one set of banks per device, so the
+callback is told which backend asks. It answers no for the banks upstream
+lends to the compute buffer (refilled after a large batch) and for those
+whose latest state is still on the device (the lookup within the graph).
+
 diff --git a/ggml/include/ggml-backend-prefetch.h b/ggml/include/ggml-backend-prefetch.h
-index 73a0b3eea..70504eba8 100644
+index 73a0b3eea..5623a7d40 100644
 --- a/ggml/include/ggml-backend-prefetch.h
 +++ b/ggml/include/ggml-backend-prefetch.h
-@@ -16,6 +16,16 @@ extern "C" {
+@@ -16,6 +16,17 @@ extern "C" {
      // else it needs and does not find turns it off with one line on stderr. Before any graph is allocated.
      GGML_API void ggml_backend_sched_set_moe_prefetch(ggml_backend_sched_t sched, int n_slots, int min_tokens);
  
 +    // The experts of a host expert tensor that already sit in VRAM, which the prefetch then copies from
-+    // there rather than over the bus. Returns false when none of src's experts is there; otherwise *bank
++    // there rather than over the bus. backend is the GPU's in the scheduler.
++    // Returns false when none of src's experts is there; otherwise *bank
 +    // is the device tensor that holds them, one expert every bank->nb[2] bytes, and slot_of[e] (src->ne[2]
 +    // entries) the slot of expert e in it, or -1. Asked as a long prompt's micro-batch is queued, while
 +    // what it holds does not change.
-+    typedef bool (*ggml_backend_sched_moe_prefetch_lookup_t)(void * user_data, const struct ggml_tensor * src, const struct ggml_tensor ** bank, int32_t * slot_of);
++    typedef bool (*ggml_backend_sched_moe_prefetch_lookup_t)(void * user_data, ggml_backend_t backend, const struct ggml_tensor * src, const struct ggml_tensor ** bank, int32_t * slot_of);
 +
 +    // After ggml_backend_sched_set_moe_prefetch; nothing where that left the prefetch off.
 +    GGML_API void ggml_backend_sched_set_moe_prefetch_lookup(ggml_backend_sched_t sched, ggml_backend_sched_moe_prefetch_lookup_t lookup, void * user_data);
@@ -53,10 +59,10 @@ index 73a0b3eea..70504eba8 100644
  }
  #endif
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 7bfc19b9b..628835a07 100644
+index 57379b6fb..522d64dd4 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1224,6 +1224,16 @@ struct ggml_backend_sched_split {
+@@ -1231,6 +1231,16 @@ struct ggml_backend_sched_split {
  // pageable memory a copy would hold the host until its slot is free. The slots are
  // made only if they leave a twentieth of the VRAM, and at least 512 MiB, to what a
  // compute allocates as it goes.
@@ -73,8 +79,8 @@ index 7bfc19b9b..628835a07 100644
  #define GGML_SCHED_PREFETCH_MAX_SLOTS 8
  
  struct ggml_backend_sched_prefetch_input {
-@@ -1249,6 +1259,14 @@ struct ggml_backend_sched_prefetch {
-     bool reused;                    // a staged copy is read by a later split as well: not this graph
+@@ -1255,6 +1265,14 @@ struct ggml_backend_sched_prefetch {
+     std::vector<ggml_backend_sched_prefetch_input> inputs; // the current graph's, in split order
      bool placed;                    // the inputs are in their slots: their copies run ahead
      bool was_placed;                // the previous graph's were [GGML_SCHED_DEBUG_REALLOC]
 +
@@ -88,7 +94,7 @@ index 7bfc19b9b..628835a07 100644
  };
  
  struct ggml_backend_sched {
-@@ -1553,10 +1571,62 @@ static void ggml_backend_sched_prefetch_place(ggml_backend_sched_t sched) {
+@@ -1577,10 +1595,62 @@ static void ggml_backend_sched_prefetch_place(ggml_backend_sched_t sched) {
      pf->placed = true;
  }
  
@@ -118,7 +124,7 @@ index 7bfc19b9b..628835a07 100644
 +    const int64_t n_expert = in->input->ne[2];
 +    if (pf->lookup != NULL) {
 +        pf->slot_of.resize(n_expert);
-+        if (!pf->lookup(pf->lookup_user_data, in->input, &bank, pf->slot_of.data()) || bank->nb[2] != in->input->nb[2]) {
++        if (!pf->lookup(pf->lookup_user_data, gpu, in->input, &bank, pf->slot_of.data()) || bank->nb[2] != in->input->nb[2]) {
 +            bank = NULL;
 +        }
 +    }
@@ -154,7 +160,7 @@ index 7bfc19b9b..628835a07 100644
      ggml_backend_event_record(pf->copied[in->slot], pf->copy_backend);
  }
  
-@@ -2592,6 +2662,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2655,6 +2725,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
      const int n_staged = pf != NULL ? (int) pf->inputs.size() : 0;
      int staged_issued = 0; // copies queued on the copy stream
      int staged_done   = 0; // staged inputs whose split is queued: their slots can be filled again
@@ -165,7 +171,7 @@ index 7bfc19b9b..628835a07 100644
  
      for (int split_id = 0; split_id < sched->n_splits; split_id++) {
          struct ggml_backend_sched_split * split = &splits[split_id];
-@@ -2610,7 +2684,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2673,7 +2747,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
  
          // EuLLM: queue the copies whose slots are free, ahead of the splits that read them
          while (staged_issued < n_staged && staged_issued < staged_done + pf->n_slots) {
@@ -174,7 +180,7 @@ index 7bfc19b9b..628835a07 100644
          }
  
          // EuLLM: the slots of the copies this split reads, which the GPU waits for after the other
-@@ -2714,6 +2788,12 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2777,6 +2851,12 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          prev_backend_id = split_backend_id;
      }
  
@@ -187,7 +193,7 @@ index 7bfc19b9b..628835a07 100644
      return GGML_STATUS_SUCCESS;
  }
  
-@@ -2958,6 +3038,26 @@ void ggml_backend_sched_set_moe_prefetch(ggml_backend_sched_t sched, int n_slots
+@@ -3099,6 +3179,26 @@ void ggml_backend_sched_set_moe_prefetch(ggml_backend_sched_t sched, int n_slots
      ggml_backend_sched_prefetch_init(sched, n_slots, min_tokens);
  }
  
@@ -215,10 +221,10 @@ index 7bfc19b9b..628835a07 100644
      GGML_ASSERT(sched);
      return sched->n_splits;
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index b53542b6a..1e2398f0a 100644
+index 8c849f30e..b0add795c 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -767,6 +767,10 @@ void llama_context::sched_new(const sched_params & params) {
+@@ -907,6 +907,10 @@ void llama_context::sched_new(const sched_params & params) {
      if (cparams.moe_prefetch_slots > 0) {
          // EuLLM: from 512 tokens a micro-batch uses nearly every expert of a layer
          ggml_backend_sched_set_moe_prefetch(sched.get(), (int) cparams.moe_prefetch_slots, 512);
@@ -228,25 +234,35 @@ index b53542b6a..1e2398f0a 100644
 +        }
      }
  
-     sched_params_cur = params;
+     if (parent != nullptr) {
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 59645f77c..7e23b7fd6 100644
+index aa5e0498d..dc6b09e31 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -1760,6 +1760,29 @@ struct llama_moe_cache::impl {
+@@ -2702,6 +2702,39 @@ struct llama_moe_cache::impl {
          return n;
      }
  
-+    // the slots of the experts of host tensor src the cache holds, -1 for the others; the slot of a
-+    // (layer, expert) is the same in the banks of all of the layer's projections
-+    bool lookup(const ggml_tensor * src, const ggml_tensor ** bank, int32_t * slot_of) const {
-+        const auto it = bindings.find(src);
-+        if (it == bindings.end()) {
++    // the slots of the experts of host tensor src the cache of this backend's device holds, -1 for the others; the
++    // slot of a (layer, expert) is the same in the banks of all of the layer's projections
++    bool lookup(ggml_backend_t backend, const ggml_tensor * src, const ggml_tensor ** bank, int32_t * slot_of) const {
++        const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
++        if (it_dev == devices.end()) {
 +            return false;
 +        }
-+        const binding & b = it->second;
++        const binding * pb = find_binding_dev(src, (int32_t) (it_dev - devices.begin()));
++        if (pb == nullptr) {
++            return false;
++        }
++        const binding & b = *pb;
 +        const group & g = groups[layers[b.il].ig];
-+        const int32_t * slots = g.lru.slot_map[b.il];
++        // as in copy_experts: a long prompt overwrites the banks borrowed from the compute buffer, and after the lookups
++        // within the graph the host does not know the cache (the inputs of a long prompt's graph download it, see input)
++        if (is_borrowed(layers[b.il].ig) || g.dev.dev_newer) {
++            return false;
++        }
++        const int32_t pil = layers[b.il].phys_il >= 0 ? layers[b.il].phys_il : b.il;
++        const int32_t * slots = g.lru.slot_map[pil];
 +        if (slots == nullptr || src->ne[2] != g.lru.n_expert) {
 +            return false;
 +        }
@@ -263,25 +279,25 @@ index 59645f77c..7e23b7fd6 100644
      bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
          const auto it = layer_of.find(src);
          if (it == layer_of.end()) {
-@@ -2067,3 +2090,7 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
-     }
-     return res;
+@@ -3641,3 +3674,7 @@ size_t llama_get_memory_available() {
+ uint32_t llama_model_moe_cache_borrow_n_tokens(const llama_model * model, ggml_backend_dev_t dev) {
+     return llama_moe_cache::borrow_n_tokens(*model, dev);
  }
 +
-+bool llama_moe_cache::sched_lookup(void * user_data, const ggml_tensor * src, const ggml_tensor ** bank, int32_t * slot_of) {
-+    return static_cast<llama_moe_cache *>(user_data)->pimpl->lookup(src, bank, slot_of);
++bool llama_moe_cache::sched_lookup(void * user_data, ggml_backend_t backend, const ggml_tensor * src, const ggml_tensor ** bank, int32_t * slot_of) {
++    return static_cast<llama_moe_cache *>(user_data)->pimpl->lookup(backend, src, bank, slot_of);
 +}
 diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
-index e600a8110..fc3ebf70b 100644
+index 744245dd9..da523fe7b 100644
 --- a/src/llama-moe-cache.h
 +++ b/src/llama-moe-cache.h
-@@ -79,6 +79,10 @@ public:
+@@ -134,6 +134,10 @@ public:
  
-     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+     llama_test_moe_cache_borrow_info borrow_info(ggml_backend_dev_t dev) const;
  
-+    // EuLLM: where the experts of a host expert tensor sit in the cache, for the prefetch of a long
-+    // prompt to copy them from there (ggml-backend-prefetch.h)
-+    static bool sched_lookup(void * user_data, const ggml_tensor * src, const ggml_tensor ** bank, int32_t * slot_of);
++    // EuLLM: where the experts of a host expert tensor sit in the cache of the device of backend, for the prefetch
++    // of a long prompt to copy them from there (ggml-backend-prefetch.h)
++    static bool sched_lookup(void * user_data, ggml_backend_t backend, const ggml_tensor * src, const ggml_tensor ** bank, int32_t * slot_of);
 +
  private:
      struct impl;

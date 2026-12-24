@@ -13,6 +13,18 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
+## 0.10.70 — 2026-12-24
+
+### Added
+- **Mistral 5 (NemoChonk).** Mistral 5 Nano and Flash load instead of failing with `unknown model architecture: 'nemochonk'`.
+- **A MoE model whose experts nearly fill the RAM is read into memory by itself when the free RAM holds them.** Until now it was, without `--no-mmap`, only if a quarter of the whole RAM was left over: Mistral 5 Nano on a 60.7 GiB PC missed that by 0.7 GiB, stayed mapped, and wrote 4.4 tokens/s from the hard disk instead of 66. Now 4 GiB of the RAM free at that moment, or a sixteenth of it, are enough to leave (Linux). Models that were read into memory before still are. When the RAM is short, the load says it will be slow and how much to free.
+- **A long load says how far it is.** After 3 seconds a line in the terminal shows the GB read, the total, the time taken and about how long is left; in a log file a line every 30 seconds. Where the system does not say how much of the file has been read (macOS and Windows, before llama.cpp starts placing the model), it shows the time alone.
+
+### Changed
+- **llama.cpp b13685.** On NVIDIA cards the MoE expert cache (`--moe-cache`) finds and uploads the experts of a decode step without going back to the CPU at every layer, where the experts of a step fit in the cache; where they do not, it works as before. Fixed upstream: word splitting in the GPT-4o and Tekken tokenizers, an out-of-bounds write in MoE products on CUDA, several jinja filters. A request with tools and `tool_choice: "none"` now tells the model in the prompt not to call them.
+- **The first answer on a Vulkan card takes longer.** The shaders are now compiled when the card first needs them, at every start, instead of being built into the binary.
+- **Building with Vulkan** no longer needs `glslc` or the SPIR-V headers; it needs Python 3 and downloads the sources of the shader compiler (Shaderc).
+
 ## 0.10.60 — 2026-12-22
 
 ### Fixed

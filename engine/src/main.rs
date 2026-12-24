@@ -16,6 +16,7 @@ mod gguf_patch;
 mod inference;
 mod lineedit;
 mod llama_archs;
+mod load_progress;
 mod models;
 mod monitor;
 mod picker;
@@ -3619,6 +3620,7 @@ async fn cmd_run(
             // An expert cache, asked for and with room for one, places the
             // experts itself: all in RAM, the VRAM they leave to the cache.
             // Otherwise the usual MoE sizing below decides, as before.
+            let ram = fit::Ram::now();
             let cache = fit::effective_moe_cache(moe_cache, fit, cpu_moe, n_cpu_moe, mtp)
                 .and_then(|request| match fit::moe_cache_support() {
                 Ok(()) => fit::run_moe_cache(
@@ -3642,7 +3644,7 @@ async fn cmd_run(
                         },
                         no_mmap,
                         keep_mapped: mmap,
-                        ram_total: fit::system_ram_bytes(),
+                        ram,
                     },
                     kv_layout,
                 ),
@@ -3703,7 +3705,7 @@ async fn cmd_run(
                     no_mmap,
                     mmap,
                     cache.host_bytes,
-                    fit::system_ram_bytes(),
+                    ram,
                 );
                 if let Some(why) = why {
                     println!("[EULLM] {why}.");
@@ -3791,7 +3793,7 @@ async fn cmd_run(
                             no_mmap,
                             mmap,
                             moe_plan.host_bytes,
-                            fit::system_ram_bytes(),
+                            ram,
                         );
                         if let Some(why) = why {
                             println!("[EULLM] {why}.");

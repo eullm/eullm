@@ -2146,7 +2146,8 @@ fn run_scheduler_loop(
 
     tracing::info!("Loading model: {}", config.model_path.display());
     let ahead = crate::readahead::start(&config.model_path, config.load_threads);
-    let model = super::with_text_model_params(&config, gpu_layers, |params| {
+    let progress = crate::load_progress::LoadProgress::start(&config.model_path);
+    let model = super::with_text_model_params(&config, gpu_layers, Some(&progress), |params| {
         LlamaModel::load_from_file(&backend, &config.model_path, params)
     });
     if let Some(ahead) = ahead {
@@ -2162,11 +2163,14 @@ fn run_scheduler_loop(
     let model = match model {
         Ok(m) => m,
         Err(e) => {
+            // Clears the line before the error is written.
+            drop(progress);
             let msg = format!("Failed to load model: {e}");
             let _ = ready_tx.send(Err(msg.clone()));
             return Err(msg.into());
         }
     };
+    progress.finish();
     // The decode thread keeps the only strong reference; the handle gets a
     // weak one for chat-template rendering (see `SharedModel`). Declared
     // before `ctx` below so the context — which borrows the model — drops

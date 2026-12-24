@@ -305,6 +305,20 @@ pub(crate) fn memory_for_cache() -> Option<u64> {
     }
 }
 
+/// The memory programs can still take without swapping. `None` off Linux,
+/// and under a cgroup limit: what the limit leaves depends on what the cgroup
+/// already uses, which the kernel's figure for the machine does not say.
+pub(crate) fn memory_free_to_take() -> Option<u64> {
+    let limited = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|c| cgroup_memory_limit(&c, Path::new("/sys/fs/cgroup")))
+        .is_some();
+    if limited {
+        return None;
+    }
+    meminfo_available(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
 fn meminfo_available(meminfo: &str) -> Option<u64> {
     meminfo.lines().find_map(|l| {
         let kb = l
