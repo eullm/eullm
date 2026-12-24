@@ -13,6 +13,11 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
+## Unreleased
+
+### Fixed
+- **The Windows build for Radeon cards (ROCm) is back.** 0.10.70 came out without `eullm-windows-x64-rocm.zip`: a function new in llama.cpp b13685 needs a compiler library that is not linked on Windows. Until the next release, `eullm-windows-x64-vulkan.zip` runs on Radeon cards too. Nothing changes on the other builds.
+
 ## 0.10.70 — 2026-12-24
 
 ### Added
