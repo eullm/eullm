@@ -69,8 +69,9 @@ compiled the first time a card needs them, by Shaderc, linked in statically
 13 of the 14 rebased with `git rebase` and regenerated against `5f85959`.
 `0006` is dropped: upstream's #34392 does the same, without the
 `GGML_CUDA_MMVF_SHORT_ROWS` switch. `0001`, `0005`, `0010`, `0011`, `0012`
-and `0014` are unchanged, `0015` and `0016` in their context only. Merged by
-hand:
+and `0014` are unchanged, `0016` in its context only. `0015` needs one more
+`#include` in `ggml-cuda.cu`: it rebased without a conflict and did not
+compile, which the CPU build could not show. Merged by hand:
 
 - `0002` (pin the host experts, statistics). The lookup within the graph
   needs the experts in pinned memory, which upstream's own pin does not give
@@ -111,6 +112,9 @@ In the cloud container (no GPU):
   its shaders at run time and answers correctly with the f16 and the q8_0 KV
   cache; the first answer took about 5 seconds longer than the second. That
   is not a measure of a real card.
+
+- `ggml-cuda.cu`, `mmq-few.cu`, `mm.cu` and `fusion.cu` compile with nvcc
+  12.0 (for sm_80, not linked and not run).
 
 The link failed at first: mtmd needs the new `vendor-wuffs` archive, which
 llama.cpp does not install; `build.rs` now links it as it does `vendor-hash`.

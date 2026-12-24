@@ -14,13 +14,22 @@ the switch changes nothing.
 
 EuLLM patch on llama.cpp v1.0.0 (b12359), after 0001.
 
-Regenerated on b13685: only the lines around it changed.
+Regenerated on b13685: ggml-cuda.cu includes mmq-few.cuh itself, which no header it includes
+brings in any more.
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 19d393cb5..ebb1d0046 100644
+index 19d393cb5..5badb1125 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -4415,6 +4415,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -35,6 +35,7 @@
+ #include "ggml-cuda/im2col.cuh"
+ #include "ggml-cuda/internal-ops.cuh"
+ #include "ggml-cuda/mm.cuh"
++#include "ggml-cuda/mmq-few.cuh"
+ #include "ggml-cuda/mmvf.cuh"
+ #include "ggml-cuda/norm.cuh"
+ #include "ggml-cuda/opt-step-adamw.cuh"
+@@ -4415,6 +4416,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_unpin_host_buffer") == 0) {
          return (void *)ggml_backend_cuda_unpin_host_buffer;
      }
