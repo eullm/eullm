@@ -1745,10 +1745,13 @@ graphics driver of every vendor, so there is nothing to install. The
 datacenter build (A100/H100) stays CUDA only.
 
 To build it yourself on Debian or Ubuntu, Vulkan's build needs its headers,
-the shader compiler and the SPIR-V headers besides CUDA's toolkit:
+CMake 3.22.1 or later and Python 3 besides CUDA's toolkit. The first build also
+downloads the sources of the shader compiler (Shaderc, about 3 minutes to
+compile), which goes into the binary: the shaders are compiled when a card
+first needs them, at every start, and `glslc` is no longer needed:
 
 ```bash
-sudo apt install libvulkan-dev glslc spirv-headers
+sudo apt install libvulkan-dev cmake python3
 cargo build --release --features cuda,vulkan
 ```
 

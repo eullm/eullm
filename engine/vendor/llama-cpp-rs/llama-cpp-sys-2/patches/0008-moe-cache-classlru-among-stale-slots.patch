@@ -39,11 +39,22 @@ those misses too.
 
 EuLLM patch on llama.cpp b12283, after 0002 (which adds the statistics).
 
+Regenerated on b13685, where upstream looks experts up within the graph on
+CUDA, for steps of up to 8 tokens, with ClassLRU's state on the device. That
+lookup saves the wait for the router of every layer, and where a pass fits
+in the slots it evicts what this patch would. So it is used where a pass of
+the step fits (pass_fits: layers times the experts a step can select, at
+most the slots), for as many tokens as fit; a step that overflows goes
+through the lookup on the host and the pass rule above, as before.
+LLAMA_MOE_CACHE_EVICT=classlru leaves both to upstream. The slots filled by
+upstream's warmup count as stale, and the state read back from the device
+starts a new pass.
+
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 7e23b7fd6..95f2751e6 100644
+index dc6b09e31..667ea5cb2 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -57,10 +57,36 @@ namespace {
+@@ -57,11 +57,37 @@ namespace {
  // CRF (combined recency and frequency) = uses of an expert, decayed with a half-life of N tokens, retained across evictions
  // class = floor(log2(CRF)), at most n_class - 1; each slot is in the LRU list of the class, as of its last use
  // victim: an empty slot, or the least recently used slot of each list not in the current plan() with the max age/2^class
@@ -62,6 +73,7 @@ index 7e23b7fd6..95f2751e6 100644
  struct moe_cache_lru {
      static constexpr int   n_class  = 8; // floor(log2(1/(1 - 2^(-1/crf_half_life)))) = 7, class of CRF_max for half-life of 128
      static constexpr float crf_half_life = 128.0f; // tokens
+     static constexpr int   n_decay  = 8192; // the decay of a CRF is 0 for the device from this many tokens on
  
 +    // EuLLM: the pass, and the order in which all the slots were last used
 +    bool     classlru_only = false;
@@ -80,7 +92,7 @@ index 7e23b7fd6..95f2751e6 100644
      int32_t n_expert = 0;
      int32_t n_slots  = 0;
      int32_t empty    = 0; // slot of the experts that are not cached
-@@ -88,8 +114,22 @@ struct moe_cache_lru {
+@@ -89,8 +115,22 @@ struct moe_cache_lru {
      std::vector<int32_t> misses;
      std::vector<uint64_t> token_zero; // [n_tokens] zero slots used by each token
  
@@ -89,7 +101,7 @@ index 7e23b7fd6..95f2751e6 100644
          GGML_ASSERT(n_class == (int) std::log2(1.0f/(1.0f - std::exp2(-1.0f/crf_half_life))) + 1);
 +        this->classlru_only = classlru_only;
 +        pass_len   = (uint64_t) n_group_layers;
-+        t          = 0;
++        t          = pass_len; // the slots that the warmup fills before the first plan() are stale
 +        pass_start = 0;
 +        last_il    = INT32_MAX;
 +        last_t.assign(n_slots, 0);
@@ -102,13 +114,18 @@ index 7e23b7fd6..95f2751e6 100644
 +        rhead = 0;
 +        rtail = n_slots - 1;
          this->n_expert = n_expert;
-         this->n_slots  = n_slots;
-         this->empty    = n_slots;
-@@ -184,7 +224,71 @@ struct moe_cache_lru {
+         slot_map.assign(n_layer, nullptr);
+         crf.assign((size_t) n_layer*n_expert, 0.0f);
+@@ -220,7 +260,81 @@ struct moe_cache_lru {
          return -1;
      }
  
 -    int32_t victim(int32_t il) const {
++    // EuLLM: the device looked up the experts since the last plan(): it kept the lists of ClassLRU, not the pass
++    void skip_pass() {
++        t += pass_len;
++    }
++
 +    // EuLLM: slot s was used by the current plan()
 +    void used(int32_t s) {
 +        last_t[s] = t;
@@ -132,6 +149,11 @@ index 7e23b7fd6..95f2751e6 100644
 +
 +    bool stale(int32_t s) const {
 +        return t - last_t[s] >= pass_len;
++    }
++
++    // EuLLM: the CRF of an expert as of now
++    float decayed_crf(int32_t il, int32_t key) const {
++        return crf[key]*decay(clock[il] - last_use[key]);
 +    }
 +
 +    // EuLLM: ClassLRU's victim among the stale slots; else, the pass wants more experts than the slots
@@ -177,7 +199,7 @@ index 7e23b7fd6..95f2751e6 100644
          int32_t res = -1;
          double res_score = -1.0;
          for (int c = 0; c < n_class; ++c) {
-@@ -196,6 +300,9 @@ struct moe_cache_lru {
+@@ -232,6 +346,9 @@ struct moe_cache_lru {
              if (key < 0) {
                  return s; // unused slot
              }
@@ -187,7 +209,7 @@ index 7e23b7fd6..95f2751e6 100644
              const int64_t age   = clock[key_layer(key)] - last_use[key];
              const double  score = std::ldexp((double) age, -c); // age/2^class
              if (score > res_score) {
-@@ -203,7 +310,7 @@ struct moe_cache_lru {
+@@ -239,7 +356,7 @@ struct moe_cache_lru {
                  res_score = score;
              }
          }
@@ -196,7 +218,7 @@ index 7e23b7fd6..95f2751e6 100644
              GGML_ABORT("no MoE cache victim");
          }
          return res;
-@@ -225,6 +332,15 @@ struct moe_cache_lru {
+@@ -261,6 +378,15 @@ struct moe_cache_lru {
          cpu.clear();
          n_hit = 0;
  
@@ -212,7 +234,7 @@ index 7e23b7fd6..95f2751e6 100644
          if (++seen_gen == 0) {
              std::fill(seen.begin(), seen.end(), 0);
              seen_gen = 1;
-@@ -250,6 +366,7 @@ struct moe_cache_lru {
+@@ -286,6 +412,7 @@ struct moe_cache_lru {
              use(il, key);
              if (slots[e] < n_slots) {
                  move(slots[e], class_of(key));
@@ -220,7 +242,7 @@ index 7e23b7fd6..95f2751e6 100644
                  n_hit++;
              } else {
                  misses.push_back(e);
-@@ -314,6 +431,7 @@ struct moe_cache_lru {
+@@ -350,6 +477,7 @@ struct moe_cache_lru {
              key_of[s] = key;
              slots[e]  = s;
              move(s, class_of(key));
@@ -228,7 +250,7 @@ index 7e23b7fd6..95f2751e6 100644
              fills.push_back({ e, s });
          }
          clock[il] += n_tokens;
-@@ -969,6 +1087,7 @@ struct llama_moe_cache::impl {
+@@ -1110,6 +1238,7 @@ struct llama_moe_cache::impl {
          size_t misses = 0;
          size_t cpu    = 0; // misses computed on the CPU
          size_t bytes  = 0;
@@ -236,7 +258,7 @@ index 7e23b7fd6..95f2751e6 100644
      };
  
      // one step, from its first layer's copy to the first layer's copy of the next
-@@ -1016,7 +1135,7 @@ struct llama_moe_cache::impl {
+@@ -1159,7 +1288,7 @@ struct llama_moe_cache::impl {
      stats stats_large;
      stats stats_copy;  // experts copied from the cache for large batches
  
@@ -245,14 +267,23 @@ index 7e23b7fd6..95f2751e6 100644
      int32_t     stats_every = 0;
      uint64_t    n_begun     = 0;
      step_timing cur;
-@@ -1128,6 +1247,14 @@ struct llama_moe_cache::impl {
+@@ -1181,6 +1310,8 @@ struct llama_moe_cache::impl {
+     std::vector<moe_cache_lru::fill> fills;
+     std::vector<moe_cache_lru::fill> cpu;
+ 
++    bool     classlru_only = false; // EuLLM (patch 0008): LLAMA_MOE_CACHE_EVICT=classlru
++
+     float    cpu_share = 0.0f;
+     uint32_t cpu_share_q = 0; // cpu_share in 1/65536, integer so that a simulator can reproduce the rounding
+     int32_t  n_zero    = 0; // zero slots per group
+@@ -1395,6 +1526,14 @@ struct llama_moe_cache::impl {
          // with misses on the CPU, the n_zero slots after the cached ones stay zero: the device computes these misses as zero
          // one extra slot at the end, CUDA MMQ can read past the last expert
          n_zero = cpu_share > 0.0f ? std::min<int32_t>(n_expert_used, 64) : 0;
 +
 +        // EuLLM (patch 0008): LLAMA_MOE_CACHE_EVICT=classlru evicts by ClassLRU alone, to compare
 +        const char * evict_env = getenv("LLAMA_MOE_CACHE_EVICT");
-+        const bool classlru_only = evict_env != nullptr && strcmp(evict_env, "classlru") == 0;
++        classlru_only = evict_env != nullptr && strcmp(evict_env, "classlru") == 0;
 +        LLAMA_LOG_INFO("%s: eviction: %s\n", __func__, classlru_only
 +            ? "ClassLRU (LLAMA_MOE_CACHE_EVICT=classlru)"
 +            : "ClassLRU among the slots unused for a pass; when a pass wants more experts than the slots, the lowest "
@@ -260,7 +291,7 @@ index 7e23b7fd6..95f2751e6 100644
          auto alloc_size = [&](const group & g, int32_t n_slots) {
              const size_t alignment = ggml_backend_buft_get_alignment(devices[g.id].buft);
              size_t res = 0;
-@@ -1197,7 +1324,7 @@ struct llama_moe_cache::impl {
+@@ -1484,7 +1623,7 @@ struct llama_moe_cache::impl {
                  g.n_slots = 0;
                  continue;
              }
@@ -269,7 +300,7 @@ index 7e23b7fd6..95f2751e6 100644
              size_t n_scales = 0;
              for (const auto & rows : g.scale_rows) {
                  n_scales += std::count_if(rows.begin(), rows.end(), [](int64_t r) { return r > 0; });
-@@ -1631,8 +1758,9 @@ struct llama_moe_cache::impl {
+@@ -1937,8 +2076,9 @@ struct llama_moe_cache::impl {
  
      // count the step that began at cur.t_begin and ends at t, and report every stats_every steps
      void end_step(int64_t t) {
@@ -281,7 +312,7 @@ index 7e23b7fd6..95f2751e6 100644
              return;
          }
  
-@@ -1642,6 +1770,7 @@ struct llama_moe_cache::impl {
+@@ -1948,6 +2088,7 @@ struct llama_moe_cache::impl {
          win.st.hits   += cur.st.hits;
          win.st.misses += cur.st.misses;
          win.st.bytes  += cur.st.bytes;
@@ -289,7 +320,7 @@ index 7e23b7fd6..95f2751e6 100644
          if (cur.sampled) {
              win.n_sampled++;
              win.copy_us    += cur.copy_us;
-@@ -1671,6 +1800,10 @@ struct llama_moe_cache::impl {
+@@ -1977,6 +2118,10 @@ struct llama_moe_cache::impl {
          }
          const size_t n = win.st.hits + win.st.misses;
          line += format("; %.1f MiB/step copied, %.1f%% of the experts in VRAM", win.st.bytes/1048576.0/n_steps, n > 0 ? 100.0*win.st.hits/n : 0.0);
@@ -300,7 +331,45 @@ index 7e23b7fd6..95f2751e6 100644
          if (win.n_sampled > 0 && win.copy_us > 0) {
              line += format("; copying takes %.1f ms/step (%.1f GB/s)", win.copy_us/1e3/win.n_sampled, win.copy_bytes/1e3/win.copy_us);
          }
-@@ -1905,6 +2038,7 @@ struct llama_moe_cache::impl {
+@@ -2347,6 +2492,13 @@ struct llama_moe_cache::impl {
+         if (g.n_slots < n_expert) {
+             n_max = std::min<int64_t>(n_max, g.n_slots/n_expert_used);
+         }
++        while (n_max > 0 && !pass_fits(g, n_max)) {
++            n_max--;
++        }
++        if (n_max == 0) {
++            LLAMA_LOG_INFO("%s: %zu layers: one token can select more experts than the %d slots, the host looks them up\n", __func__, g.layers.size(), g.n_slots);
++            return;
++        }
+         LLAMA_LOG_INFO("%s: %zu layers: ubatches of up to %d tokens look up and fill the cache within the graph%s\n", __func__, g.layers.size(), (int) n_max,
+             g.dev.carry != nullptr ? ", the CPU computes its share of the misses while the graph runs if the threads leave 2 CPUs free" : "");
+     }
+@@ -2476,6 +2628,7 @@ struct llama_moe_cache::impl {
+             p += moe_cache_lru::n_class;
+         }
+         lru.n_filled = *p;
++        lru.skip_pass();
+ 
+         if (g.dev.carry != nullptr) {
+             std::vector<int32_t> carry(layers.size());
+@@ -2541,7 +2694,14 @@ struct llama_moe_cache::impl {
+         const int64_t n_tokens = g.ubatch.n_tokens;
+         return grp.dev.ok && g.cparams.cb_eval == nullptr && n_tokens >= 1 && n_tokens <= max_in_graph &&
+             std::min<int64_t>(n_tokens*n_expert_used, grp.lru.n_expert) <= grp.n_slots && (!is_borrowed(ig) || build_has_banks(grp.id)) &&
+-            (grp.dev.carry == nullptr || host_threads_spare(g.cparams, n_tokens));
++            (grp.dev.carry == nullptr || host_threads_spare(g.cparams, n_tokens)) && pass_fits(grp, n_tokens);
++    }
++
++    // EuLLM (patch 0008): whether the slots hold all that n_tokens tokens can select in one pass over the layers of the group
++    // the device evicts by ClassLRU alone, which loses most of its hits when a pass wants more experts than the slots: such
++    // ubatches are looked up on the host, by the pass rule of moe_cache_lru::victim
++    bool pass_fits(const group & g, int64_t n_tokens) const {
++        return classlru_only || (int64_t) g.layers.size()*std::min<int64_t>(n_tokens*n_expert_used, g.lru.n_expert) <= g.n_slots;
+     }
+ 
+     // the slot map of layer il, if its experts can be read from the cache for n_tokens tokens, nullptr otherwise
+@@ -2867,6 +3027,7 @@ struct llama_moe_cache::impl {
          st.misses += fills.size() + cpu.size();
          st.cpu    += cpu.size();
          st.bytes  += bytes;
@@ -308,7 +377,7 @@ index 7e23b7fd6..95f2751e6 100644
  
          // the next copy synchronizes the backend before it changes the slot map again
          ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
-@@ -1928,6 +2062,7 @@ struct llama_moe_cache::impl {
+@@ -2890,6 +3051,7 @@ struct llama_moe_cache::impl {
              cur.st.hits   += n_hit;
              cur.st.misses += fills.size();
              cur.st.bytes  += bytes;
@@ -316,7 +385,17 @@ index 7e23b7fd6..95f2751e6 100644
              cur.t_hook = t_end;
          }
  
-@@ -1940,8 +2075,8 @@ struct llama_moe_cache::impl {
+@@ -3031,7 +3193,8 @@ struct llama_moe_cache::impl {
+         }), gs.layers.end());
+         // nothing is cached yet, else an eviction in the source could write the slot map of a moved layer (see plan)
+         GGML_ASSERT(gs.lru.n_filled == 0 && !gs.dev.dev_newer);
+-        gb.lru.init(layers.size(), n_expert, gb.n_slots);
++        gb.lru.init(layers.size(), n_expert, gb.n_slots, (int32_t) gb.layers.size(), classlru_only);
++        gs.lru.pass_len = gs.layers.size(); // EuLLM: its pass is shorter
+ 
+         const int32_t ib = (int32_t) groups.size();
+         groups.push_back(std::move(gb));
+@@ -3293,8 +3456,8 @@ struct llama_moe_cache::impl {
              if (n == 0) {
                  return;
              }

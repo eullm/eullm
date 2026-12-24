@@ -14,11 +14,13 @@ the switch changes nothing.
 
 EuLLM patch on llama.cpp v1.0.0 (b12359), after 0001.
 
+Regenerated on b13685: only the lines around it changed.
+
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9a4a8d047..8eecde82d 100644
+index 19d393cb5..ebb1d0046 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -4970,6 +4970,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -4415,6 +4415,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_unpin_host_buffer") == 0) {
          return (void *)ggml_backend_cuda_unpin_host_buffer;
      }
@@ -29,12 +31,12 @@ index 9a4a8d047..8eecde82d 100644
          return (void *)ggml_backend_cuda_get_features;
      }
 diff --git a/ggml/src/ggml-cuda/mmq-few.cu b/ggml/src/ggml-cuda/mmq-few.cu
-index 3d9408300..fe49892c8 100644
+index edbe7db99..844e57420 100644
 --- a/ggml/src/ggml-cuda/mmq-few.cu
 +++ b/ggml/src/ggml-cuda/mmq-few.cu
-@@ -5,8 +5,29 @@
+@@ -11,8 +11,29 @@
  #include "quantize.cuh"
- #include "vecdotq.cuh"
+ #include "quantize-unpack.cuh"
  
 +#include <atomic>
 +#include <cstdlib>
@@ -62,7 +64,7 @@ index 3d9408300..fe49892c8 100644
  // mul_mat_q_few for NVIDIA uses the int8 MMA fragment layout and cp.async, mul_mat_q_few_wmma for RDNA the WMMA layout. Not on MUSA.
  #if !defined(GGML_USE_MUSA)
  
-@@ -1652,6 +1673,9 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const
+@@ -1703,6 +1724,9 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const
  }
  
  bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, const int cc) {
@@ -73,12 +75,12 @@ index 3d9408300..fe49892c8 100644
          return false;
      }
 diff --git a/ggml/src/ggml-cuda/mmq-few.cuh b/ggml/src/ggml-cuda/mmq-few.cuh
-index 8a1a4db8f..31e60855a 100644
+index c8c9a9a97..8de08118b 100644
 --- a/ggml/src/ggml-cuda/mmq-few.cuh
 +++ b/ggml/src/ggml-cuda/mmq-few.cuh
-@@ -2,6 +2,10 @@
+@@ -4,6 +4,10 @@
  
- #include "common.cuh"
+ #include "mm.cuh"
  
 +// EuLLM: whether few-row MMQ may be used. GGML_CUDA_MMQ_FEW=0 turns it off; the CUDA backend's proc
 +// "ggml_backend_cuda_set_mmq_few" sets it, for a program whose drafts must be checked with the numbers of one token.

@@ -455,7 +455,7 @@ impl MtmdBitmap {
     /// Create a bitmap from a file.
     ///
     /// Supported formats:
-    /// - Images: formats supported by `stb_image` (jpg, png, bmp, gif, etc.)
+    /// - Images: jpg, png, gif, bmp, tga and pnm (decoded by Wuffs)
     /// - Audio: formats supported by miniaudio (wav, mp3, flac)
     ///
     /// Audio files are auto-detected based on magic bytes.
@@ -504,7 +504,7 @@ impl MtmdBitmap {
     /// Create a bitmap from a buffer containing file data.
     ///
     /// Supported formats:
-    /// - Images: formats supported by `stb_image` (jpg, png, bmp, gif, etc.)
+    /// - Images: jpg, png, gif, bmp, tga and pnm (decoded by Wuffs)
     /// - Audio: formats supported by miniaudio (wav, mp3, flac)
     ///
     /// Audio files are auto-detected based on magic bytes.

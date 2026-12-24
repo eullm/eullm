@@ -1062,7 +1062,8 @@ fn main() {
         config.define("GGML_VULKAN", "ON");
         match target_os {
             TargetOs::Windows(_) => {
-                // The SDK gives the headers and glslc; the loader (vulkan-1.dll) is not
+                // The SDK gives the headers (the shader compiler, Shaderc, is built from source
+                // and linked in since llama.cpp b13685); the loader (vulkan-1.dll) is not
                 // linked, ggml-vulkan opens it at run time (EuLLM patch 0017), so the program
                 // starts on a machine without it.
                 env::var("VULKAN_SDK").expect(
@@ -1600,26 +1601,29 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=mkl_rt");
     }
 
-    // MTMD depends on the hashing functionality.
+    // MTMD depends on two vendored libraries that llama.cpp does not install: the
+    // hashing functionality and, since b13685, Wuffs, which decodes the images.
     if cfg!(feature = "mtmd") && !build_shared_libs {
-        let dir = build_dir
-            .join("build")
-            .join("vendor")
-            .join("hash")
-            .join("**");
-        let vendor_hash_libs = extract_lib_names(&dir, &target_os, false);
-        assert_eq!(
-            vendor_hash_libs.len(),
-            1,
-            "unknown vendor-hash archive found in {dir:?}: {vendor_hash_libs:?}",
-        );
+        for vendored in ["hash", "wuffs"] {
+            let dir = build_dir
+                .join("build")
+                .join("vendor")
+                .join(vendored)
+                .join("**");
+            let libs = extract_lib_names(&dir, &target_os, false);
+            assert_eq!(
+                libs.len(),
+                1,
+                "unknown vendor-{vendored} archive found in {dir:?}: {libs:?}",
+            );
 
-        let lib = &vendor_hash_libs[0];
-        println!(
-            "cargo:rustc-link-search=native={}",
-            lib.parent().unwrap().display()
-        );
-        println!("cargo:rustc-link-lib=static={}", lib_name(lib));
+            let lib = &libs[0];
+            println!(
+                "cargo:rustc-link-search=native={}",
+                lib.parent().unwrap().display()
+            );
+            println!("cargo:rustc-link-lib=static={}", lib_name(lib));
+        }
     }
 
     // Link libraries

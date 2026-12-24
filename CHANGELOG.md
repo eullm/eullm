@@ -13,6 +13,16 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
+## Unreleased
+
+### Added
+- **Mistral 5 (NemoChonk).** Mistral 5 Nano and Flash load instead of failing with `unknown model architecture: 'nemochonk'`.
+
+### Changed
+- **llama.cpp b13685.** On NVIDIA cards the MoE expert cache (`--moe-cache`) finds and uploads the experts of a decode step without going back to the CPU at every layer, where the experts of a step fit in the cache; where they do not, it works as before. Fixed upstream: word splitting in the GPT-4o and Tekken tokenizers, an out-of-bounds write in MoE products on CUDA, several jinja filters. A request with tools and `tool_choice: "none"` now tells the model in the prompt not to call them.
+- **The first answer on a Vulkan card takes longer.** The shaders are now compiled when the card first needs them, at every start, instead of being built into the binary.
+- **Building with Vulkan** no longer needs `glslc` or the SPIR-V headers; it needs Python 3 and downloads the sources of the shader compiler (Shaderc).
+
 ## 0.10.60 — 2026-12-22
 
 ### Fixed
