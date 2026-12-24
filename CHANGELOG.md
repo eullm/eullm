@@ -16,7 +16,7 @@ something changed, less so for understanding what it means.
 ## Unreleased
 
 ### Fixed
-- **The Windows build for Radeon cards (ROCm) is back.** 0.10.70 came out without `eullm-windows-x64-rocm.zip`: a function new in llama.cpp b13685 needs a compiler library that is not linked on Windows. Until the next release, `eullm-windows-x64-vulkan.zip` runs on Radeon cards too. Nothing changes on the other builds.
+- **The ROCm builds for consumer Radeon cards are back.** 0.10.70 came out without `eullm-linux-x64-rocm-consumer` and `eullm-windows-x64-rocm.zip`: a function new in llama.cpp b13685 needs a compiler library those two builds do not link. The Vulkan builds of 0.10.70 run on Radeon cards too. Nothing changes on the other builds.
 
 ## 0.10.70 — 2026-12-24
 
