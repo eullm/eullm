@@ -17,6 +17,7 @@ something changed, less so for understanding what it means.
 
 ### Added
 - **Mistral 5 (NemoChonk).** Mistral 5 Nano and Flash load instead of failing with `unknown model architecture: 'nemochonk'`.
+- **A long load says how far it is.** After 3 seconds a line in the terminal shows the GB read, the total, the time taken and about how long is left; in a log file a line every 30 seconds. Where the system does not say how much of the file has been read (macOS and Windows, before llama.cpp starts placing the model), it shows the time alone.
 
 ### Changed
 - **llama.cpp b13685.** On NVIDIA cards the MoE expert cache (`--moe-cache`) finds and uploads the experts of a decode step without going back to the CPU at every layer, where the experts of a step fit in the cache; where they do not, it works as before. Fixed upstream: word splitting in the GPT-4o and Tekken tokenizers, an out-of-bounds write in MoE products on CUDA, several jinja filters. A request with tools and `tool_choice: "none"` now tells the model in the prompt not to call them.

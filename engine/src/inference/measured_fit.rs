@@ -322,7 +322,7 @@ pub(crate) fn run(
         let cparams = super::build_ctx_params(&probe, ctx_size)
             .with_n_seq_max(n_seq_max)
             .with_n_outputs_max(n_outputs_max);
-        let rows = super::with_text_model_params(&probe, gpu_layers, |params| {
+        let rows = super::with_text_model_params(&probe, gpu_layers, None, |params| {
             params.measure_device_memory(&path, &cparams)
         })
         .ok()??;
@@ -638,7 +638,7 @@ fn run_across_gpus(
         let cparams = super::build_ctx_params(&probe, ctx_size)
             .with_n_seq_max(n_seq_max)
             .with_n_outputs_max(n_outputs_max);
-        let rows = super::with_text_model_params(&probe, gpu_layers, |params| {
+        let rows = super::with_text_model_params(&probe, gpu_layers, None, |params| {
             params.measure_device_memory(&path, &cparams)
         })
         .ok()??;
@@ -807,7 +807,7 @@ fn run_cache_across_gpus(
         let cparams = super::build_ctx_params(&probe, ctx_size)
             .with_n_seq_max(n_seq_max)
             .with_n_outputs_max(n_outputs_max);
-        let rows = super::with_text_model_params(&probe, gpu_layers, |params| {
+        let rows = super::with_text_model_params(&probe, gpu_layers, None, |params| {
             params.measure_device_memory(&path, &cparams)
         })
         .ok()??;

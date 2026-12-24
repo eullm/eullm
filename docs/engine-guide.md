@@ -415,6 +415,22 @@ written to a log, a manifest or the audit trail. Without `HF_TOKEN` nothing
 changes. There is no command-line flag for it on purpose: a token on the
 command line is visible to every local user in `ps`.
 
+### How far a load is
+
+A load that takes more than 3 seconds shows a line on the terminal, rewritten
+every second:
+
+```
+Reading the model: 18.4 of 50.0 GB (36%), 1m 32s, about 2m 38s left
+```
+
+With the file mapped (the default) `Reading` is the file coming from the disk
+into memory, and `Loading` what follows, the model being placed on the GPU;
+with `--no-mmap` there is `Loading` only, which reads the file as it goes. The
+time left is an estimate from the average speed so far. Where the output goes
+to a file it is a log line every 30 seconds. The GB read before `Loading` are
+known on Linux only: macOS and Windows show the time alone until then.
+
 ### Reading the model ahead of its load (`--load-threads`, experimental)
 
 `--load-threads N` has N threads read the model file, every part of a split

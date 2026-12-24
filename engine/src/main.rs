@@ -16,6 +16,7 @@ mod gguf_patch;
 mod inference;
 mod lineedit;
 mod llama_archs;
+mod load_progress;
 mod models;
 mod monitor;
 mod picker;
