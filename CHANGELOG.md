@@ -13,7 +13,7 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
-## Unreleased
+## 0.10.70 — 2026-12-24
 
 ### Added
 - **Mistral 5 (NemoChonk).** Mistral 5 Nano and Flash load instead of failing with `unknown model architecture: 'nemochonk'`.
