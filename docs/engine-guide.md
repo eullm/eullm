@@ -890,9 +890,17 @@ gets an expert cache:
   of 58.1. `--n-ubatch` sets it either way: 512 for the fastest writing, 4096
   for the fastest reading (1,240 there, 47.1 writing).
 - reads the model into memory, as `--no-mmap` does, when pinning its experts
-  leaves a quarter of the RAM and at least 8 GiB to everything else. `--mmap`
-  keeps the file mapped. Where the RAM's size is not known (Windows), the file
-  stays mapped; `--no-mmap` reads it in anyway.
+  leaves a quarter of the RAM and at least 8 GiB to everything else, or when
+  the RAM free at that moment holds them and leaves a sixteenth of itself and
+  at least 4 GiB (Linux, outside a cgroup memory limit). `--mmap` keeps the
+  file mapped. Where the RAM's size is not known (Windows), the file stays
+  mapped; `--no-mmap` reads it in anyway.
+
+  It matters most when the experts nearly fill the RAM: Mistral 5 Nano (46.22
+  GiB of experts, 60.7 GiB of RAM, an RTX 5070 Ti, the file on a hard disk)
+  wrote 4.4 tokens/s mapped, its experts read from the disk again and again,
+  and 66 read into memory. When they do not fit, the load says `SLOW, the RAM
+  is short` and how much to free.
 
 The startup log says what it chose and why. With both, the command above
 needs neither flag:

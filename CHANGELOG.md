@@ -17,6 +17,7 @@ something changed, less so for understanding what it means.
 
 ### Added
 - **Mistral 5 (NemoChonk).** Mistral 5 Nano and Flash load instead of failing with `unknown model architecture: 'nemochonk'`.
+- **A MoE model whose experts nearly fill the RAM is read into memory by itself when the free RAM holds them.** Until now it was, without `--no-mmap`, only if a quarter of the whole RAM was left over: Mistral 5 Nano on a 60.7 GiB PC missed that by 0.7 GiB, stayed mapped, and wrote 4.4 tokens/s from the hard disk instead of 66. Now 4 GiB of the RAM free at that moment, or a sixteenth of it, are enough to leave (Linux). Models that were read into memory before still are. When the RAM is short, the load says it will be slow and how much to free.
 - **A long load says how far it is.** After 3 seconds a line in the terminal shows the GB read, the total, the time taken and about how long is left; in a log file a line every 30 seconds. Where the system does not say how much of the file has been read (macOS and Windows, before llama.cpp starts placing the model), it shows the time alone.
 
 ### Changed

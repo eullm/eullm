@@ -2250,8 +2250,8 @@ pub struct MoePrefetch {
     pub no_mmap: bool,
     /// `--mmap`.
     pub keep_mapped: bool,
-    /// The machine's RAM, `None` where it cannot be read.
-    pub ram_total: Option<u64>,
+    /// The machine's RAM when the load is sized.
+    pub ram: Ram,
 }
 
 impl MoePrefetch {
@@ -2259,7 +2259,7 @@ impl MoePrefetch {
     /// use: all of them where those experts are pinned, none otherwise.
     pub fn slots_for(&self, host_bytes: u64) -> u32 {
         let (pinned, _) =
-            plan_read_into_memory(self.no_mmap, self.keep_mapped, host_bytes, self.ram_total);
+            plan_read_into_memory(self.no_mmap, self.keep_mapped, host_bytes, self.ram);
         if pinned {
             self.slots
         } else {
@@ -2495,16 +2495,50 @@ pub fn plan_moe_cache(
     })
 }
 
-/// Whether pinning `host_bytes` of experts leaves the rest of the machine
-/// enough RAM: a quarter of it, and at least 8 GiB. Pinned pages can be
-/// neither swapped out nor dropped. The same rule the expert cache's own
-/// pinning applies (llama.cpp patch `0002`).
-pub fn pin_fits_in_ram(host_bytes: u64, ram_total: u64) -> bool {
-    host_bytes <= ram_total.saturating_sub(pinned_ram_reserve(ram_total))
+/// The machine's RAM, as far as it can be read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Ram {
+    /// All of it. `None` on Windows.
+    pub total: Option<u64>,
+    /// What programs can still take without swapping. `None` off Linux, and
+    /// under a cgroup memory limit, whose own use this figure leaves out.
+    pub available: Option<u64>,
 }
 
-fn pinned_ram_reserve(ram_total: u64) -> u64 {
-    (ram_total / 4).max(8 << 30)
+impl Ram {
+    /// As it is now: read it once the models a load replaces are gone.
+    pub fn now() -> Self {
+        Self {
+            total: system_ram_bytes(),
+            available: crate::readahead::memory_free_to_take(),
+        }
+    }
+}
+
+/// Whether `host_bytes` of experts can be pinned, that is held in pages that
+/// can be neither swapped out nor dropped. Either is enough:
+///
+/// - they leave a quarter of the RAM, and at least 8 GiB: the rule the expert
+///   cache's own pinning applies (llama.cpp patch `0002`), which does not
+///   look at what is in use;
+/// - they fit in the RAM that is free now and leave [`free_ram_to_keep`] of
+///   it. The first rule alone kept Mistral 5 Nano (46.22 GiB of experts, 60.7
+///   GiB of RAM) mapped for want of 0.7 GiB, its experts read again from a
+///   hard disk while it wrote: 4.4 tokens/s, against 66 read into memory
+///   (RTX 5070 Ti, 24-12-2026).
+pub fn pin_fits_in_ram(host_bytes: u64, ram: Ram) -> bool {
+    ram.total
+        .is_some_and(|total| host_bytes <= total.saturating_sub((total / 4).max(8 << 30)))
+        || ram
+            .available
+            .is_some_and(|free| host_bytes.saturating_add(free_ram_to_keep(free)) <= free)
+}
+
+/// Of `free` bytes of RAM, what pinned experts leave to the programs already
+/// running, whose own memory `free` does not count, and to the engine: a
+/// sixteenth, and at least 4 GiB.
+fn free_ram_to_keep(free: u64) -> u64 {
+    (free / 16).max(4 << 30)
 }
 
 /// Whether a load reads the model into memory instead of mapping its file,
@@ -2512,12 +2546,12 @@ fn pinned_ram_reserve(ram_total: u64) -> u64 {
 /// always reads it in. With an expert cache (`cache_host_bytes` of experts
 /// in RAM), reading it in is what puts those experts in pinned memory, which
 /// the GPU copies from at the bus's speed: done whenever the RAM can spare
-/// them, unless `--mmap` keeps the file mapped.
+/// them (see [`pin_fits_in_ram`]), unless `--mmap` keeps the file mapped.
 pub fn plan_read_into_memory(
     no_mmap: bool,
     keep_mapped: bool,
     cache_host_bytes: u64,
-    ram_total: Option<u64>,
+    ram: Ram,
 ) -> (bool, Option<String>) {
     if no_mmap {
         return (true, None);
@@ -2525,35 +2559,54 @@ pub fn plan_read_into_memory(
     if keep_mapped || cache_host_bytes == 0 {
         return (false, None);
     }
-    match ram_total {
-        Some(ram) if pin_fits_in_ram(cache_host_bytes, ram) => (
+    let experts = gib(cache_host_bytes);
+    if pin_fits_in_ram(cache_host_bytes, ram) {
+        return (
             true,
             Some(format!(
-                "experts in RAM: reading the model into memory, so that its {} of them \
-                 are pinned for the GPU's copies (--mmap keeps the file mapped)",
-                gib(cache_host_bytes)
+                "experts in RAM: reading the model into memory, so that its {experts} of them \
+                 are pinned for the GPU's copies (--mmap keeps the file mapped)"
             )),
-        ),
-        Some(ram) => (
-            false,
-            Some(format!(
-                "experts in RAM: keeping the model file mapped: pinning its {} of experts in RAM \
-                 would leave less than {} of the {} of RAM to the rest (--no-mmap reads it \
-                 into memory anyway)",
-                gib(cache_host_bytes),
-                gib(pinned_ram_reserve(ram)),
-                gib(ram)
-            )),
-        ),
-        None => (
-            false,
-            Some(
-                "experts in RAM: keeping the model file mapped: the size of the RAM is not known \
-                 here (--no-mmap reads it into memory anyway)"
-                    .to_string(),
-            ),
-        ),
+        );
     }
+    let why = match ram {
+        Ram {
+            available: Some(free),
+            total,
+        } => {
+            let need = cache_host_bytes.saturating_add(free_ram_to_keep(free));
+            // What no closing of programs could free is not asked for.
+            let advice = if total.is_some_and(|total| need < total) {
+                format!(
+                    "Close programs to free {} more, or choose a smaller quantization",
+                    gib(need - free)
+                )
+            } else {
+                "Choose a smaller quantization".to_string()
+            };
+            format!(
+                "experts in RAM: SLOW, the RAM is short: {experts} of experts and {} to spare \
+                 do not fit in the {} free now, so the model file stays mapped and experts may \
+                 be read from the disk again while it answers, many times slower. {advice} \
+                 (--no-mmap reads it into memory anyway)",
+                gib(free_ram_to_keep(free)),
+                gib(free)
+            )
+        }
+        Ram {
+            total: Some(total), ..
+        } => format!(
+            "experts in RAM: keeping the model file mapped: pinning its {experts} of experts in \
+             RAM would leave less than {} of the {} of RAM to the rest (--no-mmap reads it into \
+             memory anyway)",
+            gib((total / 4).max(8 << 30)),
+            gib(total)
+        ),
+        Ram { .. } => "experts in RAM: keeping the model file mapped: the size of the RAM is not \
+                       known here (--no-mmap reads it into memory anyway)"
+            .to_string(),
+    };
+    (false, Some(why))
 }
 
 /// Whether every layer of the model, and every expert, goes to the GPUs:
@@ -5259,16 +5312,16 @@ mod plan_offload_tests {
 
         // With an expert cache, pinned is what reading the model into memory
         // decides: whenever the RAM can spare the experts, unless --mmap.
-        let ram = Some(62 * GIB);
-        let asked = |no_mmap, keep_mapped, ram_total| MoePrefetch {
+        let ram = ram_of(62 * GIB);
+        let asked = |no_mmap, keep_mapped, ram| MoePrefetch {
             slots: 4,
             no_mmap,
             keep_mapped,
-            ram_total,
+            ram,
         };
         assert_eq!(asked(false, false, ram).slots_for(33 * GIB), 4);
         assert_eq!(asked(false, false, ram).slots_for(50 * GIB), 0);
-        assert_eq!(asked(false, false, None).slots_for(33 * GIB), 0);
+        assert_eq!(asked(false, false, Ram::default()).slots_for(33 * GIB), 0);
         assert_eq!(asked(false, true, ram).slots_for(33 * GIB), 0);
         assert_eq!(asked(true, false, ram).slots_for(50 * GIB), 4);
     }
@@ -5279,10 +5332,9 @@ mod plan_offload_tests {
     #[test]
     fn an_expert_cache_leaves_the_prefetch_its_slots_where_it_can() {
         let (info, layout, _) = moe();
-        let ram = Some(62 * GIB);
         let four = MoePrefetch {
             slots: 4,
-            ram_total: ram,
+            ram: ram_of(62 * GIB),
             ..Default::default()
         };
         let cache = |request, vram: (u64, u64), auto_n_ubatch, prefetch| {
@@ -5323,7 +5375,7 @@ mod plan_offload_tests {
                 ..four
             },
             MoePrefetch {
-                ram_total: Some(16 * GIB),
+                ram: ram_of(16 * GIB),
                 ..four
             },
         ] {
@@ -5378,7 +5430,7 @@ mod plan_offload_tests {
                 moe_cache: Some(MoeCache::Auto),
                 moe_prefetch: MoePrefetch {
                     slots: 4,
-                    ram_total: Some(62 * GIB),
+                    ram: ram_of(62 * GIB),
                     ..Default::default()
                 },
                 ..flags()
@@ -5413,20 +5465,98 @@ mod plan_offload_tests {
         assert_eq!(usual.moe_prefetch_bytes, 0);
     }
 
-    /// Pinned experts must leave a quarter of the RAM, and at least 8 GiB.
+    /// RAM of which only the size is known.
+    fn ram_of(total: u64) -> Ram {
+        Ram {
+            total: Some(total),
+            available: None,
+        }
+    }
+
+    /// Experts that do not leave a quarter of the RAM are pinned all the same
+    /// where what is free now holds them with room to spare. Mistral 5 Nano on
+    /// the reference PC, 24-12-2026: 46.22 GiB of experts, 60.7 GiB of RAM.
+    #[test]
+    fn experts_are_pinned_when_the_free_ram_holds_them() {
+        let (experts, total) = (46 * GIB + 225 * MIB, 60 * GIB + 717 * MIB);
+        let ram = |free| Ram {
+            available: Some(free),
+            ..ram_of(total)
+        };
+        assert!(!pin_fits_in_ram(experts, ram_of(total)));
+        assert!(pin_fits_in_ram(experts, ram(54 * GIB)));
+        assert!(pin_fits_in_ram(experts, ram(experts + 4 * GIB)));
+        assert!(!pin_fits_in_ram(experts, ram(experts + 4 * GIB - 1)));
+        // A sixteenth of a large machine's.
+        let large = Ram {
+            total: Some(512 * GIB),
+            available: Some(480 * GIB),
+        };
+        assert!(pin_fits_in_ram(450 * GIB, large));
+        assert!(!pin_fits_in_ram(451 * GIB, large));
+    }
+
+    /// The free RAM only ever adds: whatever was read into memory on the size
+    /// of the RAM alone still is, however little is free.
+    #[test]
+    fn little_free_ram_takes_nothing_from_a_model_that_was_pinned() {
+        for total in [16, 32, 62, 128, 512] {
+            for experts in 0..=total {
+                for free in [0, 1, total / 4, total / 2, total] {
+                    let ram = Ram {
+                        available: Some(free * GIB),
+                        ..ram_of(total * GIB)
+                    };
+                    assert!(
+                        pin_fits_in_ram(experts * GIB, ram)
+                            || !pin_fits_in_ram(experts * GIB, ram_of(total * GIB)),
+                        "{experts} of {total} GiB, {free} free"
+                    );
+                }
+            }
+        }
+    }
+
+    /// When the free RAM is what falls short the line says it will be slow,
+    /// and how much to free, unless no closing of programs could free it.
+    #[test]
+    fn a_load_short_of_ram_says_so_and_what_would_help() {
+        let short = |experts, free| {
+            let ram = Ram {
+                available: Some(free),
+                ..ram_of(60 * GIB)
+            };
+            let (read, why) = plan_read_into_memory(false, false, experts, ram);
+            assert!(!read);
+            why.unwrap()
+        };
+        let why = short(46 * GIB, 44 * GIB);
+        assert!(
+            why.contains("SLOW") && why.contains("free 6.00 GiB more"),
+            "{why}"
+        );
+        let why = short(58 * GIB, 50 * GIB);
+        assert!(
+            why.contains("SLOW") && !why.contains("Close programs"),
+            "{why}"
+        );
+    }
+
+    /// Pinned experts leave a quarter of the RAM, and at least 8 GiB, where
+    /// what is free is not known.
     #[test]
     fn experts_are_pinned_only_when_the_ram_can_spare_them() {
         // The reference PC: 62.7 GiB of RAM, 33.02 GiB of experts.
-        let ram = 62 * GIB + 700 * MIB;
+        let ram = ram_of(62 * GIB + 700 * MIB);
         assert!(pin_fits_in_ram(33 * GIB, ram));
         assert!(!pin_fits_in_ram(48 * GIB, ram));
         // On 32 GiB the floor is 8 GiB, a quarter.
-        assert!(pin_fits_in_ram(24 * GIB, 32 * GIB));
-        assert!(!pin_fits_in_ram(24 * GIB + MIB, 32 * GIB));
+        assert!(pin_fits_in_ram(24 * GIB, ram_of(32 * GIB)));
+        assert!(!pin_fits_in_ram(24 * GIB + MIB, ram_of(32 * GIB)));
         // On 16 GiB the 8 GiB floor is more than a quarter.
-        assert!(pin_fits_in_ram(8 * GIB, 16 * GIB));
-        assert!(!pin_fits_in_ram(9 * GIB, 16 * GIB));
-        assert!(!pin_fits_in_ram(GIB, 4 * GIB));
+        assert!(pin_fits_in_ram(8 * GIB, ram_of(16 * GIB)));
+        assert!(!pin_fits_in_ram(9 * GIB, ram_of(16 * GIB)));
+        assert!(!pin_fits_in_ram(GIB, ram_of(4 * GIB)));
     }
 
     /// `--no-mmap` always reads the model in; an expert cache does when the
@@ -5434,8 +5564,8 @@ mod plan_offload_tests {
     /// mapping.
     #[test]
     fn an_expert_cache_reads_the_model_into_memory_when_the_ram_allows() {
-        let ram = Some(62 * GIB);
-        assert_eq!(plan_read_into_memory(true, false, 0, None), (true, None));
+        let (ram, unknown) = (ram_of(62 * GIB), Ram::default());
+        assert_eq!(plan_read_into_memory(true, false, 0, unknown), (true, None));
         assert_eq!(plan_read_into_memory(false, false, 0, ram), (false, None));
         assert_eq!(plan_read_into_memory(false, true, 33 * GIB, ram), (false, None));
 
@@ -5445,7 +5575,7 @@ mod plan_offload_tests {
         let (read, why) = plan_read_into_memory(false, false, 50 * GIB, ram);
         assert!(!read);
         assert!(why.unwrap().contains("--no-mmap reads"));
-        let (read, why) = plan_read_into_memory(false, false, 33 * GIB, None);
+        let (read, why) = plan_read_into_memory(false, false, 33 * GIB, unknown);
         assert!(!read);
         assert!(why.unwrap().contains("not known"));
     }

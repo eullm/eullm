@@ -534,7 +534,6 @@ impl AppState {
         } else {
             0
         };
-        let ram_total = crate::fit::system_ram_bytes();
         // Laid out as this load will lay out its KV cache: what the
         // sliding-window layers of a Gemma take depends on it
         // (`fit::SlidingWindow`).
@@ -593,7 +592,8 @@ impl AppState {
                     slots: moe_prefetch,
                     no_mmap: self.no_mmap,
                     keep_mapped: self.mmap,
-                    ram_total,
+                    // `size_load` reads it, once room has been made.
+                    ram: crate::fit::Ram::default(),
                 },
             },
             mtp_reserve,
@@ -773,10 +773,12 @@ impl AppState {
                 self.no_mmap,
                 self.mmap,
                 plan.as_ref().map_or(0, |plan| plan.moe_cache_host_bytes),
-                ram_total,
+                crate::fit::Ram::now(),
             );
-            if let Some(why) = why {
-                tracing::info!("{why}");
+            match why {
+                Some(why) if load_no_mmap => tracing::info!("{why}"),
+                Some(why) => tracing::warn!("{why}"),
+                None => {}
             }
             // A model that goes to the GPUs whole and is more than half the
             // memory, or on a network file system, is read in: mapped, it
@@ -1297,6 +1299,9 @@ impl AppState {
         // Counted below as reserved; the context the decision model keeps
         // between requests must not show up as used as well.
         self.release_decision_context().await;
+        // The models this load replaces are gone by now, and their RAM free.
+        let mut flags = sizing.flags;
+        flags.moe_prefetch.ram = crate::fit::Ram::now();
         let reserve_bytes = self
             .reserved_embedding_bytes()
             .await
@@ -1318,7 +1323,7 @@ impl AppState {
             sizing.kv_bpe_v,
             reserve_bytes,
             sizing.mmproj_bytes,
-            sizing.flags,
+            flags,
         )
     }
 
