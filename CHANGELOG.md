@@ -13,10 +13,10 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
-## Unreleased
+## 0.10.71 — 2026-12-25
 
 ### Fixed
-- **The ROCm builds for consumer Radeon cards are back.** 0.10.70 came out without `eullm-linux-x64-rocm-consumer` and `eullm-windows-x64-rocm.zip`: a function new in llama.cpp b13685 needs a compiler library those two builds do not link. The Vulkan builds of 0.10.70 run on Radeon cards too. Nothing changes on the other builds.
+- **The ROCm builds for consumer Radeon cards are back.** 0.10.70 came out without `eullm-linux-x64-rocm-consumer` and `eullm-windows-x64-rocm.zip`: a function new in llama.cpp b13685 needs a compiler library those two builds do not link. Nothing changes on the other builds: from 0.10.70 there is no need to update them.
 
 ## 0.10.70 — 2026-12-24
 
