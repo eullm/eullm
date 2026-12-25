@@ -1,0 +1,26 @@
+Convert the value of a BF16 fill with ggml_fp32_to_bf16 instead of a cast to
+nv_bfloat16.
+
+ggml_cuda_op_fill converts it on the host. Built for HIP the type is clang's
+__bf16, and the cast a call to __truncsfbf2 of compiler-rt. Rust links with
+link.exe on Windows and with gcc on Linux: the first is not given that library,
+and libgcc has the function only from GCC 13 (Ubuntu 22.04 has 11). The two
+0.10.70 builds for consumer Radeon cards, Linux and Windows, failed at their
+last step with that one symbol unresolved. New with the BF16 fill of #33024.
+The bits written are the same.
+
+diff --git a/ggml/src/ggml-cuda/fill.cu b/ggml/src/ggml-cuda/fill.cu
+index a1288737e..81553f952 100644
+--- a/ggml/src/ggml-cuda/fill.cu
++++ b/ggml/src/ggml-cuda/fill.cu
+@@ -33,7 +33,9 @@ void ggml_cuda_op_fill(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+             fill_kernel<<<num_blocks, CUDA_FILL_BLOCK_SIZE, 0, stream>>>((half *)dst_d, k, ggml_cuda_cast<half>(value));
+             break;
+         case GGML_TYPE_BF16:
+-            fill_kernel<<<num_blocks, CUDA_FILL_BLOCK_SIZE, 0, stream>>>((nv_bfloat16 *)dst_d, k, ggml_cuda_cast<nv_bfloat16>(value));
++            // converted by ggml, not by a cast to nv_bfloat16: this runs on the host, where a HIP build's
++            // __bf16 cast calls __truncsfbf2 of compiler-rt, which neither link.exe nor an older libgcc has
++            fill_kernel<<<num_blocks, CUDA_FILL_BLOCK_SIZE, 0, stream>>>((ggml_bf16_t *)dst_d, k, ggml_fp32_to_bf16(value));
+             break;
+         default:
+             GGML_ABORT("unsupported type");
