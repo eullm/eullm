@@ -20,9 +20,12 @@
 #
 # A seed whose merged weights the scratch's cleanup removed is merged again
 # first (remerge). The soups go to $WORK/eullm_runs/soup, not the scratch
-# (87% full on 23-12): 28 GB for the 14B, 16 GB for the 8B. The averaging is
-# serial work (30 GB is enough: one shard and one tensor at a time); the 14B's
-# merges and packaging take one GPU, as its rounds' do.
+# (87% full on 23-12). The 8B's averaging is serial work. The 14B's is not:
+# the CPT models are saved in float32 (a 14B is 56 GB) and on 23-12 its
+# averaging ran out of the serial partition's 30 GB (OUT_OF_MEMORY, with its
+# packaging, exams and judges behind it), so it takes a GPU node's 120 GB for
+# two hours, as the 14B's merges and packaging do. Run again, the plan queues
+# only what is missing: the 14B's soup and what follows it.
 # Idempotent: run again, it queues only what is missing.
 cd "$WORK/eullm" || exit 1
 source forge/scripts/leonardo/lanes.sh && type baseline remerge pcf_exam >/dev/null && echo "lanes ok" || exit 1
@@ -52,8 +55,10 @@ soup() {
         j=$(squeue --me -h -n "eullm-soup-$n" -o %i | tail -1)
         echo "$n: averaging queued already (job $j)"
     else
-        # shellcheck disable=SC2046
-        j=$(sbatch --parsable $(cpu_part) -t 01:00:00 ${deps:+-d afterok$deps} -J "eullm-soup-$n" \
+        local where t=01:00:00
+        if [ -n "$big" ]; then where="-p boost_usr_prod $G1" t=02:00:00; else where=$(cpu_part); fi
+        # shellcheck disable=SC2086
+        j=$(sbatch --parsable $where -t $t ${deps:+-d afterok$deps} -J "eullm-soup-$n" \
             -o "$SOUP/$n-%j.out" \
             --wrap "source $L/env.sh && python $WORK/eullm/forge/scripts/average_models.py $out $G/$a/merged $G/$b/merged") ||
             return 1
