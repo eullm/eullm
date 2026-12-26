@@ -21,10 +21,10 @@
 # A seed whose merged weights the scratch's cleanup removed is merged again
 # first (remerge). The soups go to $WORK/eullm_runs/soup, not the scratch
 # (87% full on 23-12). The 8B's averaging is serial work. The 14B's is not:
-# the CPT models are saved in float32 (a 14B is 56 GB) and on 23-12 its
-# averaging ran out of the serial partition's 30 GB (OUT_OF_MEMORY, with its
-# packaging, exams and judges behind it), so it takes a GPU node's 120 GB for
-# two hours, as the 14B's merges and packaging do. Run again, the plan queues
+# on 23-12 it ran out of the serial partition's 30 GB (OUT_OF_MEMORY, with its
+# packaging, exams and judges behind it; why is not established, the shard
+# sizes or the files read through memory maps), so it takes a GPU node's
+# 120 GB for two hours, as the 14B's merges and packaging do. Run again, the plan queues
 # only what is missing: the 14B's soup and what follows it.
 # Idempotent: run again, it queues only what is missing.
 cd "$WORK/eullm" || exit 1

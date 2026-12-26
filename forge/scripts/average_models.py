@@ -18,9 +18,9 @@ Every model is a directory of Hugging Face safetensors weights, sharded with
 must be the same, by name and shape, in all of them. The mean is taken in
 float32, one tensor at a time, and written in the first model's dtype and
 shard layout, so the memory needed is one output shard and the tensors being
-read, not the models. It is still more than a shard: the CPT 14B's seeds,
-saved in float32 (56 GB), ran out of the serial partition's 30 GB on 23-12,
-where the 8B's fitted; give a 14B a GPU node's memory.
+read, not the models. It can still be more than a small node holds: the CPT
+14B's seeds ran out of the serial partition's 30 GB on 23-12, where the 8B's
+fitted; give a 14B a GPU node's memory.
 Tensors that are not floating point (integer buffers) are copied from the
 first model. Everything else in the first model's directory (config,
 tokenizer, chat template) is copied as it is.
