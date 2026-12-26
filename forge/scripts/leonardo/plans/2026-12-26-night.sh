@@ -29,8 +29,8 @@ sinfo -p lrd_all_serial -h -o %t 2>/dev/null | grep -qE "^(idle|mix|alloc)-?$" |
 
 G1="--gres=gpu:1 --cpus-per-task=8 --mem=120G"
 G2="--gres=gpu:2 --cpus-per-task=16 --mem=240G"
-C=$WORK/eullm_runs/cpt
-CS=$C/m14-k10/merged
+CR=$WORK/eullm_runs/cpt
+CS=$CR/m14-k10/merged
 M14=$WORK/models/Ministral-3-14B-Instruct-2512
 RP=$WORK/eullm_runs/memory-replay/openbook-v06.text.jsonl
 D10="$CL/v3s/program.jsonl $CL/v3s/rewrites*.jsonl $CL/gemma-ok/rewrites-*.jsonl $CL/gemma2-ok/rewrites-*.jsonl $CL/gemma3-ok/rewrites-*.jsonl $CL/gemma4-ok/rewrites-*.jsonl"
@@ -52,20 +52,20 @@ echo "cpt-m14-k10-opd200s2: packaging $(OPD_LINKS=3 PKG_SBATCH="-p boost_usr_pro
 n=m14-k10-s1
 if queued "eullm-cpt-$n"; then
     last=$(squeue --me -h -n "eullm-cpt-$n" -o %i | sort -n | tail -1)
-elif [ -e "$C/$n/DONE" ]; then
+elif [ -e "$CR/$n/DONE" ]; then
     last=""
 else
-    mkdir -p "$C/$n"
+    mkdir -p "$CR/$n"
     # the 14B stops at 90 minutes, as its first CPT did: a link killed at its
     # wall time while saving left a checkpoint the next could not resume
-    last=$(CPT_MODEL=$M14 CPT_OUT=$C/$n CPT_DATA="$D10" CPT_REPLAY=$RP \
+    last=$(CPT_MODEL=$M14 CPT_OUT=$CR/$n CPT_DATA="$D10" CPT_REPLAY=$RP \
         CPT_ARGS="--epochs 4 --lr 1e-5 --seed 1 --stop-after 5400" \
         bash "$L/submit_chain.sh" "$L/sbatch_cpt_full.slurm" 16 -N 2 -J "eullm-cpt-$n" |
         awk '/submitted/{id=$3} END{print id}')
 fi
 echo "cpt-$n: last link ${last:-done}"
 echo "cpt-$n-opd200: packaging $(OPD_LINKS=3 PKG_SBATCH="-p boost_usr_prod $G1" CB_SBATCH="$G2" \
-    opd "cpt-$n-opd200" "$C/$n/merged" "$R" "--steps 200" "$last")"
+    opd "cpt-$n-opd200" "$CR/$n/merged" "$R" "--steps 200" "$last")"
 
 sleep 5
 squeue --me -h -o "%j %T %D" | sed "s/-[0-9]* / /" | sort | uniq -c
