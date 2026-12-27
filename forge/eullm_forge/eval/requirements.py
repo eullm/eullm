@@ -102,7 +102,7 @@ def context_articles(context) -> tuple[set[tuple[str, str]], bool] | None:
         code = m["code"].strip().replace(" ", "_")
         keys = _KEY.findall(m["arts"])
         if len(keys) == 2 and keys[0].isdigit() and keys[1].isdigit() \
-                and 0 < int(keys[1]) - int(keys[0]) <= 30:
+                and 0 < int(keys[1]) - int(keys[0]):
             keys = [str(n) for n in range(int(keys[0]), int(keys[1]) + 1)]
         out.update((code, k) for k in keys)
     return out, partial
