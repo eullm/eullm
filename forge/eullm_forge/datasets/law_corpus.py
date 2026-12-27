@@ -168,7 +168,9 @@ def excluded(paths: list[Path]) -> tuple[set[tuple[str, str]], set[tuple[str, st
 
     Reads any JSONL whose rows name ``code`` and ``articolo``, at the top or
     in ``metadata`` (the closed-book suite, the exams, the outside test). A
-    row of kind ``esiste_falsa`` names a number that does not exist.
+    row of kind ``esiste_falsa`` names a number that does not exist. Practical
+    items also name the other articles their group needs (``gruppo`` and
+    ``articoli``), and those are asked about too.
     """
     fakes: set[tuple[str, str]] = set()
     asked: set[tuple[str, str]] = set()
@@ -179,6 +181,14 @@ def excluded(paths: list[Path]) -> tuple[set[tuple[str, str]], set[tuple[str, st
                     continue
                 row = json.loads(line)
                 meta = {**row, **(row.get("metadata") or {})}
+                for field in ("gruppo", "articoli"):
+                    refs = meta.get(field) or []
+                    if isinstance(refs, str):
+                        refs = [refs]
+                    for ref in refs:
+                        c, _, a = str(ref).partition(":")
+                        if c and a:
+                            asked.add((c, a.lower()))
                 code, number = meta.get("code"), meta.get("articolo")
                 if not code or not number:
                     continue

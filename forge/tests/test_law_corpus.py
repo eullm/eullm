@@ -92,6 +92,19 @@ def test_numbers_asked_about_by_an_evaluation_are_never_stated_absent(tmp_path):
     assert not any("|594|" in k for k in keys)               # repealed: not rewritten
 
 
+def test_every_article_of_a_practical_evaluation_group_is_asked_about(tmp_path):
+    exam = tmp_path / "practical-heldout.jsonl"
+    exam.write_text(json.dumps({
+        "id": "practical-1",
+        "metadata": {"tipo": "pratica", "code": "codice_civile", "articolo": "1120",
+                     "articoli": ["codice_civile:1120", "codice_civile:1136"],
+                     "gruppo": ["codice_civile:1120", "codice_civile:1136"]},
+    }) + "\n", encoding="utf-8")
+    fakes, asked = excluded([exam])
+    assert fakes == set()
+    assert asked == {("codice_civile", "1120"), ("codice_civile", "1136")}
+
+
 def test_a_rewrite_is_kept_only_if_it_adds_nothing_to_the_article():
     a = articles()[("codice_penale", "624")]
     good = ("L'art. 624 del codice penale punisce chi si appropria di una cosa mobile che "
