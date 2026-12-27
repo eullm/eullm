@@ -58,6 +58,11 @@ def label_of(path: Path) -> str:
     return name.removeprefix("answers-")
 
 
+def _held_out(path: Path) -> bool:
+    name = str(path).lower()
+    return "heldout" in name or "held-out" in name or "norm-exam-answers" in name
+
+
 # An answer that points to texts it was not given: what a model trained to
 # answer from the retrieved statutes says when there are none ("il testo non
 # è tra quelli forniti", "non è presente nella raccolta"). The closed book
@@ -172,6 +177,9 @@ def main(argv: list[str] | None = None) -> int:
                          "their grade (prints items: never on a held-out suite)")
     ap.add_argument("--show-n", type=int, default=3, help="how many answers --show prints")
     args = ap.parse_args(argv)
+    if args.show and any(_held_out(p) for p in [args.suite, *args.answers]):
+        print("[closed-book] --show prints items: not on a held-out suite", file=sys.stderr)
+        return 2
 
     with args.suite.open(encoding="utf-8") as f:
         items = {d["id"]: d for d in map(json.loads, filter(str.strip, f))}
