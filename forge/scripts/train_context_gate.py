@@ -50,12 +50,13 @@ def encode(tok, row: dict, prefix: list[int], suffix: list[int], max_length: int
 
 def best_threshold(probs: list[float], labels: list[int]) -> tuple[float, float]:
     """The threshold with the best balanced accuracy, and that accuracy."""
+    pairs = list(zip(probs, labels, strict=True))
     pos = sum(labels)
     neg = len(labels) - pos
     best = (0.5, 0.0)
     for t in sorted({0.5, *[round(p, 3) for p in probs]}):
-        tp = sum(1 for p, y in zip(probs, labels) if y and p >= t)
-        tn = sum(1 for p, y in zip(probs, labels) if not y and p < t)
+        tp = sum(1 for p, y in pairs if y and p >= t)
+        tn = sum(1 for p, y in pairs if not y and p < t)
         bal = ((tp / pos if pos else 1.0) + (tn / neg if neg else 1.0)) / 2
         if bal > best[1]:
             best = (t, bal)
@@ -71,7 +72,8 @@ def capped_threshold(probs: list[float], labels: list[int], threshold: float,
     wrongly is still answered by a model trained to say what is missing. The
     version-1 gate, chosen on balance alone, stopped half the practical exam.
     """
-    good = sorted(p for p, y in zip(probs, labels) if y)
+    pairs = list(zip(probs, labels, strict=True))
+    good = sorted(p for p, y in pairs if y)
     if not good:
         return threshold
     allowed = int(max_false_gate * len(good))
@@ -80,8 +82,9 @@ def capped_threshold(probs: list[float], labels: list[int], threshold: float,
 
 def report(rows: list[dict], probs: list[float], threshold: float) -> dict:
     """Accuracy at the threshold, overall and per reason."""
+    pairs = list(zip(rows, probs, strict=True))
     by = defaultdict(lambda: [0, 0])
-    for r, p in zip(rows, probs):
+    for r, p in pairs:
         right = (p >= threshold) == bool(r["label"])
         by[r["reason"]][0] += right
         by[r["reason"]][1] += 1
