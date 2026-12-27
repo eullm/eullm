@@ -189,7 +189,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="print the first N flagged citations of each file (not on held-out)")
     args = ap.parse_args(argv)
     if args.show:
-        held = [p.name for p in args.answers if re.search(r"held.?out", p.name, re.IGNORECASE)]
+        held = [str(p) for p in args.answers
+                if re.search(r"held.?out", str(p), re.IGNORECASE)
+                or "norm-exam-answers" in str(p).lower()]
         if held:
             ap.error(f"--show prints answer text; not on held-out answers: {', '.join(held)}")
     known = corpus_articles(NormIndex.from_files(args.norms))
