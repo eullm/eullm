@@ -39,13 +39,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from generate_instructions import (  # noqa: E402
-    DEFAULT_MODEL,
-    EullmGenerator,
-    TransformersGenerator,
-    done_keys,
-)
-
 from eullm_forge.datasets.instruct_gen import GenConfig, Rejected  # noqa: E402
 from eullm_forge.datasets.openbook_gen import (  # noqa: E402
     build_messages,
@@ -55,6 +48,13 @@ from eullm_forge.datasets.openbook_gen import (  # noqa: E402
     parse_openbook,
 )
 from eullm_forge.eval import NormIndex, load_eval_set  # noqa: E402
+from eullm_forge.sharding import parse_shard  # noqa: E402
+from generate_instructions import (  # noqa: E402
+    DEFAULT_MODEL,
+    EullmGenerator,
+    TransformersGenerator,
+    done_keys,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -86,6 +86,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true",
                     help="derive jobs, write the teacher-free pairs, load no model")
     args = ap.parse_args(argv)
+    try:
+        shard = parse_shard(args.shard) or (0, 1)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     if not args.exclude_exam and not args.no_exam:
         print("[ob] give --exclude-exam <exam.jsonl> (or --no-exam if there is none): "
@@ -97,9 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     exclude: set[tuple[str, str]] = set()
     for path in args.exclude_exam:
         exclude |= exam_exclusions(load_eval_set(path))
-    k, _, n = args.shard.partition("/")
     jobs = make_openbook_jobs(index, args.limit, seed=args.seed, exclude=exclude,
-                              per_article=args.per_article, shard=(int(k), int(n or 1)))
+                              per_article=args.per_article, shard=shard)
     rejected_path = args.out.with_name(args.out.name + ".rejected.jsonl")
     done = done_keys(args.out, rejected_path)
     todo = [j for j in jobs if j.key not in done]

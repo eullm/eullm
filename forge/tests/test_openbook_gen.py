@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from eullm_forge.datasets.instruct_gen import Rejected
 from eullm_forge.datasets.openbook_gen import (
     OpenBookJob,
@@ -241,6 +240,18 @@ def test_shards_split_one_draw_without_overlap(index):
              for k in range(3)]
     keys = [j.key for p in parts for j in p]
     assert sorted(keys) == sorted(j.key for j in whole) and len(keys) == len(set(keys))
+
+
+def test_a_malformed_shard_is_refused_before_the_draw(index, tmp_path, capsys):
+    for shard in ((0, 0), (2, 2), (3, 2)):
+        with pytest.raises(ValueError, match="shard"):
+            make_openbook_jobs(index, 10, seed=1, shard=shard)
+    with pytest.raises(SystemExit) as refused:
+        load_script().main(["--norms", str(tmp_path / "missing.jsonl"),
+                            "--out", str(tmp_path / "o.jsonl"), "--limit", "10",
+                            "--shard", "3/2", "--dry-run"])
+    assert refused.value.code == 2
+    assert "shard" in capsys.readouterr().err
 
 
 def test_a_second_question_still_counts_as_the_same_trained_article():

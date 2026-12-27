@@ -62,6 +62,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from eullm_forge.sharding import parse_shard  # noqa: E402
+
 NUMBER_WORDS = ["due", "tre", "quattro", "cinque", "sei", "sette", "otto", "nove", "dieci",
                 "quindici", "venti", "trenta", "quaranta", "sessanta", "novanta", "cento"]
 PARTIES = [("creditore", "debitore"), ("locatore", "conduttore"), ("venditore", "compratore"),
@@ -182,9 +184,10 @@ def prepare_all(norms: list[Path], row_files: list[Path]) -> list[dict]:
 
 def in_shard(item_id: str, shard: str) -> bool:
     """Whether ``item_id`` belongs to ``shard`` ("i/n"; "" is every item)."""
-    if not shard:
+    spec = parse_shard(shard)
+    if spec is None:
         return True
-    i, n = (int(x) for x in shard.split("/"))
+    i, n = spec
     return zlib.crc32(item_id.encode()) % n == i
 
 
@@ -393,6 +396,11 @@ def main(argv=None) -> int:
     fl.add_argument("--out-dir", type=Path, required=True)
     fl.add_argument("verdicts", nargs="+", type=Path)
     a = ap.parse_args(argv)
+    if a.cmd == "check":
+        try:
+            parse_shard(a.shard)
+        except ValueError as exc:
+            ap.error(str(exc))
 
     if a.cmd == "filter":
         flagged = flagged_by_all(a.verdicts, a.checkers)

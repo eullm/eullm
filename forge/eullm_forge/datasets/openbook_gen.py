@@ -130,6 +130,9 @@ def make_openbook_jobs(index: NormIndex, limit: int, *, seed: int = 0,
     """
     if not 1 <= per_article <= len(FOCUS):
         raise ValueError(f"per_article must be 1..{len(FOCUS)}")
+    k, n = shard
+    if n < 1 or not 0 <= k < n:
+        raise ValueError(f"shard must be (k, n) with 0 <= k < n, got {shard!r}")
     rng = random.Random(seed)
     arts = [a for (code, num), a in sorted(articles_from_records(index.records).items())
             if code in CODE_LABELS and (code, num) not in exclude
@@ -158,7 +161,6 @@ def make_openbook_jobs(index: NormIndex, limit: int, *, seed: int = 0,
         jobs.append(OpenBookJob(key=f"ob-m-{code}-{fake}-{i}", kind="missing", code=code,
                                 number=fake, meta={"template": i % len(MISSING_QUESTIONS)}))
     rng.shuffle(jobs)
-    k, n = shard
     return [j for i, j in enumerate(jobs) if i % n == k]
 
 

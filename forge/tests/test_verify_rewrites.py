@@ -67,6 +67,17 @@ def test_prepare_check_report_end_to_end(tmp_path):
     assert "perfect: recall 100%" in text and "flags 0% of 1 corpus rows" in text
 
 
+def test_a_malformed_shard_is_refused():
+    import pytest
+    for bad in ("1/0", "3/3", "x", "1/2/3", "-1/2"):
+        with pytest.raises(ValueError):
+            vr.in_shard("rewrites.jsonl:1", bad)
+    with pytest.raises(SystemExit) as refused:
+        vr.main(["check", "--items", "missing.jsonl", "--out", "v.jsonl",
+                 "--label", "x", "--shard", "1/0"])
+    assert refused.value.code == 2
+
+
 def test_the_whole_corpus_is_checked_in_parts_and_its_flagged_rows_left_out(tmp_path):
     mod = vr
     rows = tmp_path / "rewrites.jsonl"

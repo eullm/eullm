@@ -51,6 +51,18 @@ def test_shards_split_the_questions_without_overlap():
     assert all(ps.in_shard(i, "") for i in ids)
 
 
+def test_a_malformed_shard_is_refused_before_reading_the_prompts(tmp_path, capsys):
+    import pytest
+    for bad in ("1/0", "3/3", "x", "1/2/3", "-1/2"):
+        with pytest.raises(ValueError):
+            ps.in_shard("q0", bad)
+    with pytest.raises(SystemExit) as refused:
+        ps.main(["--prompts", str(tmp_path / "missing.jsonl"),
+                 "--out", str(tmp_path / "s.jsonl"), "--shard", "1/0"])
+    assert refused.value.code == 2
+    assert "shard" in capsys.readouterr().err
+
+
 def test_a_shard_skips_what_the_old_run_did(tmp_path, capsys):
     import json
     prompts = tmp_path / "p.jsonl"
