@@ -32,6 +32,24 @@ def test_subprocess_text_without_encoding_is_found_in_python(tmp_path, capsys):
     assert ":3: subprocess.check_output(text=True)" in out
 
 
+def test_subprocess_aliases_and_direct_imports_are_checked(tmp_path, capsys):
+    code, out = run(tmp_path, "aliases.py", (
+        "from subprocess import run, check_output as co\n"
+        "import subprocess as sp\n"
+        "run(['ls'], text=True)\n"
+        "co(['ls'], universal_newlines=True)\n"
+        "sp.Popen(['ls'], text=True)\n"
+        "run(['ls'], text=True, encoding='utf-8')\n"
+        "sp.run(['ls'])\n"
+    ), capsys)
+    assert code == 1
+    lines = out.splitlines()
+    assert any(":3: subprocess.run(text=True)" in line for line in lines), out
+    assert any(":4: subprocess.check_output(text=True)" in line for line in lines), out
+    assert any(":5: subprocess.Popen(text=True)" in line for line in lines), out
+    assert len(lines) == 3, out
+
+
 def test_what_names_its_encoding_passes(tmp_path, capsys):
     code, out = run(tmp_path, "b.py", (
         "import subprocess\n"
