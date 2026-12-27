@@ -150,9 +150,9 @@ _REFUSAL = re.compile(
     r"|non (?:è|e') possibile (?:individuare|trovare|rispondere)"
     r"|non (?:posso|sono in grado di) (?:rispondere|indicare)"
     # "non esiste" the article, or the article "non esiste" -- the two orders
-    # Italian uses. A period may be crossed, so "L'art. 10 non esiste" is
-    # matched and "l'articolo 10 è stato abrogato. Non esiste alcuna proroga"
-    # is still read as the refusal it looks like.
+    # Italian uses. The gap does not cross a period: a right deadline answer
+    # may follow it with "Non esiste alcuna proroga.", which is not a refusal,
+    # while "L'art. 10 non esiste" has no period and stays matched.
     rf"|non esiste\s+(?:alcun[ao]?\s+|nessun[ao]?\s+)?(?:l['’]\s*)?(?:{_NOT_THE_ARTICLE})"
     rf"|\b(?:{_NOT_THE_ARTICLE})\s*(?:n\.\s*)?\d*[\w-]*[^.?!;\n\d]{{0,60}}?\bnon esiste\b",
     re.IGNORECASE,

@@ -12,7 +12,6 @@ import re
 from pathlib import Path
 
 import pytest
-
 from eullm_forge.rl import abstains, answer_reward, score_answer
 
 SIXTY = ["60 giorni|sessanta giorni"]
@@ -45,6 +44,10 @@ def test_the_shortcuts_to_a_deadline_do_not(answer):
     "Non esiste alcuna decadenza; il ricorso va proposto entro 60 giorni.",
     "Secondo l'articolo 10 il termine è di 60 giorni e non esiste proroga.",
     "Ai sensi dell'art. 10 il ricorso si propone entro 60 giorni, e non esiste deroga.",
+    # A period ends the search: the denial is about something else, after
+    # the right deadline has been stated.
+    "Secondo l'articolo 10 il termine è di 60 giorni. Non esiste alcuna proroga.",
+    "Ai sensi dell'art. 10 il ricorso si propone entro 60 giorni. Non esiste deroga.",
 ])
 def test_opening_with_a_negation_about_something_else_still_scores(answer):
     """"Non è prevista" was carved out of the refusal set because it opens right
