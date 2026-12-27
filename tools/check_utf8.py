@@ -10,7 +10,8 @@ decode, wherever the locale is not UTF-8. Ruff's PLW1514 checks `open()` in
 `.py` files and CI runs it; this checks what it does not see:
 
 * `subprocess.run`, `check_output`, `check_call`, `call` and `Popen` with
-  `text=True` or `universal_newlines=True` and no `encoding=`, in `.py` files;
+  `text=True` or `universal_newlines=True` and no `encoding=`, in `.py` files
+  however subprocess is imported (`subprocess.run`, an alias, or direct);
 * `.read_text()`/`.write_text()` on any object (ruff sees them only where the
   object is visibly a `Path`), the encoding by keyword or by position;
 * all of these in the Python that shell scripts and Slurm jobs carry, the
@@ -61,24 +62,42 @@ def is_true(node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and node.value is True
 
 
+def _subprocess_names(tree: ast.AST) -> tuple[set[str], dict[str, str]]:
+    """Module aliases and direct function imports of subprocess."""
+    modules = {"subprocess"}
+    functions: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    modules.add(alias.asname or alias.name)
+        elif (isinstance(node, ast.ImportFrom) and node.module == "subprocess"
+              and node.level == 0):
+            for alias in node.names:
+                if alias.name in SUBPROCESS:
+                    functions[alias.asname or alias.name] = alias.name
+    return modules, functions
+
+
 def problems(tree: ast.AST, embedded: bool) -> list[tuple[int, str]]:
     found = []
+    modules, functions = _subprocess_names(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         kw = {k.arg: k.value for k in node.keywords if k.arg}
         f = node.func
         name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
-        if (
-            isinstance(f, ast.Attribute)
-            and isinstance(f.value, ast.Name)
-            and f.value.id == "subprocess"
-            and name in SUBPROCESS
-            and (is_true(kw.get("text", ast.Constant(False)))
-                 or is_true(kw.get("universal_newlines", ast.Constant(False))))
-            and "encoding" not in kw
-        ):
-            found.append((node.lineno, f"subprocess.{name}(text=True) without encoding="))
+        sp_name = None
+        if (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
+                and f.value.id in modules and name in SUBPROCESS):
+            sp_name = name
+        elif isinstance(f, ast.Name):
+            sp_name = functions.get(name)
+        if (sp_name and (is_true(kw.get("text", ast.Constant(False)))
+                         or is_true(kw.get("universal_newlines", ast.Constant(False))))
+                and "encoding" not in kw):
+            found.append((node.lineno, f"subprocess.{sp_name}(text=True) without encoding="))
         # read_text/write_text on any object, not only where the type is known to
         # be a Path: ruff's PLW1514 sees `Path(...).read_text()` but not `meta.read_text()`
         # read_text(encoding) and write_text(data, encoding) may also take it by position
