@@ -97,6 +97,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
+    if not 0 <= args.mix < 1:
+        ap.error(f"--mix must be in [0, 1), got {args.mix}")
 
     dev = {ln.strip() for ln in args.dev_ids.open(encoding="utf-8") if ln.strip()}
     rulings = load_rulings(args.chunks)

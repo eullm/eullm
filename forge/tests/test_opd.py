@@ -90,6 +90,15 @@ def _corpus(tmp_path: Path):
     return chunks, cards_f, dev, statutes
 
 
+def test_the_statute_mix_share_is_validated():
+    mod = _load("make_opd_prompts")
+    for mix in ("1", "1.5", "-0.1"):
+        with pytest.raises(SystemExit) as refused:
+            mod.main(["--chunks", "c", "--cards", "k", "--dev-ids", "d",
+                      "--mix", mix, "--out", "o"])
+        assert refused.value.code == 2
+
+
 def test_prompts_leave_out_dev_and_sensitive_rulings_and_mix_statutes(tmp_path, capsys):
     chunks, cards, dev, statutes = _corpus(tmp_path)
     out = tmp_path / "opd" / "prompts.jsonl"
