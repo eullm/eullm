@@ -43,6 +43,8 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from eullm_forge.sharding import parse_shard  # noqa: E402
+
 DIRECTIVE = (
     "Sei un giurista italiano esperto (avvocato o giudice). Rispondi alla domanda usando "
     "soltanto i testi normativi riportati, con questo ragionamento in quattro passi:\n"
@@ -69,9 +71,10 @@ def in_shard(row_id: str, shard: str) -> bool:
     """Whether ``row_id`` falls in ``shard`` ("K/N", K from 0): the same row in
     the same shard on every machine and every run, so N chains split the
     questions without overlapping. An empty shard keeps every row."""
-    if not shard:
+    spec = parse_shard(shard)
+    if spec is None:
         return True
-    k, n = (int(x) for x in shard.split("/"))
+    k, n = spec
     return zlib.crc32(str(row_id).encode("utf-8")) % n == k
 
 
@@ -184,6 +187,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="print the count line and stop: what a plan reads before it queues "
                          "a chain (2026-12-08: lines of a file were taken for questions left)")
     a = ap.parse_args(argv)
+    try:
+        parse_shard(a.shard)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     rows = [r for p in a.prompts for r in read_jsonl(p)
             if r.get("tipo") in JUDGED and in_shard(r.get("id"), a.shard)]
