@@ -27,8 +27,9 @@ LABELS = ("answer", "retrieve_more", "abstain")
 def auroc(scores, positives):
     """The chance a sufficient case scores above an insufficient one, ties
     counting half (the Mann-Whitney statistic)."""
-    pos = [s for s, p in zip(scores, positives) if p]
-    neg = [s for s, p in zip(scores, positives) if not p]
+    pairs = list(zip(scores, positives, strict=True))
+    pos = [s for s, p in pairs if p]
+    neg = [s for s, p in pairs if not p]
     if not pos or not neg:
         return None
     ranked = sorted(scores)
@@ -49,7 +50,7 @@ def within_question(cases, scores):
     follows the passages, whatever the question's difficulty does to its
     level."""
     groups = {}
-    for case, score in zip(cases, scores):
+    for case, score in zip(cases, scores, strict=True):
         groups.setdefault(case.group, []).append((score, case.sufficient))
     values = [
         auroc([s for s, _ in pairs], [y for _, y in pairs])
@@ -61,6 +62,7 @@ def within_question(cases, scores):
 
 def ece(probabilities, positives, bins=10):
     """Expected calibration error of P(sufficient), in equal-width bins."""
+    pairs = list(zip(probabilities, positives, strict=True))
     if not probabilities:
         return None
     error = 0.0
@@ -68,7 +70,7 @@ def ece(probabilities, positives, bins=10):
         lo, hi = b / bins, (b + 1) / bins
         inside = [
             (p, y)
-            for p, y in zip(probabilities, positives)
+            for p, y in pairs
             if lo <= p < hi or (b == bins - 1 and p == 1.0)
         ]
         if inside:
@@ -80,14 +82,15 @@ def ece(probabilities, positives, bins=10):
 
 def two_way(predicted, positives):
     """`predicted`: True where the method lets the model answer."""
-    pos = [p for p, y in zip(predicted, positives) if y]
-    neg = [p for p, y in zip(predicted, positives) if not y]
+    pairs = list(zip(predicted, positives, strict=True))
+    pos = [p for p, y in pairs if y]
+    neg = [p for p, y in pairs if not y]
     if not pos or not neg:
         return None
     caught = sum(not p for p in neg) / len(neg)
     blocked = sum(not p for p in pos) / len(pos)
     return {
-        "accuracy": sum(p == y for p, y in zip(predicted, positives)) / len(positives),
+        "accuracy": sum(p == y for p, y in pairs) / len(positives),
         "balanced_accuracy": (caught + 1 - blocked) / 2,
         "caught": caught,
         "blocked": blocked,
@@ -96,6 +99,8 @@ def two_way(predicted, positives):
 
 def fit_threshold(scores, positives):
     """The threshold with the best balanced accuracy: answer at or above it."""
+    if len(scores) != len(positives):
+        raise ValueError("scores and positives must have the same length")
     candidates = sorted(set(scores))
     if not candidates or all(positives) or not any(positives):
         return None
@@ -110,8 +115,9 @@ def fit_threshold(scores, positives):
 
 def three_way(predicted, labels):
     """Accuracy, macro-F1 and the confusion counts over the three labels."""
+    pairs = list(zip(predicted, labels, strict=True))
     confusion = {t: {p: 0 for p in LABELS} for t in LABELS}
-    for p, t in zip(predicted, labels):
+    for p, t in pairs:
         confusion[t][p] += 1
     f1 = []
     for label in LABELS:
@@ -121,7 +127,7 @@ def three_way(predicted, labels):
         if predicted_n + actual_n:
             f1.append(2 * tp / (predicted_n + actual_n))
     return {
-        "accuracy": sum(p == t for p, t in zip(predicted, labels)) / len(labels),
+        "accuracy": sum(p == t for p, t in pairs) / len(labels),
         "macro_f1": statistics.mean(f1) if f1 else None,
         "confusion": confusion,
     }
@@ -131,6 +137,8 @@ def fit_two_thresholds(scores, labels):
     """For a score that only says how likely the passages suffice: answer at
     or above the high threshold, abstain below the low one, retrieve more in
     between — the pair with the best macro-F1."""
+    if len(scores) != len(labels):
+        raise ValueError("scores and labels must have the same length")
     candidates = sorted(set(scores))
     cuts = [candidates[0]] + [(a + b) / 2 for a, b in zip(candidates, candidates[1:])]
     cuts.append(candidates[-1] + 1)
