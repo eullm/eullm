@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from eullm_forge.eval import NormIndex
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check_cited_articles.py"
@@ -191,3 +190,9 @@ def test_show_refuses_held_out_answers(tmp_path):
     ans.write_text("", encoding="utf-8")
     with pytest.raises(SystemExit):
         mod.main([str(ans), "--norms", str(norms), "--show", "3"])
+    # The directory names the held-out exam even when the file name does not.
+    held = tmp_path / "norm-exam-answers" / "answers-m.jsonl"
+    held.parent.mkdir()
+    held.write_text("", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        mod.main([str(held), "--norms", str(norms), "--show", "3"])
