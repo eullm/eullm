@@ -26,6 +26,22 @@ def test_answers_that_appeal_to_missing_texts_are_told_apart():
         assert not scb.points_to_texts(a), a
 
 
+def test_show_is_refused_on_a_held_out_suite(tmp_path, capsys):
+    suite = tmp_path / "closed-book-heldout.jsonl"
+    answers = tmp_path / "answers-x.jsonl"
+    suite.write_text("", encoding="utf-8")
+    answers.write_text("", encoding="utf-8")
+    assert scb.main([str(suite), str(answers), "--show", "esiste_vera"]) == 2
+    assert "--show prints items" in capsys.readouterr().err
+    plain = tmp_path / "closed-book.jsonl"
+    plain.write_text("", encoding="utf-8")
+    held_answers = tmp_path / "norm-exam-answers" / "answers-x.jsonl"
+    held_answers.parent.mkdir()
+    held_answers.write_text("", encoding="utf-8")
+    assert scb.main([str(plain), str(held_answers), "--show", "esiste_vera"]) == 2
+    assert "--show prints items" in capsys.readouterr().err
+
+
 def test_items_drawn_by_the_old_mistakes_are_left_out(tmp_path):
     import json
 
