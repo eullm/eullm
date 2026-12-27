@@ -268,7 +268,7 @@ def main() -> int:
 
         with open(args.out, "a", encoding="utf-8") as ok, \
              open(rejected_path, "a", encoding="utf-8") as bad:
-            for job, raw in zip(batch, texts):
+            for job, raw in zip(batch, texts, strict=True):
                 try:
                     pair = parse_generation(raw, job, cfg)
                 except Rejected as exc:

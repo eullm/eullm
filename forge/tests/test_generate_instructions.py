@@ -11,6 +11,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "generate_instructions.py"
 
 
@@ -23,6 +25,28 @@ def _load():
 
 
 gen_mod = _load()
+
+
+def test_a_short_reply_list_is_refused_instead_of_dropping_jobs(tmp_path, monkeypatch):
+    corpus = tmp_path / "train.jsonl"
+    text = ("La disposizione stabilisce che il debitore deve adempiere entro il termine. " * 12)
+    corpus.write_text(json.dumps({"text": text}) + "\n", encoding="utf-8")
+    out = tmp_path / "out.jsonl"
+
+    class ShortGenerator:
+        def __init__(self, model, max_new_tokens):
+            pass
+
+        def generate(self, conversations):
+            return ["{}"] * (len(conversations) - 1), 0
+
+    monkeypatch.setattr(gen_mod, "TransformersGenerator", ShortGenerator)
+    monkeypatch.setattr(sys, "argv", [
+        "generate_instructions.py", "--corpus", str(corpus), "--out", str(out),
+        "--limit", "2", "--batch-size", "2",
+    ])
+    with pytest.raises(ValueError):
+        gen_mod.main()
 
 
 def test_eval_corpus_refused_regardless_of_case(tmp_path, monkeypatch, capsys):
