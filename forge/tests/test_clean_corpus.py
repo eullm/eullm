@@ -53,6 +53,20 @@ def test_the_rule(tmp_path):
     assert "text" not in json.dumps(saved["files"])        # counts only
 
 
+def test_a_practical_group_member_is_held_out_too(tmp_path):
+    held = _write(tmp_path / "practical-heldout.jsonl", [{
+        "id": "h1", "metadata": {
+            "tipo": "pratica", "code": "cp", "articolo": "575",
+            "articoli": ["cp:575", "cp:576"], "gruppo": ["cp:575", "cp:576"]}}])
+    rows = _write(tmp_path / "rewrites-caso-a.jsonl", [
+        {"code": "cp", "articolo": "575", "forma": "parafrasi", "teacher": "g"},
+        {"code": "cp", "articolo": "576", "forma": "parafrasi", "teacher": "g"},
+    ])
+    m = cc.clean([rows], tmp_path / "clean", [held], [], set(cc.DEV_FORMS.split(",")))
+    assert m["rows"] == 0
+    assert m["dropped"] == {"held-out article": 2}
+
+
 def test_refuses_to_overwrite_its_input(tmp_path):
     rows = _write(tmp_path / "rewrites-a.jsonl", [{"code": "cp", "articolo": "1"}])
     try:
