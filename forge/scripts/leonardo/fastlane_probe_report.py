@@ -47,7 +47,15 @@ def read_manifest(path: Path) -> list[dict]:
     with a header. Rejected submissions have no id but a note saying why."""
     lines = path.read_text(encoding="utf-8").splitlines()
     head = lines[0].split("\t")
-    return [dict(zip(head, line.split("\t"))) for line in lines[1:] if line.strip()]
+    rows = []
+    for n, line in enumerate(lines[1:], 2):
+        if not line.strip():
+            continue
+        fields = line.split("\t")
+        if len(fields) != len(head):
+            raise ValueError(f"{path}:{n}: expected {len(head)} columns, got {len(fields)}")
+        rows.append(dict(zip(head, fields, strict=True)))
+    return rows
 
 
 def parse_time(value: str) -> datetime | None:
