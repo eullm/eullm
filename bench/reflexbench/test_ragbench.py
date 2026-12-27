@@ -73,6 +73,20 @@ class MetricsTest(unittest.TestCase):
         predicted = [rg_metrics.label_for(s, low, high) for s in scores]
         self.assertEqual(predicted, labels)
 
+    def test_metrics_refuse_mismatched_lengths(self):
+        calls = [
+            lambda: rg_metrics.auroc([0.5], [True, False]),
+            lambda: rg_metrics.within_question([case("a", "answer")], [0.5, 0.3]),
+            lambda: rg_metrics.ece([0.5], [True, False]),
+            lambda: rg_metrics.two_way([True], [True, False]),
+            lambda: rg_metrics.fit_threshold([0.5], [True, False]),
+            lambda: rg_metrics.three_way(["answer"], ["answer", "abstain"]),
+            lambda: rg_metrics.fit_two_thresholds([0.5], ["answer", "abstain"]),
+        ]
+        for call in calls:
+            with self.assertRaises(ValueError):
+                call()
+
     def test_summarize(self):
         dev = [case("a", "answer"), case("a", "retrieve_more"), case("a", "abstain")]
         test = [case("b", "answer"), case("b", "retrieve_more"), case("b", "abstain")]
