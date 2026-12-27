@@ -138,7 +138,6 @@ def load_model(auto_cls, path: str, n_gpus: int, fallback_cls=None):
     models. It answers text prompts all the same.
     """
     import torch
-
     from eullm_forge.eval.placement import device_map_for
 
     def kwargs(cls) -> dict:
@@ -227,9 +226,16 @@ def scale_lora(model, scale: float) -> int:
 def parse_layers(spec: str) -> set[int]:
     """ "0-11,30" -> {0, ..., 11, 30}."""
     out: set[int] = set()
-    for part in filter(None, spec.split(",")):
-        lo, _, hi = part.partition("-")
-        out.update(range(int(lo), int(hi or lo) + 1))
+    for raw in filter(None, spec.split(",")):
+        part = raw.strip()
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        if not m:
+            raise ValueError(f"invalid layer {raw!r}: use N or N-M")
+        lo = int(m.group(1))
+        hi = int(m.group(2)) if m.group(2) is not None else lo
+        if hi < lo:
+            raise ValueError(f"invalid layer range {raw!r}: {hi} < {lo}")
+        out.update(range(lo, hi + 1))
     return out
 
 
@@ -423,6 +429,11 @@ def main() -> int:
                          "held-out exam, whose questions nobody improving the models "
                          "should read (see make_norm_exam.py)")
     args = ap.parse_args()
+    if args.adapter_layers:
+        try:
+            parse_layers(args.adapter_layers)
+        except ValueError as exc:
+            ap.error(str(exc))
     if args.think and args.gguf and args.runtime == "eullm":
         ap.error("--think with --runtime eullm: the engine's text drops the reasoning "
                  "markers split_reasoning needs; use --runtime llama-server")
