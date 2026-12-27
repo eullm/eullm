@@ -273,6 +273,28 @@ def test_the_merged_weights_nothing_needs_are_removed_from_the_scratch(tmp_path)
             == str(grpo / "b" / "merged"))
 
 
+def test_weights_a_job_holds_are_kept(tmp_path):
+    # 2026-12-26: the night plan's rounds removed the two seeds a queued
+    # averaging job (eullm-soup-<soup>, not the rounds' names) was to read
+    env, log = _setup(tmp_path)
+    grpo = Path(env["WORK"]) / "eullm_runs" / "grpo"
+    root = tmp_path / "scratch" / "grpo-merged"
+    for age, r in enumerate("cba"):
+        (root / r).mkdir(parents=True)
+        (root / r / "config.json").write_text("{}", encoding="utf-8")
+        (grpo / r / "gguf").mkdir(parents=True)
+        (grpo / r / "gguf" / f"{r}-q4_k_m.gguf").write_text("gguf", encoding="utf-8")
+        (grpo / r / "merged").symlink_to(root / r)
+        os.utime(root / r, (1_000_000 - age * 1000,) * 2)
+    (grpo / "a" / "hold-soup-ab").write_text("soup-ab\n", encoding="utf-8")
+    r = _run({**env, "GRPO_MERGED_ROOT": str(root), "GRPO_KEEP_MERGED": "0",
+              "GRPO_PRUNE_AT": "0"},
+             "jg-x", str(Path(env["WORK"]) / "start"), "1", "750")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert sorted(p.name for p in root.iterdir()) == ["a", "jg-x"]
+    assert "merged weights of b removed" in r.stdout
+
+
 def test_the_start_of_a_round_not_packaged_yet_is_kept(tmp_path):
     # 2026-10-25: the 4B round submitted second removed r2l, the START of the
     # 8B round submitted a minute before

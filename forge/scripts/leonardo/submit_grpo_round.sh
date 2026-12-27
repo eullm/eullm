@@ -173,6 +173,11 @@ prune_merged() {  # the merged weights of packaged rounds nothing needs any more
         printf '%s\n' "$starts" | grep -qxF -- "$d" && continue
         [ -s "$G/$r/gguf/$r-q4_k_m.gguf" ] || continue
         printf '%s\n' "$queued" | grep -q -- "-$r\$" && continue
+        # held by a job whose name is not the round's: <round>/hold-<who>,
+        # written by whoever queues it and removed when it is done (on
+        # 26-12-2026 the night plan's rounds removed the two seeds a queued
+        # averaging job was to read, eullm-soup-<soup>)
+        compgen -G "$G/$r/hold-*" >/dev/null && continue
         rm -rf "$d"
         echo "[round] merged weights of $r removed from the scratch (adapter and GGUF kept)"
     done

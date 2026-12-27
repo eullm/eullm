@@ -114,3 +114,31 @@ def test_the_parts_text_never_reaches_are_frozen():
     assert trainable == {"model.language_model.weight", "model.language_model.bias",
                          "lm_head.weight", "lm_head.bias"}
     assert cf.freeze_not_text(m) == 0                       # once is enough
+
+
+def _rank(rank, flag, store, out):
+    import torch.distributed as dist
+    dist.init_process_group("gloo", init_method=f"file://{store}", rank=rank, world_size=2)
+    try:
+        out.put((rank, cf.any_rank(flag)))
+    finally:
+        dist.destroy_process_group()
+
+
+def test_the_stop_is_decided_by_every_rank_together(tmp_path):
+    # 26-27/12/2026: each rank read --stop-after on its own clock, one went into
+    # the save while the other went on training, and both waited for the timeout
+    __import__("pytest").importorskip("torch.distributed")
+    import multiprocessing as mp
+    assert cf.any_rank(True) is True and cf.any_rank(False) is False   # one process
+    ctx = mp.get_context("fork")
+    for k, flags in enumerate(((True, False), (False, False))):
+        out = ctx.Queue()
+        procs = [ctx.Process(target=_rank, args=(r, flags[r], tmp_path / f"store{k}", out))
+                 for r in (0, 1)]
+        for p in procs:
+            p.start()
+        got = dict(out.get(timeout=60) for _ in procs)
+        for p in procs:
+            p.join(timeout=60)
+        assert got == {0: any(flags), 1: any(flags)}
