@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
 import pytest
-
 from eullm_forge.eval import evaluate_qa, load_seed
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "legal_eval.py"
@@ -119,6 +119,35 @@ def test_quiet_grading_prints_no_item(tmp_path, capsys):
         with out.open(encoding="utf-8", newline="") as f:
             rows = list(csv.DictReader(f))
         assert [r["label"] for r in rows] == ["a", "b"], module.CSV_HEADER[:2]
+
+
+def test_a_short_batch_of_grades_is_refused_before_writing(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "judge_answers_short", SCRIPT.parent / "judge_answers.py")
+    ja = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ja)
+    from eullm_forge.eval import ReferenceGrader
+
+    src = tmp_path / "answers-m.jsonl"
+    src.write_text("".join(json.dumps({
+        "id": f"norm-termine-codice_civile-{n}", "question": "Q?",
+        "answer": "A.", "reference": "R."}) + "\n" for n in (1, 2, 3)), encoding="utf-8")
+
+    class Short:
+        def __call__(self, p):
+            return "Grade: correct\nok"
+
+        def batch(self, ps):
+            return ["Grade: correct\nok"] * (len(ps) - 1)
+
+    out = tmp_path / "answers-m.graded.jsonl"
+    with pytest.raises(ValueError):
+        ja.grade_file(src, ReferenceGrader(Short()), batch_size=2, quiet=True)
+    assert not out.exists()
+    out.write_text("old\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        ja.grade_file(src, ReferenceGrader(Short()), batch_size=2, quiet=True)
+    assert out.read_text(encoding="utf-8") == "old\n"
 
 
 def test_dangling_retrieval_flags_are_refused_like_absent(monkeypatch, capsys):
