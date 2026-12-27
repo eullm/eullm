@@ -92,8 +92,20 @@ def holds_article(label: str, code: str, articolo: str) -> bool:
     and the bare code for a continuation chunk, which names no article.
     """
     name = code.replace("_", " ")
-    return (label == name or label == f"{name}, art. {articolo}"
-            or label.startswith(f"{name}, artt. "))
+    if label == name or label == f"{name}, art. {articolo}":
+        return True
+    prefix = f"{name}, artt. "
+    if not label.startswith(prefix):
+        return False
+    m = re.fullmatch(r"(\d+(?:-[a-z]+)?)-(\d+(?:-[a-z]+)?)",
+                     label[len(prefix):].strip())
+    if not m:
+        return False
+    lo, hi = m.groups()
+    if articolo in (lo, hi):
+        return True
+    return (lo.isdigit() and hi.isdigit() and articolo.isdigit()
+            and int(lo) <= int(articolo) <= int(hi))
 
 
 def _forms(n: int) -> list[str]:
