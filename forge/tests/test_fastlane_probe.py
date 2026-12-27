@@ -12,6 +12,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "leonardo" / "fastlane_probe_report.py"
 spec = importlib.util.spec_from_file_location("fastlane_probe_report", SCRIPT)
 flp = importlib.util.module_from_spec(spec)
@@ -60,6 +62,16 @@ def test_each_probe_gets_the_right_verdict(tmp_path):
     assert by_name["n1-24h"]["waited_s"] == 3600  # still waiting: counted to now
     assert by_name["n8-2h"]["verdict"] == "limit"
     assert by_name["lprod-n4-8h"]["verdict"] == "rejected"
+
+
+def test_a_manifest_row_needs_the_header_column_count(tmp_path):
+    head = "id\tname\tnodes\tgpus\ttime\tqos\thold\tsubmitted\tnote\n"
+    path = tmp_path / "manifest.tsv"
+    for row in ("101\tg3-2h\t1\n",
+                "101\tg3-2h\t1\t3\t02:00:00\tnormal\t0\t2026-11-03T10:00:00\t\tnope\n"):
+        path.write_text(head + row, encoding="utf-8")
+        with pytest.raises(ValueError, match="columns"):
+            flp.read_manifest(path)
 
 
 def test_limit_reasons_are_told_from_a_busy_machine():
