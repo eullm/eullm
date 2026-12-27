@@ -140,10 +140,11 @@ def grade_file(path: Path, grader: ReferenceGrader, *, batch_size: int = 1,
         raw.extend(batch(chunk) if batch and batch_size > 1 else
                    [grader.chat_fn(p) for p in chunk])
     grades = [ReferenceGrader.parse(t) for t in raw]
+    pairs = list(zip(rows, grades, strict=True))
     out = graded_path(path, out_dir)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8") as f:
-        for r, g in zip(rows, grades):
+        for r, g in pairs:
             if not quiet:
                 print(f"[judge] {label_of(path):<22} {r['id']:<20} {g.label}", flush=True)
             f.write(json.dumps({**r, "grade": g.label, "why": g.rationale},
