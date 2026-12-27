@@ -16,6 +16,7 @@ from eullm_forge.datasets.counterfactual import (
     classify_practical,
     counterfactual,
     exam_article,
+    holds_article,
     practical_items,
     swap_deadline,
     swap_records,
@@ -100,6 +101,23 @@ def test_only_when_the_texts_hold_the_article_and_its_deadline():
     # another article of the same code is not the one asked
     other = _rec(CPC, 330, APPELLO.replace("Art. 325.", "Art. 330."))
     assert counterfactual(_row([other])) is None
+
+
+def test_a_range_label_holds_only_the_articles_in_the_range():
+    assert holds_article("codice procedura civile, artt. 326-330", CPC, "328")
+    assert holds_article("codice procedura civile, artt. 326-330", CPC, "326")
+    assert holds_article("codice procedura civile, artt. 326-330", CPC, "330")
+    assert not holds_article("codice procedura civile, artt. 326-330", CPC, "325")
+    assert not holds_article("codice procedura civile, artt. 326-330", CPC, "331")
+    range_label = holds_article("codice procedura civile, artt. 360-360-bis", CPC, "360-bis")
+    assert range_label and not holds_article(
+        "codice procedura civile, artt. 360-360-bis", CPC, "361")
+    # A retrieved chunk of artt. 326-330 must not become the counterfactual
+    # of a question about artt. 325 just because it states the same deadline.
+    multi = _rec(CPC, "", "Art. 326.\nTermine di trenta giorni.\n"
+                          "Art. 330.\nAltro termine di trenta giorni.")
+    assert counterfactual(_row([multi], articolo="325")) is None
+    assert counterfactual(_row([multi], articolo="328")) is not None
 
 
 def test_rows_that_are_not_single_deadline_questions_are_left_alone():
