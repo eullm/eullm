@@ -7,6 +7,7 @@ import json
 import random
 from pathlib import Path
 
+import pytest
 from eullm_forge.datasets.context_gate import (
     from_openbook,
     from_question,
@@ -138,6 +139,16 @@ def test_the_threshold_balances_the_two_errors():
     rows = [{"label": 1, "reason": "presente"}, {"label": 0, "reason": "fuori_ambito"}]
     assert mod.report(rows, [0.9, 0.7], 0.5) == {
         "accuracy": 0.5, "by_reason": {"fuori_ambito": 0.0, "presente": 1.0}, "n": 2}
+
+
+def test_probability_lists_must_match_the_labels_or_rows():
+    mod = load("train_context_gate")
+    with pytest.raises(ValueError):
+        mod.best_threshold([0.5], [1, 0])
+    with pytest.raises(ValueError):
+        mod.capped_threshold([0.5], [1, 0], 0.5, 0.1)
+    with pytest.raises(ValueError):
+        mod.report([{"label": 1, "reason": "presente"}], [0.5, 0.6], 0.5)
 
 
 def test_the_gate_input_is_the_rerankers_with_the_texts_cut_to_fit():
