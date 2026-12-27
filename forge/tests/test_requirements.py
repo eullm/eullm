@@ -88,6 +88,21 @@ def test_the_texts_given_are_read_from_the_context_labels():
     assert check(answer, req, None, [f"{CPC}:326"])["testi"] is False
 
 
+def test_a_range_label_covers_its_articles_up_to_thirty_and_no_further():
+    arts, partial = context_articles(["codice civile, artt. 100-130"])
+    assert not partial and len(arts) == 31
+    assert ("codice_civile", "115") in arts and ("codice_civile", "130") in arts
+    req = {"code": "codice_civile", "needed": {("codice_civile", "115")},
+           "allowed": {("codice_civile", "115")}, "figures": set()}
+    assert check("Art. 115 c.c.", req, ["codice civile, artt. 100-130"])["testi"] is True
+    # A wider range is a list or an index, not the texts of its articles:
+    # whether article 115 was given is not known, so testi is None.
+    arts, partial = context_articles(["codice civile, artt. 100-131"])
+    assert partial and ("codice_civile", "100") in arts
+    assert ("codice_civile", "115") not in arts
+    assert check("Art. 115 c.c.", req, ["codice civile, artt. 100-131"])["testi"] is None
+
+
 def _load():
     spec = importlib.util.spec_from_file_location("score_requirements", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
