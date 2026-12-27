@@ -45,6 +45,13 @@ soup() {
     local n=$1 tok=$2 a=$3 b=$4 big=${5:-} out=$SOUP/$1 deps="" j x pq
     for x in "$a" "$b"; do
         [ -s "$G/$x/gguf/$x-q4_k_m.gguf" ] || { echo "!! $n: $x is not packaged"; return 1; }
+        # the soup written, its seeds' weights are not needed again
+        [ -e "$out/config.json" ] && continue
+        # held until the averaging job has written the soup: the scratch's
+        # cleanup (submit_grpo_round.sh) removes no weights with a hold-* beside
+        # them. On 26-12 the night plan's rounds removed both seeds of the 14B
+        # from under the queued averaging job ("no config.json").
+        printf '%s\n' "$n" > "$G/$x/hold-$n"
         j=$(PKG_SBATCH=${big:+-p boost_usr_prod $G1} remerge "$x") || return 1
         [ -n "$j" ] && deps="$deps:$j" && echo "$n: $x merged again first (job $j)"
     done
@@ -60,7 +67,7 @@ soup() {
         # shellcheck disable=SC2086
         j=$(sbatch --parsable $where -t $t ${deps:+-d afterok$deps} -J "eullm-soup-$n" \
             -o "$SOUP/$n-%j.out" \
-            --wrap "source $L/env.sh && python $WORK/eullm/forge/scripts/average_models.py $out $G/$a/merged $G/$b/merged") ||
+            --wrap "source $L/env.sh && python $WORK/eullm/forge/scripts/average_models.py $out $G/$a/merged $G/$b/merged && rm -f $G/$a/hold-$n $G/$b/hold-$n") ||
             return 1
         echo "$n: averaging job $j"
     fi

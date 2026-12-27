@@ -2524,3 +2524,68 @@ practical 78, traps 3).
 **Queued on 23-12** (`plans/2026-12-23-heldout14.sh`): the held-out exams of
 the CPT 14B after its OPD, both seeds: the 233 statute questions with the
 note and without it, and the 70 practical ones.
+
+## 46. 2026-12-27: the 14B recipe on the held-out, three seeds; why the 14B's soup and second CPT stalled
+
+**Held-out** (`plans/2026-12-23-heldout14.sh`, read as totals and paired
+counts only; `compare_graded.py`, baseline the 8B candidate
+`ho-r2l-k850-g1-opd200`, only the model right : only the candidate right):
+
+| | statute with the note (233) | without it | practical held-out (70) |
+|---|---|---|---|
+| the 8B candidate | 183 | 180 | 41 |
+| r2l | 173 (5:15, p = 0.041) | 174 (8:14, p = 0.29) | 48 (7:0, p = 0.016) |
+| CPT 14B + OPD, seed 0 | 178 (6:11, p = 0.33) | 178 (8:10, p = 0.82) | 47 (7:1, p = 0.070) |
+| CPT 14B + OPD, seed 1 | 186 (12:9, p = 0.66) | 188 (17:9, p = 0.17) | 44 (7:4, p = 0.55) |
+
+On the deadlines and absent articles scored without the judge, seed 1 beats
+the candidate on both statute exams (9:1, p = 0.021; 8:1, p = 0.039), seed 0
+does not (5:5, 5:6). On the practical held-out r2l passes the candidate, and
+the 14B's seed 0 nearly does. No promotion follows: one seed in two, and
+the practical held-out may favour a little every model trained on the clean
+corpora (next paragraph).
+
+**The practical held-out is not as clean as was believed.** Gabriele found
+(#1697) that `law_corpus.excluded` read only `code` and `articolo`, so of a
+practical item only its first article was kept out of the corpora; the other
+articles of its group could keep question-like rewrites. The corpora of
+every CPT and of the candidate were cleaned with that rule, so their
+practical held-out scores may be a little high, and a comparison with r2l
+on it is read with that in mind. The rule is fixed from now on;
+the corpora are cleaned again before anything new trains on them.
+
+**The OPD's third seed** (`cpt-m14-k10-opd200s2`): devbig 446 with the note,
+443 without, practical 84, traps 6. The three seeds give 84-88 on the
+practical exam, 441-451 on devbig, and 6-13 on the traps, so the 13 of seed
+0 was luck.
+
+**The 14B's soup failed again, not for memory.** The night plan of 26-12
+queued the soup first and then two OPD rounds; submitting each round ran the
+scratch's cleanup (`prune_merged`, the scratch at 82%), which removed the two
+seeds' merged weights because no queued job carried their names, the
+averaging job being `eullm-soup-<soup>`. The job then stopped on "no
+config.json" (job 427534), and its packaging and exams with it. The same
+mistake as the held-out exam of 26-10, whose jobs did not carry the round's
+name either. Now a job that reads a round's weights under another name
+leaves `<round>/hold-<who>` beside them, and the cleanup skips held weights;
+the soup plan merges the seeds again, holds them, and the averaging job lets
+go when the soup is written.
+
+**The second CPT of the 14B lost six links of ten at the save that ends a
+link.** Links 427893, 427896, 427898 and 427905 ended in TIMEOUT at 123
+minutes, 427908 and 427910 of SIGABRT at 122 (exit 1), and each left a
+checkpoint cut off while saving (`partial-checkpoint-N`); the others ended
+cleanly at 94 minutes. The likely cause: a link stops at `--stop-after` (90 minutes), and each
+rank read that on its own clock, which starts once the process has imported
+torch, seconds apart on two nodes. A rank that crossed it one step before
+the others went into the save's collectives while they went into the next
+step's, and all waited for the 30-minute collective timeout: 92 + 30 = 122
+minutes, as the SIGABRT links show. A save all the ranks entered leaves a shard of
+each of the six in the cut-off checkpoint, one they did not all enter fewer:
+the check that confirms it. Each lost link cost 12 GPU-hours and up to 200
+steps of training. `cpt_full.py` now takes the stop decision from all
+the ranks together (one all-reduce of a number on every step), with a
+two-process test. The first CPT of the 14B lost one link at the same save on
+9-12, read then as a slow save, probably the same fault. `plans/2026-12-27-night.sh` reads the run's
+total steps and how far it is from its logs, adds the links it lacks behind
+the last, and moves its OPD behind the new last link.

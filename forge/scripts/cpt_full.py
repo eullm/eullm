@@ -98,6 +98,31 @@ def set_aside(partial: list[Path]) -> list[Path]:
     return moved
 
 
+def any_rank(flag: bool) -> bool:
+    """Whether ``flag`` holds on any rank; every rank gets the same answer.
+
+    ``--stop-after`` is read on each rank's own clock, which starts when that
+    process has imported torch, seconds apart on two nodes. Read alone, one
+    rank can cross it a step before the others: it goes into the save's
+    collectives while they go into the next step's, and all of them wait for
+    the 30-minute collective timeout. On the 14B's second seed
+    (26-27/12/2026) six links of ten died at the wall time or of SIGABRT at
+    122 minutes (90 to the stop, a step, 30 of timeout), each leaving a
+    checkpoint cut off while saving. A one-number
+    all-reduce on every step costs nothing beside a step of 20 seconds.
+    """
+    import torch
+    import torch.distributed as dist
+    if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() == 1:
+        return flag
+    # NCCL takes CUDA tensors only ("nccl", or "cpu:gloo,cuda:nccl" in newer torch)
+    dev = (torch.device("cuda", torch.cuda.current_device())
+           if "nccl" in str(dist.get_backend()) else torch.device("cpu"))
+    t = torch.tensor([int(flag)], device=dev)
+    dist.all_reduce(t, op=dist.ReduceOp.MAX)
+    return bool(t.item())
+
+
 def warmup_steps(total: int, share: float = 0.02) -> int:
     """2% of the run's optimizer steps, at least one."""
     return max(1, round(total * share))
@@ -225,7 +250,8 @@ def main(argv: list[str] | None = None) -> int:
         saving = 0.0
 
         def on_step_end(self, args, state, control, **kw):
-            if a.stop_after and time.monotonic() - t0 > a.stop_after:
+            # decided by all the ranks together, so that they all stop on one step
+            if a.stop_after and any_rank(time.monotonic() - t0 > a.stop_after):
                 control.should_save = True
                 control.should_training_stop = True
             if control.should_save:

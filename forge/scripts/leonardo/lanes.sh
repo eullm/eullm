@@ -210,8 +210,12 @@ remerge() {  # name
         esac
     fi
     dst=$F/grpo-merged/$n; mkdir -p "$dst"; [ -e "$G/$n/merged" ] || ln -s "$dst" "$G/$n/merged"
+    # one hour on the serial partition (an 8B); two on a GPU, where a 14B goes,
+    # as its packaging does (rule 1)
+    local t=01:00:00
+    case " ${PKG_SBATCH:-} " in *" boost_usr_prod "*) t=02:00:00 ;; esac
     # shellcheck disable=SC2046
-    sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} ${up:+-d afterok:$up} -t 01:00:00 -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
+    sbatch --parsable ${PKG_SBATCH:-$(cpu_part)} ${up:+-d afterok:$up} -t $t -J "eullm-remerge-$n" -o "$G/$n/remerge-%j.out" \
         --wrap "source $WORK/eullm/forge/scripts/leonardo/env.sh && PYTHONPATH=$WORK/eullm/forge python -c 'import sys; from eullm_forge.identity import merge_identity_adapter as m; m(*sys.argv[1:])' $st $G/$n/adapter $dst"
 }
 
