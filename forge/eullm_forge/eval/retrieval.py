@@ -203,6 +203,7 @@ class NormIndex:
     # shown, so scores from before and after are not comparable.
     heading_boost: int = 0
     _docs: list[Counter] = field(default_factory=list, repr=False)
+    _by_key: dict | None = field(default=None, repr=False)
     _df: Counter = field(default_factory=Counter, repr=False)
     _avg: float = 0.0
 
@@ -322,6 +323,19 @@ class NormIndex:
         """
         return self._arts_of.get(id(record), record_articles(record))
 
+    def article_records(self, code: str, number: str) -> list[dict]:
+        """The records of one article of one code, in their order: its first
+        chunk, then the chunks that continue it. A chunk that lists more than
+        three articles is an index, not their text, and is left out."""
+        if self._by_key is None:
+            by: dict[tuple[str, str], list[int]] = {}
+            for i, (r, arts) in enumerate(zip(self.records, self._arts, strict=True)):
+                if len(arts) <= 3:
+                    for a in arts:
+                        by.setdefault((r.get("code") or "", a), []).append(i)
+            self._by_key = by
+        return [self.records[i] for i in self._by_key.get((code, number), [])]
+
     def search(self, question: str, k: int = 3) -> list[dict]:
         """Named article first, then BM25 to fill up to k, without repeats."""
         found = self.by_article(question)[:k]
@@ -333,6 +347,96 @@ class NormIndex:
                 found.append(r)
                 seen.add(id(r))
         return found
+
+
+# A citation followed by the name of another act ("dell'articolo 5 della
+# legge 24 novembre 1981, n. 689") is not an article of the record's code;
+# without a code named, it is not looked up at all. "Del presente
+# regolamento" is the record's own act (the GDPR, the AI Act).
+_OTHER_ACT = re.compile(
+    r"(?i)(?<!presente )\b(?:legge|decreto|d\.\s*lgs|d\.\s*l\.|d\.\s*p\.\s*r|r\.\s*d\."
+    r"|regolamento|direttiva|trattato|convenzione)")
+
+
+def _given(index, records: list[dict]) -> set[tuple[str, str]]:
+    return {(r.get("code") or "", a) for r in records for a in index.articles_of(r)}
+
+
+def referred_articles(index, record: dict) -> list[tuple[str, str]]:
+    """(code, article) of the articles a record's text refers to, in the order
+    it cites them: the code named in the 60 characters after the citation,
+    else the record's own, as `practical.references` reads an article's
+    references; none of the record's own articles."""
+    from .abstain import _CITE, _MORE, _key
+
+    text, own = record.get("text", ""), record.get("code") or ""
+    mine = set(index.articles_of(record))
+    out: list[tuple[str, str]] = []
+    for m in _CITE.finditer(text):
+        after = text[m.end():m.end() + 60]
+        code = named_code(after)
+        if code is None:
+            if _OTHER_ACT.search(after):
+                continue
+            code = own
+        nums = [_key(m.group(1), m.group(2))] + [_key(x, s) for x, s in _MORE.findall(m.group(3))]
+        for n in nums:
+            if (code, n) not in out and not (code == own and n in mine):
+                out.append((code, n))
+    return out
+
+
+def expand_records(index, found: list[dict], n: int) -> list[dict]:
+    """Up to ``n`` more texts for those retrieved, one record an article: first
+    the articles their texts refer to, then the article after each of theirs,
+    in the order they were retrieved; none already given, none the
+    collection does not hold.
+
+    The law ties an article to the ones it names, and a chapter's articles
+    to their neighbours: "the time to object" is in the article a deadline
+    article refers to, or in the next one. The practical exam's groups are
+    built from those same two ties (`practical.groups`), so what this adds
+    on that exam is an upper bound of what it adds on questions people ask.
+    """
+    given = _given(index, found)
+    wanted: list[tuple[str, str]] = []
+    for r in found:
+        wanted.extend(referred_articles(index, r))
+    for r in found:
+        arts = index.articles_of(r)
+        if arts and arts[-1].isdigit():
+            wanted.append((r.get("code") or "", str(int(arts[-1]) + 1)))
+    out: list[dict] = []
+    for key in wanted:
+        if len(out) >= n:
+            break
+        if key in given:
+            continue
+        recs = index.article_records(*key)
+        if recs:
+            out.append(recs[0])
+            given.add(key)
+    return out
+
+
+def needed_records(index, found: list[dict], needed, n: int) -> list[dict]:
+    """The texts of the articles an item says a correct answer needs
+    (``metadata.articoli``, "code:article") that retrieval did not bring, each
+    with the chunks that continue it, at most ``n`` records: what a retrieval
+    that never missed would give. A ceiling to measure against, never a
+    retrieval: it reads the answer key."""
+    given = _given(index, found)
+    out: list[dict] = []
+    for ref in needed or []:
+        code, _, art = str(ref).partition(":")
+        if not art or (code, art) in given:
+            continue
+        for r in index.article_records(code, art):
+            if len(out) >= n:
+                return out
+            out.append(r)
+        given.add((code, art))
+    return out
 
 
 def label(record: dict) -> str:

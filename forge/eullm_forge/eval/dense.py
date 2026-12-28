@@ -214,6 +214,9 @@ class HybridIndex:
     def articles_of(self, record: dict) -> list[str]:
         return self.base.articles_of(record)
 
+    def article_records(self, code: str, number: str) -> list[dict]:
+        return self.base.article_records(code, number)
+
     def dense_ranking(self, question: str, code: str | None) -> list[int]:
         import numpy as np
 

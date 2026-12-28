@@ -514,3 +514,77 @@ def test_the_pairs_limit_is_a_budget_per_file_not_a_prefix(tmp_path, capsys):
     # Two questions per file, so four in all, and the second file is named.
     assert "4 items from 2 file(s)" in out, out
     assert "argomento_insegnante n=4" in out, out
+
+
+# --- texts added beside the retrieved ones: --expand and --needed-texts ------
+
+def _law():
+    from eullm_forge.eval.retrieval import NormIndex
+    return NormIndex([
+        rec("codice_civile", "1490", "Art. 1490. Garanzia per i vizi della cosa venduta. "
+            "Il venditore è tenuto a garantire che la cosa venduta sia immune da vizi; "
+            "si applica l'articolo 1495 e, per la risoluzione, l'art. 1453 del codice "
+            "civile; restano salve le sanzioni dell'articolo 5 della legge 24 novembre "
+            "1981, n. 689."),
+        rec("codice_civile", "1491", "Art. 1491. Esclusione della garanzia."),
+        rec("codice_civile", "1495", "Art. 1495. Termini e condizioni per l'azione. Il "
+            "compratore decade dal diritto alla garanzia se non denunzia i vizi entro "
+            "otto giorni dalla scoperta."),
+        rec("codice_civile", "", "e l'azione si prescrive in ogni caso in un anno dalla "
+            "consegna.", chunk=1),
+        rec("codice_civile", "1453", "Art. 1453. Risolubilità del contratto per "
+            "inadempimento."),
+        rec("codice_civile", "5", "Art. 5. Atti di disposizione del proprio corpo."),
+        # an index: a header a line, as the files write them
+        rec("codice_civile", "", "Art. 1490.\nArt. 1491.\nArt. 1492.\nArt. 1493.\n"
+            "Art. 1494."),
+        rec("gdpr", "6", "Articolo 6. Liceità del trattamento. Si applica l'articolo 9 "
+            "del presente regolamento."),
+        rec("gdpr", "9", "Articolo 9. Trattamento di categorie particolari di dati."),
+    ])
+
+
+def test_an_article_is_found_with_its_continuation_and_not_an_index():
+    law = _law()
+    got = law.article_records("codice_civile", "1495")
+    assert [r["text"][:9] for r in got] == ["Art. 1495", "e l'azion"]
+    # the index chunk lists 1490 among five: not its text
+    assert [r["text"][:9] for r in law.article_records("codice_civile", "1490")] == ["Art. 1490"]
+    assert law.article_records("codice_penale", "1490") == []
+
+
+def test_a_record_refers_to_the_articles_it_names_in_their_codes():
+    from eullm_forge.eval.retrieval import referred_articles
+    law = _law()
+    # its own header is not a reference, and article 5 of another act is not
+    # article 5 of the code
+    assert referred_articles(law, law.records[0]) == [
+        ("codice_civile", "1495"), ("codice_civile", "1453")]
+    # "del presente regolamento" is the record's own act
+    assert referred_articles(law, law.records[7]) == [("gdpr", "9")]
+
+
+def test_expansion_adds_references_first_then_the_next_article_once_each():
+    from eullm_forge.eval.retrieval import expand_records
+    law = _law()
+    found = [law.records[0]]
+    got = expand_records(law, found, 5)
+    # one record an article: 1495's first chunk, not its continuation
+    assert [r["text"][:9] for r in got] == ["Art. 1495", "Art. 1453", "Art. 1491"]
+    assert [r["text"][:9] for r in expand_records(law, found, 1)] == ["Art. 1495"]
+    # what was retrieved already is not added again
+    got = expand_records(law, [law.records[0], law.records[2]], 5)
+    assert [r["text"][:9] for r in got] == ["Art. 1453", "Art. 1491"]
+    assert expand_records(law, found, 0) == []
+
+
+def test_needed_texts_add_what_retrieval_missed_with_its_continuation():
+    from eullm_forge.eval.retrieval import needed_records
+    law = _law()
+    found = [law.records[0]]
+    needed = ["codice_civile:1490", "codice_civile:1495", "codice_civile:9999"]
+    got = needed_records(law, found, needed, 5)
+    # 1490 was given, 9999 is not in the collection
+    assert [r["text"][:9] for r in got] == ["Art. 1495", "e l'azion"]
+    assert [r["text"][:9] for r in needed_records(law, found, needed, 1)] == ["Art. 1495"]
+    assert needed_records(law, found, None, 5) == []

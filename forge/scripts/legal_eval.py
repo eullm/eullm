@@ -36,6 +36,15 @@ the answers file, so a wrong answer can be told apart from a wrong retrieval.
     python forge/scripts/legal_eval.py <model> --label NAME-open \
         --norms "$CORPUS_DIR"/legislazione_*.chunks.jsonl ...
 
+On the practical exams the texts retrieved held every article an answer
+needs for fewer than half the items (score_requirements.py, the column
+testi). Two options measure what that costs, both added after retrieval:
+``--expand N`` gives up to N more texts, the articles the retrieved ones
+refer to and the article after each, as a retrieval could; ``--needed-texts
+N`` gives the needed articles retrieval missed, read from the item's answer
+key: the ceiling, what a retrieval that never missed would give. The extra
+texts are in ``given_articles`` and ``context`` like the others.
+
 The keyword score is a first sort. `judge_answers.py` grades the answers
 files against the references with a large model, which is the number to
 decide on.
@@ -83,6 +92,7 @@ from eullm_forge.eval import (  # noqa: E402
     open_book_prompt,
 )
 from eullm_forge.eval.abstain import abstained, cited_articles, unsourced_articles  # noqa: E402
+from eullm_forge.eval.retrieval import expand_records, needed_records  # noqa: E402
 from eullm_forge.eval.retrieval import label as norm_label  # noqa: E402
 
 
@@ -386,6 +396,15 @@ def main() -> int:
                     help="with --gate, what a gated question gets: answer = a fixed reply "
                          "saying the texts do not hold it and what is needed, the model not "
                          "asked; note = a note in front of the texts, the model answering")
+    ap.add_argument("--expand", type=int, default=0, metavar="N",
+                    help="with --norms: up to N more texts beside those retrieved, the articles "
+                         "their texts refer to and the article after each "
+                         "(retrieval.expand_records); 0, the default, adds none")
+    ap.add_argument("--needed-texts", type=int, default=0, metavar="N",
+                    help="with --norms: add the texts of the articles each item says a correct "
+                         "answer needs (metadata.articoli of the practical exams) that retrieval "
+                         "missed, up to N records: a ceiling read from the answer key, never a "
+                         "retrieval to report as one")
     ap.add_argument("--absent", action="store_true",
                     help="with --norms: take each item's own article out of the texts "
                          "(the abstention exam; see ABSTENTION above)")
@@ -439,6 +458,12 @@ def main() -> int:
                  "markers split_reasoning needs; use --runtime llama-server")
     if args.absent and not args.norms:
         ap.error("--absent takes the article out of retrieved texts: give --norms")
+    if (args.expand or args.needed_texts) and not args.norms:
+        ap.error("--expand and --needed-texts add to the retrieved texts: give --norms")
+    if (args.expand or args.needed_texts) and args.absent:
+        # the article taken out would come back as a neighbour or as needed
+        ap.error("--expand and --needed-texts with --absent: the article taken out "
+                 "could come back among the texts added")
     # Dangling retrieval flags are silently ignored below -- the strings are
     # never touched without their parent, so a run meant to measure embedder
     # X comes back closed-book/BM25 with exit 0 and looks like a result.
@@ -481,11 +506,21 @@ def main() -> int:
         print(f"[eval] context gate {args.gate}, threshold {gate.threshold:.3f}, "
               f"mode {args.gate_mode}", flush=True)
     contexts, in_hand, prompts, gate_p, cf_info, given = {}, {}, [], {}, {}, {}
+    added = {"expand": 0, "needed": 0}
     for it in items:
         content = it.question
         if index:
             found, note = retrieve(index, it, args.k, absent=args.absent,
                                    note=not args.no_note)
+            if args.expand:
+                more = expand_records(index, found, args.expand)
+                added["expand"] += len(more)
+                found = found + more
+            if args.needed_texts:
+                more = needed_records(index, found, it.metadata.get("articoli"),
+                                      args.needed_texts)
+                added["needed"] += len(more)
+                found = found + more
             retrieved = found
             if it.metadata.get("cf"):
                 # the practical counterfactual exam (make_practical_cf.py): one
@@ -509,6 +544,10 @@ def main() -> int:
                                    for a in index.articles_of(r)})
             content = open_book_prompt(it.question, found, note=note)
         prompts.append(chat_prompt(tok, content, think=args.think, system=system))
+    if args.expand or args.needed_texts:
+        print(f"[eval] texts added beside the {args.k} retrieved: {added['expand']} by "
+              f"--expand {args.expand}, {added['needed']} by --needed-texts "
+              f"{args.needed_texts}, over {len(items)} items", flush=True)
     if cf_info:
         print(f"[eval] counterfactual: {len(cf_info)} items, the governing article in hand "
               f"for {sum(i['target'] for i in cf_info.values())}, the other value also "

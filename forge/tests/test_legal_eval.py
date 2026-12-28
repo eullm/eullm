@@ -161,6 +161,8 @@ def test_dangling_retrieval_flags_are_refused_like_absent(monkeypatch, capsys):
         ["model", "--embedder", "NOPE-XYZ"],
         ["model", "--norms", "n.jsonl", "--reranker", "R"],
         ["model", "--retrieval-cache", "c.txt"],
+        ["model", "--expand", "3"],
+        ["model", "--needed-texts", "6"],
     ]
     for argv in cases:
         monkeypatch.setattr(sys, "argv", ["legal_eval.py", *argv])
@@ -168,6 +170,18 @@ def test_dangling_retrieval_flags_are_refused_like_absent(monkeypatch, capsys):
             legal_eval.main()
         assert refused.value.code == 2
         assert "give --" in capsys.readouterr().err
+
+
+def test_texts_added_are_refused_with_the_abstention_exam(monkeypatch, capsys):
+    """--absent takes the item's article out; --expand could bring it back as
+    the next article, --needed-texts as a needed one."""
+    for extra in (["--expand", "3"], ["--needed-texts", "6"]):
+        monkeypatch.setattr(sys, "argv", ["legal_eval.py", "model", "--norms", "n.jsonl",
+                                          "--absent", *extra])
+        with pytest.raises(SystemExit) as refused:
+            legal_eval.main()
+        assert refused.value.code == 2
+        assert "could come back" in capsys.readouterr().err
 
 
 # --- the chat prompt: thinking off, for every kind of template ---------------
