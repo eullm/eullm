@@ -168,6 +168,55 @@ heldout_exam() {  # name tok
         echo "$jn: job $j, judge $(heldout_judge "$jj" "$out" "$n-q4-$tag" "afterany:$j")"
     done
 }
+# The practical exam (p, practical-dev.jsonl) or the statute exam (d,
+# norm-exam-devbig.jsonl) asked as the rounds ask them, with legal_eval.py
+# options that change the texts given (--k, --expand, --needed-texts), into
+# $RXO as answers-<name>-q4-<exam>-<tag>.jsonl, graded by its own judge.
+# Prints the judge's job id (nothing when graded already), the rest to
+# stderr, so a plan can queue its summary behind every judge.
+RXO=$E/retrieval-x
+rx_exam() {  # name tok gguf exam tag ["legal_eval options"]
+    local n=$1 tok=$2 g=$3 x=$4 tag=$5 args=${6:-} items t=01:00:00 size a l jn jj j
+    case $x in
+        p) items=$E/practical-dev.jsonl ;;
+        d) items=$E/norm-exam-devbig.jsonl; t=02:00:00 ;;
+        *) echo "!! rx-$n: exam p or d, not $x" >&2; return 1 ;;
+    esac
+    l=$n-q4-$x-$tag; a=$RXO/answers-$l.jsonl
+    jn=eullm-rx-$x-$tag-$n; jj=eullm-judge-rx-$x-$tag-$n
+    if [ -s "$a" ] && [ "$(grep -c . "$a")" -ge "$(grep -c . "$items")" ]; then
+        if [ "$(cat "${a%.jsonl}.graded.jsonl" 2>/dev/null | grep -c .)" -ge "$(grep -c . "$a")" ]; then
+            echo "$jn: answered and graded already" >&2
+        elif queued "$jj"; then
+            echo "$jn: answered, judge queued already" >&2
+            squeue --me -h -n "$jj" -o %i | head -1
+        else
+            j=$(heldout_judge "$jj" "$RXO" "$l") || return 1
+            echo "$jn: answered, not graded: judge $j" >&2
+            echo "$j"
+        fi
+        return 0
+    fi
+    if queued "$jn"; then
+        echo "$jn: queued already" >&2
+        squeue --me -h -n "$jj" -o %i | head -1
+        return 0
+    fi
+    [ -s "$items" ] || { echo "!! $jn: no exam at $items" >&2; return 1; }
+    [ -s "$g" ] || { echo "!! $jn: no GGUF at $g" >&2; return 1; }
+    [ -e "$tok/config.json" ] || { echo "!! $jn: no tokenizer at $tok" >&2; return 1; }
+    size=$(du -sLk --apparent-size "$tok" 2>/dev/null | cut -f1)
+    [ "${size:-0}" -lt 20000000 ] || t=02:00:00
+    mkdir -p "$RXO"
+    j=$(EXAM_ITEMS=$items EXAM_OUT=$RXO EXAM_MODELS="$n-q4=$tok" EXAM_GGUF="$n-q4=$g" \
+        EXAM_NORMS="$WORK/norms/legislazione_*.chunks.jsonl" EXAM_OPEN_ONLY=1 \
+        EXAM_OPEN_TAG=$x-$tag EXAM_OPEN_ARGS="$args" EXAM_EMBEDDER=Qwen/Qwen3-Embedding-0.6B \
+        EXAM_RERANKER=Qwen/Qwen3-Reranker-0.6B \
+        sbatch --parsable -t "$t" -J "$jn" "$L/sbatch_norm_exam.slurm") || return 1
+    jj=$(heldout_judge "$jj" "$RXO" "$l" "afterany:$j") || return 1
+    echo "$jn: job $j, judge $jj" >&2
+    echo "$jj"
+}
 heldout_judge() {  # job-name dir label [dependency]: a quiet judge, rubric v3
     sbatch --parsable -t 00:40:00 -J "$1" ${4:+-d "$4"} \
         --export="ALL,JUDGE_DIR=$2,JUDGE_QUIET=1,JUDGE_GLOB=answers-$3.jsonl,JUDGE_ARGS=--rubric v3" \

@@ -2575,7 +2575,7 @@ go when the soup is written.
 link.** Links 427893, 427896, 427898 and 427905 ended in TIMEOUT at 123
 minutes, 427908 and 427910 of SIGABRT at 122 (exit 1), and each left a
 checkpoint cut off while saving (`partial-checkpoint-N`); the others ended
-cleanly at 94 minutes. The likely cause: a link stops at `--stop-after` (90 minutes), and each
+cleanly at 94 minutes. The cause (confirmed by the shards, section 47): a link stops at `--stop-after` (90 minutes), and each
 rank read that on its own clock, which starts once the process has imported
 torch, seconds apart on two nodes. A rank that crossed it one step before
 the others went into the save's collectives while they went into the next
@@ -2589,3 +2589,90 @@ two-process test. The first CPT of the 14B lost one link at the same save on
 9-12, read then as a slow save, probably the same fault. `plans/2026-12-27-night.sh` reads the run's
 total steps and how far it is from its logs, adds the links it lacks behind
 the last, and moves its OPD behind the new last link.
+
+## 47. 2026-12-28: the 14B ahead on the practical held-out in three seeds of three; the soups land between their seeds; what the texts given cost
+
+**Held-out, the third seed** (`cpt-m14-k10-opd200s2`, `plans/2026-12-27-night.sh`;
+totals and paired counts only, baseline the 8B candidate
+`ho-r2l-k850-g1-opd200`, only the model right : only the candidate right):
+
+| | statute with the note (233) | without it | practical held-out (70) |
+|---|---|---|---|
+| the 8B candidate | 183 | 180 | 41 |
+| CPT 14B + OPD, seed 0 | 178 (6:11, p = 0.33) | 178 (8:10, p = 0.82) | 47 (7:1, p = 0.070) |
+| CPT 14B + OPD, seed 1 | 186 (12:9, p = 0.66) | 188 (17:9, p = 0.17) | 44 (7:4, p = 0.55) |
+| CPT 14B + OPD, seed 2 | 186 (13:10, p = 0.68) | 186 (15:9, p = 0.31) | 48 (8:1, p = 0.039) |
+
+On the deadlines and absent articles scored without the judge, seed 2 beats
+the candidate as seed 1 did (9:1, p = 0.021; 8:1, p = 0.039); seed 0 does not
+(5:5, 5:6). On the practical held-out the recipe is ahead of the candidate in
+all three seeds, 44-48 against 41, one at p < 0.05; the three are the same
+70 questions, not three independent tests. On the statutes it is level. The
+caveat of section 46 touches both models: both were trained on corpora
+cleaned with the old rule.
+
+**The soups land between their seeds** (M4,
+`plans/2026-12-24-soup.sh`, averaged on 27-12 after the fix of section 46):
+
+| | devbig hyb | hybnn | practical | traps | closed-book memory |
+|---|---:|---:|---:|---:|---:|
+| CPT 14B + OPD, seeds 0, 1, 2 | 441, 449, 446 | 442, 451, 443 | 88, 85, 84 | 13, 9, 6 | 18%, 46%, 47% |
+| soup of seeds 0 and 1 | 446 | 445 | 87 | 10 | 27% |
+| CPT 8B + OPD, seeds 0 and 1 | 441, 440 | 435, 439 | 80, 69 | 10, 2 | |
+| soup of the two | 444 | 444 | 73 | 3 | |
+
+The knowledge probe gives both soups 0.732 on its 422 items, where their
+seeds are (0.70-0.75). On the practical exam and the traps both soups fall
+between their seeds; on devbig the 8B's is 3 to 5 above both (444 against
+441 and 440, 444 against 435 and 439), less than the 14B's seeds differ
+from each other there. M4 is closed: the average of two seeds is a model of
+their average, not a better one. The closed-book column says something of the seeds rather
+than of the soup: seed 0 answers little without texts (53 answers wrong with
+no doubt of 674, a doubt on every ruling), seeds 1 and 2 answer (322 and 368
+wrong with no doubt), and the probe is level, so what parts the OPD's seeds
+closed book is how often they answer, not what they know. The soup falls
+between (116).
+
+**The second CPT of the 14B ran to its end, and the shards confirm the cause
+of section 46.** Checkpoint 3200, complete, holds 12 shards; the seven cut off
+(708 to 3162) hold none, 8 KB each: no rank wrote anything, so all stopped at
+the save's first collective, which is what ranks disagreeing on the stop
+give. After the pull, the links that stopped did so together and saved in
+43-54 s (checkpoints 4408, 4769 and 5129, after 358-361 steps each); none was
+lost. The run reached step 5,136 on 28-12 and wrote its model; three links
+were added by the night plan, two of them spare. Its OPD
+(`cpt-m14-k10-s1-opd200`, one seed): devbig 444 and 441, practical 81, traps
+10, closed-book memory 33%, near the first CPT's three OPD seeds. From its
+first link to its last exam the line took 36 hours 23 minutes (29 jobs, 26-12
+22:39 to 28-12 11:02), with the six links lost and the hand-made fix in the
+middle: a rehearsal of C5, not C5, which runs without anyone stepping in.
+
+**What the texts given cost on the practical exam** (queued on 28-12,
+`plans/2026-12-28-retrieval.sh`). Every model answers 80-88 of the 145
+practical questions, r2l and the 14B included, and the three texts retrieved
+held every article an answer needs for fewer than half the items
+(`score_requirements.py`, the column testi). Whether the rest is lost to the
+retrieval or to the reading decides what comes next: more training on the
+practical answers (M2), or the retrieval. Four ways of giving the texts,
+asked the same day with the same code, on r2l, the 8B candidate and the
+14B's seeds 0 and 1:
+
+* `k3`, the three texts retrieved, as the rounds ask: asked again, so the
+  others are compared with a run of the same day, and its difference from
+  the round's own answers is the noise of asking twice;
+* `k6`, six texts retrieved: more of the same ranking, the control for the
+  two below, which also give more text;
+* `exp3`, the three and up to three more: the articles their texts refer to,
+  then the article after each (`legal_eval.py --expand 3`). The practical
+  exam's groups are made of those same two ties (`practical.groups`), so a
+  gain here is an upper bound of the gain on questions people ask;
+* `need6`, the three and the needed articles retrieval missed, up to six
+  records (`--needed-texts 6`): the ceiling, read from the answer key, never
+  a retrieval to report as one.
+
+And the statute exam (devbig) with `k3` and `exp3`, for what the texts added
+cost where one article answers. 24 exams on one GPU each, each behind it its
+own judge (rubric v3), about 20 GPU-hours; a CPU job after every judge writes
+`$WORK/eval/retrieval-x/summary-<job>.out` (`retrieval_x_summary.sh`): the
+requirements by program with the column testi per condition, each condition
+against `k3` per model, each model against the candidate per condition.
