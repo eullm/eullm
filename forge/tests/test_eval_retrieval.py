@@ -588,3 +588,29 @@ def test_needed_texts_add_what_retrieval_missed_with_its_continuation():
     assert [r["text"][:9] for r in got] == ["Art. 1495", "e l'azion"]
     assert [r["text"][:9] for r in needed_records(law, found, needed, 1)] == ["Art. 1495"]
     assert needed_records(law, found, None, 5) == []
+
+
+def _shared():
+    """Articles 2 and 3 in one chunk, 3 continued in the next, then 4."""
+    from eullm_forge.eval.retrieval import NormIndex
+    return NormIndex([
+        rec("codice_civile", "1", "Art. 1. Si applica l'articolo 3."),
+        rec("codice_civile", "", "Art. 2. Capacità giuridica.\nArt. 3. Capacità di agire."),
+        rec("codice_civile", "", "con le eccezioni stabilite dalla legge.", chunk=1),
+        rec("codice_civile", "4", "Art. 4. Commorienza."),
+    ])
+
+
+def test_a_chunk_of_two_articles_is_added_once():
+    from eullm_forge.eval.retrieval import expand_records, needed_records
+    law = _shared()
+    # article 1 refers to 3, and its next is 2: one chunk holds both
+    got = expand_records(law, [law.records[0]], 5)
+    assert [r["text"][:6] for r in got] == ["Art. 2"]
+    # the needed texts give the shared chunk once, 3's continuation, then 4
+    got = needed_records(law, [law.records[0]], ["codice_civile:2", "codice_civile:3",
+                                                 "codice_civile:4"], 5)
+    assert [r["text"][:6] for r in got] == ["Art. 2", "con le", "Art. 4"]
+    got = needed_records(law, [law.records[0]], ["codice_civile:2", "codice_civile:3",
+                                                 "codice_civile:4"], 2)
+    assert [r["text"][:6] for r in got] == ["Art. 2", "con le"]

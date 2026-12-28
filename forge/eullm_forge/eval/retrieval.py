@@ -415,6 +415,8 @@ def expand_records(index, found: list[dict], n: int) -> list[dict]:
         recs = index.article_records(*key)
         if recs:
             out.append(recs[0])
+            # a chunk can hold two or three short articles: all of them given
+            given |= _given(index, recs[:1])
             given.add(key)
     return out
 
@@ -426,16 +428,21 @@ def needed_records(index, found: list[dict], needed, n: int) -> list[dict]:
     that never missed would give. A ceiling to measure against, never a
     retrieval: it reads the answer key."""
     given = _given(index, found)
+    # by identity: a chunk that holds two needed articles is given once, and
+    # the chunks that continue the second still come after it
+    seen = {id(r) for r in found}
     out: list[dict] = []
     for ref in needed or []:
         code, _, art = str(ref).partition(":")
         if not art or (code, art) in given:
             continue
         for r in index.article_records(code, art):
+            if id(r) in seen:
+                continue
             if len(out) >= n:
                 return out
             out.append(r)
-        given.add((code, art))
+            seen.add(id(r))
     return out
 
 
