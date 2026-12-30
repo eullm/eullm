@@ -1,0 +1,1 @@
+AGPL snapshot of the standard-library readers required by Engine benchmarks, taken from forge/eullm_forge at 91557a6465760140822c0a3fa37c9b6541b33569. Keep the metadata key, article labels and normalization compatible with eullm/forge when changing the formats. No training package is installed by the benchmarks.

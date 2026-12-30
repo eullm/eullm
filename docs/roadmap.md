@@ -4,6 +4,8 @@ What is being built beyond the engine, and when. Status today is in the [README]
 
 ## EuLLM Forge
 
+Development continues in [EuLLM Forge](https://github.com/eullm/forge). The milestones below are historical.
+
 **Verticalize** any open-source LLM: take a 14B generalist, make it a 7B domain expert that runs on your laptop.
 
 ```bash

@@ -162,7 +162,6 @@ jobs:
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
       hub: ${{ steps.filter.outputs.hub }}
-      forge: ${{ steps.filter.outputs.forge }}
       bench: ${{ steps.filter.outputs.bench }}
       reflex_mcp: ${{ steps.filter.outputs.reflex_mcp }}
       examples: ${{ steps.filter.outputs.examples }}
@@ -192,9 +191,6 @@ jobs:
               - 'hub/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
-              - '.github/workflows/ci.yml'
-            forge:
-              - 'forge/**'
               - '.github/workflows/ci.yml'
             bench:
               - 'bench/**'
@@ -464,90 +460,6 @@ jobs:
         working-directory: hub
         run: cargo test
 
-  # ── Forge ────────────────────────────────────────────────────────────
-  forge:
-    name: Forge (lint + test)
-    needs: changes
-    if: needs.changes.outputs.forge == 'true' || github.event_name == 'push'
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-      - uses: actions/cache@v5
-        with:
-          path: ~/.cache/pip
-          key: pip-forge-${{ hashFiles('forge/pyproject.toml') }}
-          restore-keys: pip-forge-
-      - name: Install
-        working-directory: forge
-        # setuptools upgraded explicitly: the runner image ships one old enough
-        # to carry PYSEC-2026-3447 (MANIFEST.in exclusions can miss non-ASCII
-        # filenames on macOS, fixed in 83.0.0), and the audit step below scans
-        # the whole environment, tooling included. Upgrading is strictly better
-        # than ignoring the advisory: the audit stays meaningful and the build
-        # tool is current.
-        run: |
-          pip install --upgrade pip setuptools
-          pip install -e ".[dev]"
-      - name: Lint
-        working-directory: forge
-        run: ruff check eullm_forge/
-      - name: Test
-        working-directory: forge
-        run: pytest -v
-      - name: Audit dependencies
-        working-directory: forge
-        # The Python counterpart of the `deps` job. It is blocking on purpose:
-        # a check that cannot fail reports nothing.
-        #
-        # A new advisory published upstream will turn this red without anything
-        # in this repository having changed. When that happens the fix is to
-        # upgrade the pinned floor in `pyproject.toml`, or — when no fixed
-        # release exists yet — to add `--ignore-vuln <ID>` here with the reason
-        # and the date, so it is reviewed later instead of disappearing.
-        #
-        # Not `--strict`. That flag fails the audit when *any* package cannot be
-        # collected, and `pip install -e .` puts `eullm-forge` itself in the
-        # environment — a package that is not on PyPI and never will be. The
-        # first run failed on exactly that, with "Dependency not found on PyPI",
-        # which is a true statement about our own source tree and not a finding.
-        # `--skip-editable` does not rescue it: measured, a deliberately skipped
-        # package still fails `--strict`. Dropping `--strict` costs nothing that
-        # matters here — a vulnerability in a real dependency still exits
-        # non-zero — and only means an unauditable package is reported instead
-        # of fatal.
-        #
-        # IGNORED, 2026-09-08 — CVE-2026-69112 in accelerate.
-        # Path traversal in `load_checkpoint_in_model` /
-        # `load_checkpoint_and_dispatch`: `weight_map` entries in a sharded
-        # checkpoint index are not sanitised, so a crafted
-        # `model.safetensors.index.json` can read arbitrary files with `../`
-        # or point a shard at a named pipe and hang the process.
-        #
-        # Ignored because there is nothing to upgrade to: 1.14.0 is the latest
-        # release on PyPI and the advisory says "through 1.14.0", so every
-        # published version is affected. Downgrading moves nothing.
-        #
-        # Our own exposure is low but not zero, and the distinction matters:
-        # the Forge pipeline only loads checkpoints it prefetches itself from
-        # Qwen's official repositories, and the Engine does not use accelerate
-        # at all. But `eullm forge --base-model` takes an arbitrary Hub id, so
-        # a user pointing Forge at an untrusted repository IS on the vulnerable
-        # path. That is a documentation and validation question, tracked in
-        # docs/backlog-fix-e-hardening.md, not something this ignore resolves.
-        #
-        # REMOVE THIS as soon as accelerate publishes a fixed release: bump the
-        # floor in forge/pyproject.toml and delete the flag. Check with
-        # `pip index versions accelerate` or the PyPI JSON API — a green audit
-        # here will NOT tell you a fix has landed, because this flag suppresses
-        # exactly the finding that would.
-        run: |
-          pip install pip-audit==2.10.1
-          pip-audit --desc --skip-editable --ignore-vuln CVE-2026-69112
-
-  # ── Benchmarks ───────────────────────────────────────────────────────
   # ReflexBench, the RAG gate, the qualification test and AutoBench are
   # standard-library Python whose tests run offline, against a stand-in
   # server and made-up files. They were run by hand only, so a change that

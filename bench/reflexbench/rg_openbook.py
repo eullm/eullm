@@ -41,8 +41,8 @@ import random
 import re
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "forge"))
-from eullm_forge.eval.retrieval import (  # noqa: E402
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from compat.eval.retrieval import (  # noqa: E402
     NormIndex,
     label,
     record_articles,

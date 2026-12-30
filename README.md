@@ -247,7 +247,7 @@ where each number was measured.
 
 ## Models trained for your needs
 
-A general model knows a little about everything. **EuLLM Forge** makes a
+A general model knows a little about everything. **[EuLLM Forge](https://github.com/eullm/forge)** makes a
 small one that knows your field: it prunes a large open model, distils it
 into a smaller student, teaches it your domain, your language and your name,
 and quantizes it into a GGUF that runs on a laptop with 8 GB of RAM. Your

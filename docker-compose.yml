@@ -9,9 +9,6 @@
 # GPU (NVIDIA):
 #   docker compose --profile gpu up engine-gpu
 #
-# Forge (NVIDIA GPU):
-#   docker compose run --rm forge --help
-#
 # Every image builds from the repository root, with llama.cpp's submodule
 # checked out first: `git submodule update --init --recursive`.
 
@@ -106,39 +103,7 @@ services:
       - models:/models
     restart: unless-stopped
 
-  # ── Forge ───────────────────────────────────────────────────
-  # Forge is a CLI tool, not a long-running service.
-  # Run it with:
-  #   docker compose --profile forge run --rm forge forge Qwen/Qwen3-14B --profile legal-it
-  # What it writes to relative paths (./output, ./datasets) lands in the
-  # forge-output volume, its working directory.
-  forge:
-    build:
-      context: .
-      dockerfile: forge/Dockerfile
-      # args:
-      #   TORCH_INDEX: https://download.pytorch.org/whl/cu126   # driver older than r580
-    image: eullm/forge:latest
-    # PyTorch's data loader workers hand batches over in shared memory, and
-    # Docker's default /dev/shm is 64 MB.
-    shm_size: "8gb"
-    volumes:
-      - models:/models
-      - forge-output:/output
-      - hf-cache:/data/huggingface
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    profiles:
-      - forge
-
 volumes:
   models:
   audit:
   metrics:
-  forge-output:
-  hf-cache:

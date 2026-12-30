@@ -3,7 +3,7 @@
 **Baseline:** Engine v0.6.34 · Hub v0.1.0 · Forge v0.x · llama.cpp pinnato `9e3b928` · luglio 2026
 
 Documento operativo complementare a [`roadmap-engine-0.7-1.0.md`](roadmap-engine-0.7-1.0.md)
-(feature dello scheduler e delle API) e a [`forge-research-roadmap.md`](forge-research-roadmap.md)
+(feature dello scheduler e delle API) e a [`forge-research-roadmap.md`](https://github.com/eullm/forge/blob/main/docs/forge-research-roadmap.md)
 (ricetta di distillazione e harness di valutazione). Quelle due roadmap coprono **cosa
 costruire**; questa copre **cosa sistemare in ciò che già esiste**.
 
