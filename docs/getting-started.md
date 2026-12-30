@@ -67,23 +67,9 @@ docker compose up -d engine hub
 
 Hub API available at `http://localhost:3000`.
 
-### 4. Run the Forge (one-off command)
+### 4. Forge
 
-```bash
-# Verticalizzazione pipeline
-docker compose run --rm forge forge Qwen/Qwen3-14B --profile legal-it
-
-# Estimate cost
-docker compose run --rm forge forge Qwen/Qwen3-14B --profile legal-it --estimate-only
-
-# List profiles
-docker compose run --rm forge profiles
-```
-
-What the Forge writes to relative paths (`./output`, `./datasets`) lands in
-the `forge-output` volume, its working directory. The image carries
-llama.cpp's GGUF converter and `llama-quantize`, from the same llama.cpp the
-engine is built with, so the export stage runs inside it.
+Use the [separate Forge checkout](https://github.com/eullm/forge) for training and Docker export.
 
 ### 5. Build individual images
 
@@ -95,10 +81,6 @@ docker build -f engine/Dockerfile -t eullm/engine .
 
 # Engine (NVIDIA GPU)
 docker build -f engine/Dockerfile.cuda -t eullm/engine:cuda .
-
-# Forge (NVIDIA GPU; PyTorch for CUDA 13 — for an older driver add
-# --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu126)
-docker build -f forge/Dockerfile -t eullm/forge .
 
 # Hub
 docker build -f hub/Dockerfile -t eullm/hub .
@@ -125,10 +107,8 @@ address translation. See [SECURITY.md](../SECURITY.md).
 
 | Volume | Purpose |
 |---|---|
-| `models` | Shared model storage (Engine + Hub + Forge) |
+| `models` | Shared model storage (Engine + Hub) |
 | `audit` | Engine audit trail logs |
-| `forge-output` | Forge pipeline output |
-| `hf-cache` | HuggingFace model cache |
 
 Every image runs as the same unprivileged user, uid 10001, which owns the
 volumes. A directory of your own mounted in their place (`-v ~/models:/models`)
@@ -216,30 +196,9 @@ Verify:
 eullm --help
 ```
 
-### 3. Install the Forge
+### 3. Optional training tools
 
-The Forge is the Python toolkit for model verticalizzazione (domain specialization + compression).
-
-```bash
-cd forge
-
-# Basic install
-pip install -e .
-
-# With NVIDIA distillation support (requires NVIDIA GPU + CUDA)
-pip install -e ".[distill]"
-
-# With dev/test tools
-pip install -e ".[dev]"
-
-cd ..
-```
-
-Verify:
-
-```bash
-eullm-forge --help
-```
+Install [Forge](https://github.com/eullm/forge) separately to use the training commands below.
 
 ### 4. Run a model
 
@@ -433,7 +392,7 @@ Make sure you installed in the right environment:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-cd forge && pip install -e . && cd ..
+pip install "git+https://github.com/eullm/forge.git#subdirectory=forge"
 ```
 
 ### Port already in use
@@ -449,6 +408,6 @@ EuLLM already running.
 ## Next steps
 
 - [Engine documentation](engine.md) — full CLI and API reference
-- [Forge documentation](forge.md) — pipeline details and profile customization
+- [Forge documentation](https://github.com/eullm/forge/blob/main/docs/forge.md) — pipeline details and profile customization
 - [Hub documentation](hub.md) — model registry API
 - [Architecture](architecture.md) — system design and data flows

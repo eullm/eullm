@@ -36,9 +36,9 @@ fi
 
 # The MTP blocks: the last nextn_predict_layers of block_count, read with
 # Forge's GGUF reader, which needs nothing beyond the standard library.
-blocks=$(PYTHONPATH="$HERE/../forge" python3 - "$SOURCE" <<'EOF'
+blocks=$(PYTHONPATH="$HERE" python3 - "$SOURCE" <<'EOF'
 import sys
-from eullm_forge.gguf_metadata import read_metadata
+from compat.gguf_metadata import read_metadata
 m = read_metadata(sys.argv[1])
 arch = m["general.architecture"]
 n, nextn = m.get(f"{arch}.block_count"), m.get(f"{arch}.nextn_predict_layers")

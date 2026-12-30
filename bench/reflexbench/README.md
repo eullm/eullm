@@ -234,14 +234,14 @@ holding out whole questions, and every question about one `document`, for
 dev and test. The test side's cases go to `rag-test/<set>.jsonl` beside the
 traces, in this format, for `--data`: the trained model and the Jev-Style
 2B are compared here on cases the model was not trained on. See
-[docs/forge.md](../../docs/forge.md#import-rag-the-rag-gates-labelled-cases).
+[docs/forge.md](https://github.com/eullm/forge/blob/main/docs/forge.md#import-rag-the-rag-gates-labelled-cases).
 
 ## The qualification test: `qualify.py`
 
 MVP 4 of the roadmap. A decision model replaces another because it passed
 this test on the domain's own labelled decisions, not because a
 configuration line names it. The candidate — a model trained with
-`eullm-forge decisions` ([docs/forge.md](../../docs/forge.md#decision-models-trained-on-your-decisions)),
+`eullm-forge decisions` ([docs/forge.md](https://github.com/eullm/forge/blob/main/docs/forge.md#decision-models-trained-on-your-decisions)),
 say — and, optionally, the model it would replace answer the same labelled
 requests, each request in the three evaluation modes of `/v1/systemone`
 (`eullm.mode`), and the test prints PASS or FAIL.

@@ -2,6 +2,8 @@
 
 First off, thanks for considering contributing to EULLM. Every contribution matters — code, docs, bug reports, ideas, translations.
 
+For training and verticalization, see [EuLLM Forge](https://github.com/eullm/forge).
+
 ## Quick start
 
 ```bash
@@ -11,9 +13,6 @@ git clone --recursive https://github.com/eullm/eullm.git && cd eullm
 # Engine (Rust)
 cargo build --release
 ./target/release/eullm run ./your-model.gguf
-
-# Forge (Python)
-cd forge && pip install -e ".[dev]" && pytest
 
 # Hub (Rust)
 cd hub && cargo build
@@ -42,9 +41,6 @@ Open an issue tagged `enhancement`. Describe the use case, not just the solution
    ```bash
    # Engine
    cd engine && cargo test && cargo clippy -- -D warnings
-
-   # Forge
-   cd forge && pytest && ruff check .
    ```
 5. Commit with conventional messages: `feat:`, `fix:`, `docs:`, `chore:`
 6. Open a PR against `main`
@@ -59,8 +55,6 @@ Open an issue tagged `enhancement`. Describe the use case, not just the solution
 | **Docs** | Tutorials, blog posts, video walkthroughs | Medium |
 | **Engine** | Ollama API parity — find missing endpoints/fields | Medium |
 | **Engine** | Benchmark quantized KV cache (Q4_0/Q5_0/Q8_0) at long contexts on different GPUs | Medium |
-| **Forge** | Test pruning/distillation pipeline on new models | Hard |
-| **Forge** | New domain profiles (legal-de, medical-it, etc.) | Hard |
 
 ### Good first issues
 
@@ -73,12 +67,6 @@ Look for issues tagged [`good first issue`](https://github.com/eullm/eullm/issue
 - `cargo fmt` formatted
 - Tests for core functionality
 - Public APIs documented
-
-### Python (Forge)
-- PEP 8, type hints on public functions
-- `ruff check` clean
-- `pytest` passing
-- Docstrings on public functions
 
 ### Commits
 - Conventional commits: `feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `test:`
@@ -95,7 +83,6 @@ Look for issues tagged [`good first issue`](https://github.com/eullm/eullm/issue
 ```
 eullm/
 ├── engine/     Rust — LLM runtime (llama.cpp, API server, audit trail)
-├── forge/      Python — Model verticalizzazione pipeline
 ├── hub/        Rust — EU model registry API
 ├── bench/      Benchmarks and stress tests
 └── docs/       Technical documentation

@@ -1228,7 +1228,7 @@ enum Commands {
     },
     /// Verticalize a model with the Forge pipeline: compress, specialize, brand
     ///
-    /// Runs `eullm-forge`, the Python pipeline in forge/ of the repository,
+    /// Runs `eullm-forge`, the Python pipeline from github.com/eullm/forge,
     /// which is installed apart from eullm.
     #[command(after_help = "Examples:
   eullm forge Qwen/Qwen3-14B --profile legal-it
@@ -4688,7 +4688,7 @@ fn cmd_forge(
                     eprintln!("  pip install eullm-forge");
                     eprintln!();
                     eprintln!("Or from source:");
-                    eprintln!("  cd forge && pip install -e '.[dev]'");
+                    eprintln!("  pip install git+https://github.com/eullm/forge.git#subdirectory=forge");
                     std::process::exit(1);
                 }
             }

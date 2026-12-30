@@ -54,9 +54,11 @@ import qf_data  # noqa: E402
 import qf_metrics  # noqa: E402
 from rb_methods import ServerError, post  # noqa: E402
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "forge"))
-from eullm_forge.decisions.metrics import TEMPERATURE_KEY  # noqa: E402
-from eullm_forge.gguf_metadata import GGUFError, read_metadata  # noqa: E402
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from compat.gguf_metadata import GGUFError, read_metadata  # noqa: E402
+
+TEMPERATURE_KEY = "eullm.decision.temperature"
 
 MODES = ("separate", "shared_prefix", "batched")
 

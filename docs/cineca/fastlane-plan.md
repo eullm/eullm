@@ -12,9 +12,9 @@
 >   ([`../jupiter/allocation-plan.md`](../jupiter/allocation-plan.md));
 > * LUMI-G EHPC-DEV-2026D09-278, solo inferenza, fino al 12 marzo 2027.
 >
-> Il lavoro da fare è in [`../research/legal-it-roadmap.md`](../research/legal-it-roadmap.md)
-> e [`../research/legal-memory-plan.md`](../research/legal-memory-plan.md);
-> cosa è già stato provato è in [`../research/legal-it-audit-2026-11.md`](../research/legal-it-audit-2026-11.md).
+> Il lavoro da fare è in [`../research/legal-it-roadmap.md`](https://github.com/eullm/forge/blob/main/docs/research/legal-it-roadmap.md)
+> e [`../research/legal-memory-plan.md`](https://github.com/eullm/forge/blob/main/docs/research/legal-memory-plan.md);
+> cosa è già stato provato è in [`../research/legal-it-audit-2026-11.md`](https://github.com/eullm/forge/blob/main/docs/research/legal-it-audit-2026-11.md).
 
 ## Le condizioni dell'assegnazione
 

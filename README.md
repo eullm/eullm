@@ -29,6 +29,15 @@
   <a href="https://doi.org/10.5281/zenodo.20412979"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.20412979.svg" alt="DOI" /></a>
 </p>
 
+> [!NOTE]
+> **EuLLM Forge has moved to [eullm/forge](https://github.com/eullm/forge).**
+> For training, fine-tuning, distillation and domain specialization, use the new repository for code, issues and pull requests. Engine and Forge now have independent release cycles. The [commit map](https://github.com/eullm/forge/blob/main/docs/migration/commit-map.txt) links the original contributions to their new history.
+
+| Project | Purpose |
+| --- | --- |
+| [EuLLM Engine](https://github.com/eullm/eullm) | Run and deploy AI models on your own infrastructure. |
+| [EuLLM Forge](https://github.com/eullm/forge) | Train, fine-tune and specialize AI models. |
+
 <p align="center">
   🔒 Local-first and sovereign by design &nbsp;·&nbsp; 🇪🇺 Tested on EuroHPC supercomputers &nbsp;·&nbsp; 🇮🇹 Developed in Italy
 </p>
@@ -247,7 +256,7 @@ where each number was measured.
 
 ## Models trained for your needs
 
-A general model knows a little about everything. **EuLLM Forge** makes a
+A general model knows a little about everything. **[EuLLM Forge](https://github.com/eullm/forge)** makes a
 small one that knows your field: it prunes a large open model, distils it
 into a smaller student, teaches it your domain, your language and your name,
 and quantizes it into a GGUF that runs on a laptop with 8 GB of RAM. Your

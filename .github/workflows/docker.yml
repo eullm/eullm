@@ -34,7 +34,6 @@ on:
       - 'engine/build.rs'
       - 'engine/vendor/**'
       - 'hub/Cargo.toml'
-      - 'forge/pyproject.toml'
       - '.github/workflows/docker.yml'
   pull_request:
     branches: [main]
@@ -48,7 +47,6 @@ on:
       - 'engine/build.rs'
       - 'engine/vendor/**'
       - 'hub/Cargo.toml'
-      - 'forge/pyproject.toml'
       - '.github/workflows/docker.yml'
   schedule:
     # Mondays, 03:23 UTC.
@@ -95,77 +93,11 @@ jobs:
               - 'engine/Dockerfile.cuda'
               - '.github/workflows/docker.yml'
 
-  forge:
-    name: Forge
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      # PyTorch's CPU wheels: the CUDA ones add 3 GB to the image and nothing
-      # to what the steps below check.
-      - name: Build
-        run: >-
-          docker build -f forge/Dockerfile -t eullm/forge:ci
-          --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cpu .
-
-      # The profiles are data files beside the code, and a non-editable
-      # install leaves out what the package does not declare: the image's
-      # once listed none.
-      - name: The CLI starts and knows its profiles
-        run: |
-          docker run --rm eullm/forge:ci --help
-          docker run --rm eullm/forge:ci profiles | tee profiles.txt
-          grep -q legal-it profiles.txt
-
-      # The pipeline's last stage, as the image runs it: llama.cpp's converter
-      # and llama-quantize, on a model the size of nothing. Its weights are
-      # random, its shape and tokenizer Qwen3's (the tokenizer is a few MB, no
-      # weights, pinned to a commit), so the converter has to recognize it
-      # exactly as it would a real one. The engine loads the result in the
-      # next job.
-      - name: Forge exports a model to GGUF
-        run: |
-          mkdir -p work/tokenizer
-          chmod 777 work
-          for f in tokenizer.json tokenizer_config.json; do
-            curl -sfL --retry 3 -o "work/tokenizer/$f" \
-              "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/c1899de289a04d12100db370d81485cdf75e47ca/$f"
-          done
-          docker run --rm -i -v "$PWD/work:/work" --entrypoint python eullm/forge:ci - <<'EOF'
-          import torch
-          from transformers import AutoTokenizer, Qwen3Config, Qwen3ForCausalLM
-          tok = AutoTokenizer.from_pretrained("/work/tokenizer")
-          tok.save_pretrained("/work/tiny-qwen3")
-          torch.manual_seed(0)
-          Qwen3ForCausalLM(Qwen3Config(
-              vocab_size=151936, hidden_size=256, intermediate_size=512,
-              num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
-              head_dim=64, max_position_embeddings=2048, tie_word_embeddings=True,
-          )).to(torch.bfloat16).save_pretrained("/work/tiny-qwen3")
-          EOF
-          docker run --rm -v "$PWD/work:/work" eullm/forge:ci \
-            export /work/tiny-qwen3 -o /work/tiny-qwen3.gguf --quant q4_k_m
-          ls -l work/tiny-qwen3.gguf
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tiny-qwen3-gguf
-          path: work/tiny-qwen3.gguf
-          retention-days: 1
-
   # The engine and the hub as `docker compose` builds and starts them, which
   # also tests the compose file: its build contexts, its published ports and
   # the allowlist that has to admit callers through them.
-  #
-  # After `forge`, for the model it exported; but not only if it passed:
-  # a broken Forge image must not hide the state of the other two.
   compose:
     name: Engine and hub (compose)
-    needs: forge
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -204,24 +136,6 @@ jobs:
           jq -e '.done and .eval_count > 0' answer.json
           docker compose exec -T engine tail -n 1 /data/audit/audit.jsonl \
             | jq -e '.model == "stories260K"'
-
-      - uses: actions/download-artifact@v8
-        if: needs.forge.result == 'success'
-        with:
-          name: tiny-qwen3-gguf
-
-      # Forge's output is the engine's input: the chat goes through the chat
-      # template the converter wrote into the GGUF.
-      - name: The model Forge exported loads and chats
-        if: needs.forge.result == 'success'
-        run: |
-          docker compose cp tiny-qwen3.gguf engine:/models/tiny-qwen3.gguf
-          curl -sf http://127.0.0.1:11434/api/chat \
-            -H 'Content-Type: application/json' \
-            -d '{"model":"tiny-qwen3","messages":[{"role":"user","content":"Ciao"}],"stream":false,"options":{"num_predict":8,"temperature":0}}' \
-            | tee answer.json
-          echo
-          jq -e '.done and .eval_count > 0' answer.json
 
       # A process that ignores SIGTERM is killed when the grace period runs
       # out instead: the hub did, and every `docker stop` took ten seconds.

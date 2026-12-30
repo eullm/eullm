@@ -47,7 +47,7 @@ EULLM is composed of three independent components that work together to create, 
 
 **Status:** Fully functional. Compiles and runs inference on any GGUF model.
 
-### Forge (`forge/`)
+### [Forge](https://github.com/eullm/forge) (separate repository)
 
 **What:** CLI + library for verticalizzazione (domain specialization) and compression of LLMs.
 
