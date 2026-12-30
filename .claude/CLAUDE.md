@@ -29,8 +29,8 @@ AGPL-3.0-or-later (relicensed 2026-08, was Apache 2.0). All code must stay
 permissively-*dependent*: never introduce a GPL, AGPL, or other copyleft
 dependency — our own crates being AGPL-3.0-or-later is the one deliberate
 exception, not a precedent for relaxing this on the dependency side. New
-contributions require signing the project's CLA before merge (handled
-manually for now — ask in the PR if it hasn't happened).
+contributions require CLA acceptance before merge. Check cla/verified and
+review any unresolved authors or changes to the evidence register.
 
 Note that this only binds new work going forward: every version already
 published under Apache 2.0 keeps its Apache 2.0 terms for anyone who already
