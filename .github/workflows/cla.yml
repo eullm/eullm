@@ -1,0 +1,43 @@
+name: Contributor agreement
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+concurrency:
+  group: cla-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - name: Mark the exact PR head pending
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -X POST -f context=cla/verified -f state=pending --silent
+      # Never check out a contributor branch or run any of its code.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/cla
+          persist-credentials: false
+      - name: Verify the submitter and all commit authors
+        run: |
+          python3 -m unittest discover -s .github/cla
+          python3 .github/cla/check.py "$GITHUB_REPOSITORY" "$PR" "$HEAD_SHA" "$BASE_SHA"
+      - name: Publish the result
+        if: always() && !cancelled()
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -X POST \
+            -f context=cla/verified -f state="$RESULT" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent

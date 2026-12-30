@@ -140,3 +140,27 @@ similar); `cargo deny check licenses` enforces this for the Rust workspace.
 ---
 
 Built in Europe. For Europe. By Europeans.
+
+### CLA verification on pull requests
+
+The `cla/verified` status checks the submitter and GitHub-linked authors and
+co-authors of all commits targeting main. Only the maintainer account
+`primoco` (ID 58369875) is exempt. A maintainer opening a PR cannot sign
+for another author. Use the exact statement above on its own line, without
+quotes or indentation. Editing the PR description triggers another check.
+
+An existing acceptance can be found through a merged PR in this repository
+or a reviewed entry in [the evidence register](.github/cla/records.json).
+Both use the numeric account ID and the Git blob of CLA.md. The initial
+record documents a Forge contribution before the split. Keep the original
+evidence. Search only considers the first 100 matching merged PRs and PR
+descriptions can change. If an acceptance is missed or another contributor
+needs to sign, ask a maintainer to verify their own declaration and add a
+record on main through a separate reviewed PR. Re-run the check by editing
+the pending PR. For unknown authors, link the commit email to the correct
+GitHub account and update the branch. Never publish private contact details.
+
+Maintainers should review changes to this workflow and register separately.
+After merging the workflow and checking a new PR, require `cla/verified`
+from GitHub Actions on main and require pull requests to prevent direct
+pushes. The check uses GitHub attribution, not cryptographic proof of identity.
