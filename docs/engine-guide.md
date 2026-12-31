@@ -834,9 +834,11 @@ tokens per second, one answer each:
 | `--mtp 2 --ctx-size 32768` now | 156.0 | 167.9 |
 
 The drafts kept are the same, 50% on the text and 72% on the code: what
-changed is the time of a step. With that last setting a document of 17,179
-tokens was read at 3,066 tokens/s and summarized at 169.4, and an answer of
-13,494 tokens, up to the end of the context, was written at 173.3.
+changed is the time of a step. With that last setting a prompt of 17,179
+tokens was read at 3,066 tokens/s and answered at 169.4, and an answer of
+13,494 tokens, up to the end of the context, was written at 173.3. At
+`--ctx-size 65536` a prompt of 26,111 tokens was read at 3,248 tokens/s and
+answered at 168.1, and an answer of 32,107 tokens was written at 162.5.
 
 How much drafts add to the cache depends on how many are kept. In the first
 measure on Qwen3.8-Flash-Next (IQ2_XS) they made it slower, not faster: the
