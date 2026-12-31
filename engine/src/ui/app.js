@@ -508,13 +508,14 @@
   }
 
   // Split a markdown table row into cells: outer pipes are optional, inner
-  // pipes separate. Pipes inside code spans can't reach here — code is
-  // stashed as opaque placeholders before the block pass runs.
+  // pipes separate, and `\|` is a pipe inside a cell. Pipes inside code spans
+  // can't reach here — code is stashed as opaque placeholders before the
+  // block pass runs.
   function splitTableRow(line) {
     let t = line.trim();
     if (t.startsWith("|")) t = t.slice(1);
-    if (t.endsWith("|")) t = t.slice(0, -1);
-    return t.split("|");
+    if (/(^|[^\\])\|$/.test(t)) t = t.slice(0, -1);
+    return t.split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|"));
   }
 
   // The row under a table header: only dashes and alignment colons per cell,
@@ -867,7 +868,9 @@
     // 5. Markdown blocks + inline emphasis.
     body = renderMarkdownBlocks(body);
 
-    // 6. Restore code spans.
+    // 6. Restore code spans. In a table a pipe is written `\|` in code too.
+    body = body.replace(/<table>[\s\S]*?<\/table>/g, (table) =>
+      table.replace(/\u0001CODE(\d+)\u0001/g, (_, i) => stash[parseInt(i, 10)].replace(/\\\|/g, "|")));
     body = body.replace(/CODE(\d+)/g, (_, i) => stash[parseInt(i, 10)]);
 
     // 7. The files, as cards.

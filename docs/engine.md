@@ -1839,7 +1839,10 @@ EuLLM extensions:
    `parts` is the pages of a PDF, the slides of a presentation, the sheets
    of a spreadsheet; `tokens` an estimate of what the whole text takes. A
    spreadsheet comes back as one Markdown table per sheet, which models read
-   far better than tab-separated rows. A scanned PDF has no text and is
+   far better than tab-separated rows. With tracked changes a `.docx` or
+   `.odt` is read as it is now: deleted text is left out. The comments of an
+   `.odt` come on a line of their own after the paragraph they are about,
+   `[Comment by <author>: …]`; those of a `.docx` are not read. A scanned PDF has no text and is
    refused with that reason (attach its pages as images instead), as are the
    old binary `.doc` and `.ppt`. Files up to 48 MB; nothing is kept on the
    server.

@@ -222,7 +222,8 @@ enum Ooxml {
 
 /// The text of a Word document or a slide: `w:t`/`a:t` runs, a line per
 /// paragraph, a tab or a line break where the document has one, and table
-/// cells separated by ` | `.
+/// cells separated by ` | `. With tracked changes, the text as it reads now:
+/// what was deleted is left out, and what was moved is read where it went.
 fn ooxml_text(xml: &str, which: Ooxml) -> String {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
@@ -231,6 +232,13 @@ fn ooxml_text(xml: &str, which: Ooxml) -> String {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                // Deleted text is in `w:delText`, but moved text is in `w:t`
+                // both where it was and where it is.
+                "del" | "moveFrom" if which == Ooxml::Word => {
+                    if reader.read_to_end(e.name()).is_err() {
+                        break;
+                    }
+                }
                 "t" => in_text = true,
                 "tab" => out.push('\t'),
                 "br" | "cr" => out.push('\n'),
@@ -260,6 +268,11 @@ fn ooxml_text(xml: &str, which: Ooxml) -> String {
 
 /// The text of an OpenDocument file's `content.xml`: paragraphs and
 /// headings, `text:s` spaces, tabs and line breaks, table cells.
+///
+/// The text as it reads now: what tracked changes deleted is kept in the
+/// file, in `text:tracked-changes`, and is left out. A comment sits in the
+/// middle of the sentence it is about: it goes on a line of its own after
+/// the paragraph, `[Comment by <author>: …]`.
 fn odf_text(xml: &str) -> String {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
@@ -270,6 +283,12 @@ fn odf_text(xml: &str) -> String {
     // Inside a paragraph or a heading: the whitespace between elements
     // elsewhere is the file's indentation, not text.
     let mut in_para = 0usize;
+    // While a comment is read: the text around it, `in_para` there, and the
+    // comment's author.
+    let mut around: Option<(String, usize, String)> = None;
+    let mut in_author = false;
+    // Comments of the paragraph being read.
+    let mut comments = String::new();
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
@@ -278,8 +297,25 @@ fn odf_text(xml: &str) -> String {
                 {
                     in_body = true;
                 }
-                if in_body && matches!(e.local_name().as_ref(), "p" | "h") {
-                    in_para += 1;
+                if !in_body {
+                    continue;
+                }
+                match e.local_name().as_ref() {
+                    "p" | "h" => in_para += 1,
+                    "tracked-changes" => {
+                        if reader.read_to_end(e.name()).is_err() {
+                            break;
+                        }
+                    }
+                    "annotation" if around.is_none() => {
+                        around = Some((
+                            std::mem::take(&mut out),
+                            std::mem::take(&mut in_para),
+                            String::new(),
+                        ));
+                    }
+                    "creator" if around.is_some() => in_author = true,
+                    _ => {}
                 }
             }
             Ok(Event::Empty(e)) if in_body => match e.local_name().as_ref() {
@@ -300,6 +336,27 @@ fn odf_text(xml: &str) -> String {
                 "p" | "h" => {
                     in_para = in_para.saturating_sub(1);
                     out.push('\n');
+                    if in_para == 0 && around.is_none() {
+                        out.push_str(&std::mem::take(&mut comments));
+                    }
+                }
+                "creator" => in_author = false,
+                "annotation" => {
+                    if let Some((text, para, author)) = around.take() {
+                        let comment = std::mem::replace(&mut out, text);
+                        in_para = para;
+                        let comment = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let by = match author.trim() {
+                            "" => String::new(),
+                            name => format!(" by {name}"),
+                        };
+                        if !comment.is_empty() {
+                            comments.push_str(&format!("[Comment{by}: {comment}]\n"));
+                        }
+                        if in_para == 0 {
+                            out.push_str(&std::mem::take(&mut comments));
+                        }
+                    }
                 }
                 "table-cell" => out.push_str(" | "),
                 "table-row" => out.push('\n'),
@@ -308,6 +365,16 @@ fn odf_text(xml: &str) -> String {
                 }
                 _ => {}
             },
+            Ok(Event::Text(t)) if in_author => {
+                if let Some((_, _, author)) = &mut around {
+                    author.push_str(&t.xml10_content());
+                }
+            }
+            Ok(Event::GeneralRef(r)) if in_author => {
+                if let Some((_, _, author)) = &mut around {
+                    push_reference(author, &r);
+                }
+            }
             Ok(Event::Text(t)) if in_para > 0 => out.push_str(&t.xml10_content()),
             Ok(Event::GeneralRef(r)) if in_para > 0 => push_reference(&mut out, &r),
             Ok(Event::Eof) | Err(_) => break,
@@ -706,6 +773,57 @@ mod tests {
         let doc = extract("nota.odt", &bytes).unwrap();
         assert_eq!(doc.kind, "odt");
         assert_eq!(doc.text, "Titolo\nUno   due\ttre\nquattro");
+    }
+
+    /// The case of 31-12-2026: a draft with 27 tracked deletions and 21
+    /// comments was read with the deleted text as if it were still there,
+    /// and with each comment in the middle of a sentence.
+    #[test]
+    fn an_opendocument_text_reads_as_it_is_now_with_comments_apart() {
+        let content = r#"<office:document-content xmlns:office="o" xmlns:text="t" xmlns:dc="d" xmlns:table="b">
+            <office:body><office:text>
+              <text:tracked-changes>
+                <text:changed-region text:id="c1"><text:deletion>
+                  <office:change-info><dc:creator>Anna</dc:creator><dc:date>2026-08-20</dc:date></office:change-info>
+                  <text:p>Consegna al mese 18.</text:p>
+                </text:deletion></text:changed-region>
+              </text:tracked-changes>
+              <text:p>Consegna <text:change text:change-id="c1"/>al <office:annotation><dc:creator>Anna &amp; Ugo</dc:creator><dc:date>2026-08-20</dc:date><text:p>Quale data?</text:p><text:p>Da decidere.</text:p></office:annotation>mese 22.</text:p>
+              <table:table><table:table-row>
+                <table:table-cell><text:p>Costo<office:annotation><text:p>Al netto</text:p></office:annotation></text:p></table:table-cell>
+                <table:table-cell><text:p>800</text:p></table:table-cell>
+              </table:table-row></table:table>
+              <text:p>Fine</text:p>
+            </office:text></office:body></office:document-content>"#;
+        let bytes = zip_of(&[
+            ("mimetype", "application/vnd.oasis.opendocument.text"),
+            ("content.xml", content),
+        ]);
+        let text = extract("bozza.odt", &bytes).unwrap().text;
+        assert!(
+            text.starts_with(
+                "Consegna al mese 22.\n[Comment by Anna & Ugo: Quale data? Da decidere.]\nCosto\n[Comment: Al netto]\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("800") && text.ends_with("Fine"), "{text}");
+        assert!(!text.contains("mese 18"), "{text}");
+        assert!(!text.contains("2026-08-20"), "{text}");
+    }
+
+    #[test]
+    fn a_word_document_with_tracked_changes_reads_as_it_is_now() {
+        let xml = r#"<w:document xmlns:w="w"><w:body>
+            <w:p><w:r><w:t xml:space="preserve">Canone </w:t></w:r><w:del w:id="1"><w:r><w:tab/><w:delText>700</w:delText></w:r></w:del><w:ins w:id="2"><w:r><w:t>800</w:t></w:r></w:ins></w:p>
+            <w:p><w:pPr><w:rPr><w:moveFrom w:id="3"/></w:rPr></w:pPr><w:moveFrom w:id="4"><w:r><w:t>Spostato</w:t></w:r></w:moveFrom></w:p>
+            <w:p><w:r><w:t>In mezzo</w:t></w:r></w:p>
+            <w:p><w:moveTo w:id="5"><w:r><w:t>Spostato</w:t></w:r></w:moveTo></w:p>
+            </w:body></w:document>"#;
+        let text = extract("bozza.docx", &zip_of(&[("word/document.xml", xml)]))
+            .unwrap()
+            .text;
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines, ["Canone 800", "In mezzo", "Spostato"]);
     }
 
     #[test]
