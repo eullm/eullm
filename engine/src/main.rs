@@ -27,6 +27,7 @@ mod settings;
 mod tools;
 mod ui;
 mod update;
+mod vram_claims;
 
 pub mod extensions;
 
@@ -583,7 +584,8 @@ struct RuntimeOpts {
     /// a network file system (Lustre, NFS, GPFS...), which is otherwise read
     /// in: mapped, such a model did not load in an hour on LUMI-G, read in it
     /// loaded in 3 to 4 minutes; servers mapping one smaller model from
-    /// Lustre at once took up to half an hour.
+    /// Lustre at once took up to half an hour. Also leaves in the file a
+    /// lookup table above 4 GiB (Qwen4) that the free RAM could hold.
     #[arg(long, conflicts_with = "no_mmap", help_heading = HELP_GPU)]
     mmap: bool,
 
@@ -636,9 +638,10 @@ struct RuntimeOpts {
     /// many MiB. On by default on one GPU, CUDA or ROCm, when 25% to 85% of
     /// the experts do not fit (outside that, a model that nearly fits or one
     /// whose cache would hold a tenth of them is faster with the usual
-    /// split; the log says which), unless you pass --no-fit, place the
-    /// experts with --cpu-moe or --n-cpu-moe, or use --mtp; `auto` or a size
-    /// asks for it whatever the share, `off` turns it off. It always speeds
+    /// split; the log says which), unless you pass --no-fit or place the
+    /// experts with --cpu-moe or --n-cpu-moe; `auto` or a size asks for it
+    /// whatever the share, `off` turns it off. With --mtp the experts of a
+    /// head in the model's own GGUF stay on the GPU beside it. It always speeds
     /// up writing; reading a long prompt depends on the model: on an RTX 5070
     /// Ti, Qwen3.6-35B-A3B read 25% faster (3,200-3,800 to 4,100-4,900
     /// tokens/s) while Qwen3.8-Flash-Next (IQ2_XS) wrote 49.4 tokens/s with an
@@ -3588,40 +3591,33 @@ async fn cmd_run(
             // The MTP head's context, built once the model has loaded (see
             // `fit::mtp_reserve_bytes`): only where it will draft, on the
             // scheduler's one slot, which a model with a projector never gets.
-            let mtp_reserve = if mtp > 0 && batch_size == 1 && mmproj_for_config.is_none() {
-                match mtp_model.as_deref() {
-                    // The head's own file: loaded whole onto the GPU.
-                    Some(file) => fit::mtp_file_reserve_bytes(
-                        std::fs::metadata(file).map_or(0, |m| m.len()),
-                        fit::read_gguf_info(&gguf_path).as_ref(),
-                        ctx_size,
-                        kv_bpe_k,
-                        kv_bpe_v,
-                        n_ubatch,
-                    ),
-                    None => fit::mtp_reserve_bytes(
-                        fit::read_gguf_info(&gguf_path).as_ref(),
-                        ctx_size,
-                        kv_bpe_k,
-                        kv_bpe_v,
-                        n_ubatch,
-                    ),
-                }
-            } else {
-                0
-            };
+            let head = vram_claims::MtpHead::of(
+                mtp,
+                mtp_model.as_deref(),
+                batch_size,
+                mmproj_for_config.is_some(),
+            );
             // Everything already spoken for before the text model is sized:
             // reserved embedding and decision companions, the projector
-            // unless it is going to RAM, and the MTP head's context.
-            let sizing_reserve = companion_reserve_bytes
-                .saturating_add(mmproj_placement.reserve(mmproj_bytes))
-                .saturating_add(fit::ubatch_reserve_bytes(n_ubatch))
-                .saturating_add(mtp_reserve);
+            // unless it is going to RAM, and the MTP head.
+            let claims = vram_claims::VramClaims {
+                companions: companion_reserve_bytes,
+                projector: mmproj_placement.reserve(mmproj_bytes),
+                mtp_head: head.reserve_bytes(
+                    fit::read_gguf_info(&gguf_path).as_ref(),
+                    ctx_size,
+                    kv_bpe_k,
+                    kv_bpe_v,
+                    n_ubatch,
+                ),
+                micro_batch: fit::ubatch_reserve_bytes(n_ubatch),
+            };
+            let sizing_reserve = claims.total();
             // An expert cache, asked for and with room for one, places the
             // experts itself: all in RAM, the VRAM they leave to the cache.
             // Otherwise the usual MoE sizing below decides, as before.
             let ram = fit::Ram::now();
-            let cache = fit::effective_moe_cache(moe_cache, fit, cpu_moe, n_cpu_moe, mtp)
+            let cache = fit::effective_moe_cache(moe_cache, fit, cpu_moe, n_cpu_moe)
                 .and_then(|request| match fit::moe_cache_support() {
                 Ok(()) => fit::run_moe_cache(
                     &gguf_path,
@@ -3647,6 +3643,7 @@ async fn cmd_run(
                         ram,
                     },
                     kv_layout,
+                    head == vram_claims::MtpHead::BuiltIn,
                 ),
                 Err(why) => {
                     println!("[EULLM] --moe-cache: {why}; running without the cache.");
@@ -3681,9 +3678,7 @@ async fn cmd_run(
                     println!("[EULLM] {}.", fit::FIRST_GPU_ALONE_LINE);
                 } else if gpu_split.is_default() && fit::device_vram().len() > 1 {
                     measured_fit = Some(inference::measured_fit::MeasuredFit {
-                        keep_bytes: companion_reserve_bytes
-                            .saturating_add(mmproj_placement.reserve(mmproj_bytes))
-                            .saturating_add(mtp_reserve),
+                        keep_bytes: claims.beside_the_model(),
                         ubatch_raised: false,
                     });
                 }
@@ -3747,9 +3742,7 @@ async fn cmd_run(
                         // only estimate. What stays free beside the model is
                         // what the plan kept for the rest.
                         measured_fit = Some(inference::measured_fit::MeasuredFit {
-                            keep_bytes: companion_reserve_bytes
-                                .saturating_add(mmproj_placement.reserve(mmproj_bytes))
-                                .saturating_add(mtp_reserve),
+                            keep_bytes: claims.beside_the_model(),
                             ubatch_raised: moe_plan.n_ubatch.is_some() && flash_attn,
                         });
                         // Not without flash attention, as above.
@@ -3848,9 +3841,7 @@ async fn cmd_run(
                             // first (`inference::measured_fit`).
                             if n < 0 && gpu_split.is_default() && fit::device_vram().len() > 1 {
                                 measured_fit = Some(inference::measured_fit::MeasuredFit {
-                                    keep_bytes: companion_reserve_bytes
-                                        .saturating_add(mmproj_placement.reserve(mmproj_bytes))
-                                        .saturating_add(mtp_reserve),
+                                    keep_bytes: claims.beside_the_model(),
                                     ubatch_raised: false,
                                 });
                             }
@@ -3944,6 +3935,21 @@ async fn cmd_run(
             }
         }
 
+        // A lookup table llama.cpp would leave in the file, read in where the
+        // free RAM holds it (`fit::plan_table_in_ram`).
+        let (table_in_ram, why) = fit::run_table_in_ram(
+            &gguf_path,
+            gpu_layers,
+            cpu_moe,
+            n_cpu_moe,
+            mmap,
+            fit::Ram::now(),
+        );
+        if let Some(why) = why {
+            println!("[EULLM] {why}.");
+        }
+        no_mmap |= table_in_ram;
+
         // The prefetch's slots, where experts are kept in RAM and pinned, on
         // the one CUDA or ROCm GPU it runs on.
         moe_prefetch_slots =
@@ -3981,6 +3987,7 @@ async fn cmd_run(
             moe_cache_grow,
             vram_reserve,
             no_mmap,
+            table_in_ram,
             moe_prefetch_slots,
             load_threads,
             kv_unified,

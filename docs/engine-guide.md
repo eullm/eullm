@@ -813,12 +813,35 @@ against 184 tokens/s at 16 requests), and so did one whose cache held a
 tenth of the experts (DeepSeek-V3.1, about 90% out, 3.2-3.7 against 4.1-5.3
 at 4 and 16), while in the band it won (Qwen3-235B, about 60% out, 1.6 to
 3.2 times; Qwen3.6-35B-A3B on a 16 GB card, about half out, 55 to 133). It
-stays off with `--no-fit`, `--cpu-moe`, `--n-cpu-moe`, `--mtp` and with more
+stays off with `--no-fit`, `--cpu-moe`, `--n-cpu-moe` and with more
 than one GPU. `--moe-cache auto` or a size asks for it whatever the share,
 `--moe-cache off` turns it off anywhere. `--fit-strict` does not turn it off, and does not refuse a MoE
 model whose experts do not fit: it loads with them in RAM.
 
-Combined with `--mtp` it was slower, not faster: on that model the head's
+With `--mtp` it comes on by the same rule, the experts of a head in the
+model's own GGUF stay on the GPU (where they take no more than a quarter of the
+cache's room, and unless `--cpu-moe` or `--n-cpu-moe` place them), and the
+cache takes the VRAM left beside the head's context. On an RTX 5070 Ti with
+the experts and the lookup table in RAM, Qwen4-35B-A3B UD-Q4_K_M wrote, in
+tokens per second, one answer each:
+
+| Setting | A text about fractals | A Python function |
+| --- | ---: | ---: |
+| no drafts | 127.6, 133.2 | — |
+| `--mtp 2` until 0.10.71: the head's experts in RAM | 129.7 | 140.2 |
+| the same, the head on the GPU from its Q8_0 file | 144.1 | 151.2 |
+| the same, `--ctx-size 32768` | 142.2 | 145.6 |
+| `--mtp 2 --ctx-size 32768` now | 156.0 | 167.9 |
+
+The drafts kept are the same, 50% on the text and 72% on the code: what
+changed is the time of a step. With that last setting a prompt of 17,179
+tokens was read at 3,066 tokens/s and answered at 169.4, and an answer of
+13,494 tokens, up to the end of the context, was written at 173.3. At
+`--ctx-size 65536` a prompt of 26,111 tokens was read at 3,248 tokens/s and
+answered at 168.1, and an answer of 32,107 tokens was written at 162.5.
+
+How much drafts add to the cache depends on how many are kept. In the first
+measure on Qwen3.8-Flash-Next (IQ2_XS) they made it slower, not faster: the
 drafts were kept 52% of the time, and each check of 3 tokens reads up to 3
 times the experts of a single step, most of them copied in. A head that is
 right more often gains, but little. On unsloth's Qwen3.6-35B-A3B-MTP
@@ -895,6 +918,13 @@ gets an expert cache:
   at least 4 GiB (Linux, outside a cgroup memory limit). `--mmap` keeps the
   file mapped. Where the RAM's size is not known (Windows), the file stays
   mapped; `--no-mmap` reads it in anyway.
+- reads the model's lookup table into memory too, with or without an expert
+  cache, where the model has one above 4 GiB (Qwen4, some Gemma 4) and the
+  free RAM holds it with the experts and the same margin. llama.cpp leaves
+  such a table in the file even with `--no-mmap` and reads its rows as the
+  tokens need them, which is fine from an SSD: Qwen4-35B-A3B (10.73 GiB, 16
+  rows a token) wrote 4 to 11 tokens/s from a USB hard disk. A line at the
+  start says which of the two it did; `--mmap` leaves the table in the file.
 
   It matters most when the experts nearly fill the RAM: Mistral 5 Nano (46.22
   GiB of experts, 60.7 GiB of RAM, an RTX 5070 Ti, the file on a hard disk)

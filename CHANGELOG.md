@@ -13,6 +13,18 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
+## 0.10.80 — 2026-12-31
+
+### Changed
+- **`--mtp` with a MoE model that does not fit in VRAM needs no other option.** The expert cache now comes on by itself with `--mtp` too, by the rule it follows without it; until now `--mtp` turned it off unless `--moe-cache auto` was given. The head's experts, for a head in the model's own GGUF, stay on the GPU instead of going to RAM with the others, where the CPU computed them at every draft. The cache is then sized by measuring the VRAM left beside the model and the head, as it is without drafts, instead of staying at the first estimate. On an RTX 5070 Ti at `--ctx-size 32768`, Qwen4-35B-A3B UD-Q4_K_M with `--mtp 2` goes from 142 to 156 tokens/s on a text and from 146 to 168 on Python, without the separate head file it needed for the first figures; it writes about 130 without drafts. `--moe-cache off`, a size in MiB, `--cpu-moe` and `--n-cpu-moe` still decide where they are given. Without `--mtp` nothing changes.
+
+### Fixed
+- **The head of `--mtp-model` loads on the model's GPU.** With an expert cache on an NVIDIA card beside a card of another make, the model went to the first and the head to the one with the most free memory: on a PC with an RTX 5070 Ti and a Radeon RX 6700 XT, Qwen4-35B-A3B wrote 18 tokens/s, and 144 with the head on the 5070 Ti.
+- **`eullm serve` counts the file of `--mtp-model` when it sizes a model**, as `eullm run` already did: the head could find no VRAM left, and the model then ran without drafts.
+- **Qwen4 no longer waits for the disk at every token.** Qwen4-35B-A3B has a lookup table of 10.73 GiB, and llama.cpp leaves a table above 4 GiB in the model file even when the rest is read into memory: each token read 16 rows scattered over it, and from a USB hard disk a PC with an RTX 5070 Ti wrote 4 to 11 tokens/s with the CPU and the GPU idle. The table is now read into memory with the rest when the free RAM holds it, together with the experts kept there and at least 4 GiB to spare (Linux, outside a cgroup memory limit). The load takes longer by the time it takes to read the table. Where it does not fit it stays in the file as before, and a line at the start says so. `--mmap` leaves it in the file. The other models whose table llama.cpp leaves in the file follow the same rule (Gemma 4, DeepSeek 4.1 and Hy V4 Flash, when it is above 4 GiB); nothing changes for the rest.
+- **A document attached with tracked changes is read as it is now.** In a LibreOffice text (`.odt`) the model also read what had been deleted, as if it were still there, and each comment in the middle of the sentence it was about. Deleted text is now left out, and a comment is on a line of its own after its paragraph, as `[Comment by <author>: …]`. In a Word document text that had been moved was read twice, where it was and where it is. A document already in a chat keeps the text it was read with: attach it again.
+- **A table in the chat keeps its columns when a cell holds a pipe.** A pipe written `\|`, in text or in code, started a new column and pushed the rest of the row to the right.
+
 ## 0.10.71 — 2026-12-25
 
 ### Fixed
