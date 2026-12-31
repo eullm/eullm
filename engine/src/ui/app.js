@@ -502,8 +502,9 @@
     // Bold first (so its `*` aren't consumed by the italic pass).
     s = s.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/__([^_\n]+?)__/g, "<strong>$1</strong>");
-    // Italic: only `*` (the `_` variant clashes too often with snake_case).
-    s = s.replace(/(^|[^*\w])\*([^*\n]+?)\*(?!\*)/g, "$1<em>$2</em>");
+    // Italic: only `*` (the `_` variant clashes too often with snake_case),
+    // and not with a space on its inner side: `2 * 3 * 4` is a product.
+    s = s.replace(/(^|[^*\w])\*(?!\s)([^*\n]*[^*\s])\*(?!\*)/g, "$1<em>$2</em>");
     return s;
   }
 
@@ -787,13 +788,15 @@
       `<pre><code>${escapeHtml(f.content)}</code></pre></details></div>`;
   }
   /** The file `f` saved as `ext`: made by the engine, or its text. */
-  async function downloadFile(f, ext = fileExt(f.name)) {
+  // `verbatim`: the text is an answer, not one the model wrote as a file, and
+  // no line of it is read as a choice of look.
+  async function downloadFile(f, ext = fileExt(f.name), verbatim = false) {
     const name = ext === fileExt(f.name) ? f.name : `${fileStem(f.name)}.${ext}`;
     if (!MADE_FILES.includes(ext)) {
       download(name, "text/plain;charset=utf-8", f.content);
       return;
     }
-    const r = await fetch(`/api/files/render?name=${encodeURIComponent(name)}`, withAuth({
+    const r = await fetch(`/api/files/render?name=${encodeURIComponent(name)}${verbatim ? "&verbatim=true" : ""}`, withAuth({
       method: "POST",
       headers: { "Content-Type": "text/plain; charset=utf-8" },
       body: f.content,
@@ -1665,7 +1668,7 @@
     const name = `${fileSlug(chatTitle(chatTurns()))}-${stamp}.${ext}`;
     try {
       const content = ext === "md" ? stripThink(answer) : answerDocument(answer);
-      await downloadFile({ name, content });
+      await downloadFile({ name, content }, ext, true);
       button.textContent = "Export";
       button.title = "Save the answer as a file, word for word";
     } catch (err) {

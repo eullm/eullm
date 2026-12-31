@@ -24,6 +24,7 @@ something changed, less so for understanding what it means.
 ### Fixed
 - **Numbered lists keep their numbers** when text or bullets come between their items: each item started again from 1, in the chat and in the files made from it.
 - **A PDF no longer loses the end of a very long table row**, which went past the foot of the page, nor leaves a heading at the foot of a page with its table on the next.
+- **Asterisks between spaces stay.** `2 * 3 * 4` lost them, read as italic, in the chat and in the files made from it.
 - **A table written without the outer `|`** is a table in Word, LibreOffice and PDF files too, as it already was in the chat.
 
 ## 0.10.80 — 2026-12-31

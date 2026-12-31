@@ -319,7 +319,8 @@ since an instruction a question did not ask for has led small models astray.
 Other clients can make the same files: `POST /api/files/render?name=<file
 name>` with the text as the body answers the file, with its media type and a
 `Content-Disposition` for the download. Nothing is kept on the server; the
-text is limited to 4 MB.
+text is limited to 4 MB. With `&verbatim=true` a front matter and `layout:` lines
+in the text stay in the file as text instead of choosing its look.
 
 ```bash
 printf '## Sales\n| Month | EUR |\n|---|---|\n| January | 1200 |\n' |

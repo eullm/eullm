@@ -48,8 +48,11 @@ pub struct Rendered {
 const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-/// The file `name` made from `source`, by the name's extension.
-pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
+/// The file `name` made from `source`, by the name's extension. A `verbatim`
+/// source is a text to keep, an answer of the chat, and not one written to
+/// become a file: a front matter and `layout:` lines in it are its words (an
+/// example of a configuration, say), not a choice of look.
+pub fn render(name: &str, source: &str, verbatim: bool) -> Result<Rendered, String> {
     let ext = extension(name).ok_or_else(|| format!("`{name}` has no extension"))?;
     if source.len() > MAX_SOURCE_BYTES {
         return Err(format!(
@@ -62,7 +65,11 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
         |r: std::io::Result<Vec<u8>>| r.map_err(|e| format!("the file could not be made: {e}"));
     // The look the model chose, for the formats made here; a text format
     // keeps its text whole.
-    let (chosen, text) = style::front_matter(source);
+    let (chosen, text) = if verbatim {
+        (Default::default(), source)
+    } else {
+        style::front_matter(source)
+    };
     let look = Look::of(&chosen);
     let made = |ext: &str| {
         matches!(
@@ -71,17 +78,24 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
         )
     };
     let source = if made(&ext) { text } else { source };
+    let document = |source: &str| {
+        if verbatim {
+            blocks(source)
+        } else {
+            document_blocks(source)
+        }
+    };
     match ext.as_str() {
         "xlsx" => Ok(Rendered {
             bytes: bytes(xlsx(&sheets(source), &look))?,
             mime: XLSX,
         }),
         "docx" => Ok(Rendered {
-            bytes: bytes(docx(&document_blocks(source), &look))?,
+            bytes: bytes(docx(&document(source), &look))?,
             mime: DOCX,
         }),
         "odt" => Ok(Rendered {
-            bytes: bytes(odf::odt(&document_blocks(source), &look))?,
+            bytes: bytes(odf::odt(&document(source), &look))?,
             mime: odf::ODT_MIME,
         }),
         "ods" => Ok(Rendered {
@@ -97,7 +111,7 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
             mime: odf::ODP_MIME,
         }),
         "pdf" => Ok(Rendered {
-            bytes: pdf::pdf(&document_blocks(source), &look),
+            bytes: pdf::pdf(&document(source), &look),
             mime: pdf::PDF_MIME,
         }),
         other => match text_mime(other) {
@@ -757,7 +771,8 @@ pub(crate) struct Run {
 }
 
 /// The runs of a line: `**bold**` (or `__bold__`), `*italic*` (or
-/// `_italic_` between spaces), `` `code` ``; a mark without its pair is text.
+/// `_italic_` between spaces), `` `code` ``; a mark without its pair is text,
+/// and so is one with a space on its inner side, `2 * 3 * 4`.
 pub(crate) fn inlines(text: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     let (mut bold, mut italic) = (false, false);
@@ -799,7 +814,14 @@ pub(crate) fn inlines(text: &str) -> Vec<Run> {
             && i > 0
             && chars[i - 1].is_alphanumeric()
             && chars.get(i + 1).is_some_and(|n| n.is_alphanumeric());
-        if (c == '*' || c == '_') && !word_inside && (italic || closes(i + 1, &[c])) {
+        let after_space = |j: usize| j == 0 || chars[j - 1].is_whitespace();
+        let pairs = if italic {
+            !after_space(i)
+        } else {
+            chars.get(i + 1).is_some_and(|n| !n.is_whitespace())
+                && (i + 2..chars.len()).any(|j| chars[j] == c && !after_space(j))
+        };
+        if (c == '*' || c == '_') && !word_inside && pairs {
             push(&mut runs, &mut current, bold, italic, false);
             italic = !italic;
             i += 1;
@@ -1243,6 +1265,11 @@ mod tests {
         text
     }
 
+    /// The file made of a text the model wrote as one.
+    fn render(name: &str, source: &str) -> Result<Rendered, String> {
+        super::render(name, source, false)
+    }
+
     #[test]
     fn markdown_tables_become_sheets_named_by_their_headings() {
         let source = "## Vendite 2026\n| Mese | Euro |\n|---|---:|\n| Gennaio | 1200,50 |\n| Febbraio | 980 |\n\n## Costi\n| Voce | Euro |\n|---|---|\n| Affitto | 700 |\n";
@@ -1366,6 +1393,39 @@ mod tests {
         let pdf = render("e.pdf", source).unwrap();
         let pdf = String::from_utf8_lossy(&pdf.bytes);
         assert!(pdf.contains("(2.) Tj") && pdf.contains("(4.) Tj"));
+    }
+
+    /// An answer showing a configuration lost its `layout:` line when it was
+    /// exported, and one that starts with a front matter lost all of it.
+    #[test]
+    fn a_verbatim_text_keeps_the_lines_that_choose_a_look() {
+        let source = "---\ntheme: dark\n\nfont: Georgia\n---\n\n```\nlayout: cover\n```\n";
+        for (name, inner) in [("e.docx", "word/document.xml"), ("e.odt", "content.xml")] {
+            let kept = part(&super::render(name, source, true).unwrap().bytes, inner);
+            let read = part(&render(name, source).unwrap().bytes, inner);
+            for words in ["theme: dark", "font: Georgia", "layout: cover"] {
+                assert!(kept.contains(words), "{name}: {words}");
+                assert!(!read.contains(words), "{name}: {words}");
+            }
+        }
+        let pdf = super::render("e.pdf", source, true).unwrap();
+        let pdf = String::from_utf8_lossy(&pdf.bytes);
+        assert!(pdf.contains("layout: cover") && pdf.contains("theme: dark"));
+    }
+
+    #[test]
+    fn an_asterisk_between_spaces_is_text() {
+        for text in ["2 * 3 * 4 = 24", "i file *.rs e *.py", "a * b*"] {
+            assert_eq!(strip_inline(text), text);
+        }
+        let runs = inlines("un *corsivo* e **un *misto* qui** e 2 * 3");
+        let italic: Vec<&str> = runs
+            .iter()
+            .filter(|r| r.italic)
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(italic, ["corsivo", "misto"]);
+        assert!(runs.last().unwrap().text.ends_with("2 * 3"));
     }
 
     #[test]
