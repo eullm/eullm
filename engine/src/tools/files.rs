@@ -48,8 +48,11 @@ pub struct Rendered {
 const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-/// The file `name` made from `source`, by the name's extension.
-pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
+/// The file `name` made from `source`, by the name's extension. A `verbatim`
+/// source is a text to keep, an answer of the chat, and not one written to
+/// become a file: a front matter and `layout:` lines in it are its words (an
+/// example of a configuration, say), not a choice of look.
+pub fn render(name: &str, source: &str, verbatim: bool) -> Result<Rendered, String> {
     let ext = extension(name).ok_or_else(|| format!("`{name}` has no extension"))?;
     if source.len() > MAX_SOURCE_BYTES {
         return Err(format!(
@@ -62,7 +65,11 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
         |r: std::io::Result<Vec<u8>>| r.map_err(|e| format!("the file could not be made: {e}"));
     // The look the model chose, for the formats made here; a text format
     // keeps its text whole.
-    let (chosen, text) = style::front_matter(source);
+    let (chosen, text) = if verbatim {
+        (Default::default(), source)
+    } else {
+        style::front_matter(source)
+    };
     let look = Look::of(&chosen);
     let made = |ext: &str| {
         matches!(
@@ -71,17 +78,24 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
         )
     };
     let source = if made(&ext) { text } else { source };
+    let document = |source: &str| {
+        if verbatim {
+            blocks(source)
+        } else {
+            document_blocks(source)
+        }
+    };
     match ext.as_str() {
         "xlsx" => Ok(Rendered {
             bytes: bytes(xlsx(&sheets(source), &look))?,
             mime: XLSX,
         }),
         "docx" => Ok(Rendered {
-            bytes: bytes(docx(&document_blocks(source), &look))?,
+            bytes: bytes(docx(&document(source), &look))?,
             mime: DOCX,
         }),
         "odt" => Ok(Rendered {
-            bytes: bytes(odf::odt(&document_blocks(source), &look))?,
+            bytes: bytes(odf::odt(&document(source), &look))?,
             mime: odf::ODT_MIME,
         }),
         "ods" => Ok(Rendered {
@@ -97,7 +111,7 @@ pub fn render(name: &str, source: &str) -> Result<Rendered, String> {
             mime: odf::ODP_MIME,
         }),
         "pdf" => Ok(Rendered {
-            bytes: pdf::pdf(&document_blocks(source), &look),
+            bytes: pdf::pdf(&document(source), &look),
             mime: pdf::PDF_MIME,
         }),
         other => match text_mime(other) {
@@ -229,8 +243,13 @@ fn is_separator_row(line: &str) -> bool {
         })
 }
 
-/// The cells of a Markdown table row, `\|` read as a pipe.
+/// The cells of a Markdown table row, their inline marks taken off.
 fn split_row(line: &str) -> Vec<String> {
+    split_cells(line).iter().map(|c| strip_inline(c)).collect()
+}
+
+/// The cells of a Markdown table row as written, `\|` read as a pipe.
+fn split_cells(line: &str) -> Vec<String> {
     let inner = line.trim();
     let inner = inner.strip_prefix('|').unwrap_or(inner);
     let inner = inner.strip_suffix('|').unwrap_or(inner);
@@ -248,7 +267,19 @@ fn split_row(line: &str) -> Vec<String> {
         }
     }
     cells.push(cell.trim().to_string());
-    cells.into_iter().map(|c| strip_inline(&c)).collect()
+    cells
+}
+
+/// Whether a table without outer pipes starts at `lines[i]`: `A | B` over
+/// `---|---`, as the chat reads it too.
+fn is_bare_table(lines: &[&str], i: usize) -> bool {
+    let Some(under) = lines.get(i + 1) else {
+        return false;
+    };
+    lines[i].contains('|')
+        && under.contains('|')
+        && is_separator_row(under)
+        && split_cells(lines[i]).len() == split_cells(under).len()
 }
 
 /// CSV, the delimiter the one of `,` `;` and tab the first line has most of
@@ -367,8 +398,16 @@ fn strip_inline(text: &str) -> String {
 pub(crate) enum Block {
     Heading(u8, String),
     Paragraph(String),
-    List { ordered: bool, items: Vec<String> },
+    /// `start` is the first item's number, as written: a numbered list with
+    /// a paragraph between its items is a list per item, and each goes on
+    /// from where the last one stopped.
+    List {
+        ordered: bool,
+        start: usize,
+        items: Vec<String>,
+    },
     Code(String),
+    /// Rows of cells, with their inline marks.
     Table(Vec<Vec<String>>),
     Quote(String),
     Rule,
@@ -422,12 +461,13 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
             i += 1;
             continue;
         }
-        if is_table_row(trimmed) {
+        let bare = is_bare_table(&lines, i);
+        if bare || is_table_row(trimmed) {
             flush(&mut out, &mut paragraph);
             let mut rows = Vec::new();
-            while i < lines.len() && is_table_row(lines[i]) {
+            while i < lines.len() && (is_table_row(lines[i]) || bare && lines[i].contains('|')) {
                 if !is_separator_row(lines[i]) {
-                    rows.push(split_row(lines[i]));
+                    rows.push(split_cells(lines[i]));
                 }
                 i += 1;
             }
@@ -436,6 +476,8 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
         }
         if let Some((ordered, _)) = list_item(trimmed) {
             flush(&mut out, &mut paragraph);
+            let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
+            let start = trimmed[..digits].parse().unwrap_or(1);
             let mut items = Vec::new();
             while i < lines.len() {
                 match list_item(lines[i].trim()) {
@@ -444,7 +486,11 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
                 }
                 i += 1;
             }
-            out.push(Block::List { ordered, items });
+            out.push(Block::List {
+                ordered,
+                start,
+                items,
+            });
             continue;
         }
         if trimmed.starts_with('>') {
@@ -660,10 +706,14 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
             }
             Block::Heading(_, text) => current.lines.push(SlideLine::Heading(text)),
             Block::Paragraph(text) => current.lines.push(SlideLine::Text(text)),
-            Block::List { ordered, items } => {
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
                 for (i, item) in items.into_iter().enumerate() {
                     current.lines.push(if ordered {
-                        SlideLine::Numbered(i + 1, item)
+                        SlideLine::Numbered(start + i, item)
                     } else {
                         SlideLine::Bullet(item)
                     });
@@ -672,7 +722,11 @@ pub(crate) fn slides(source: &str) -> Vec<Slide> {
             Block::Code(code) => current
                 .lines
                 .extend(code.lines().map(|l| SlideLine::Code(l.to_string()))),
-            Block::Table(rows) => current.lines.push(SlideLine::Table(rows)),
+            Block::Table(rows) => current.lines.push(SlideLine::Table(
+                rows.iter()
+                    .map(|row| row.iter().map(|c| strip_inline(c)).collect())
+                    .collect(),
+            )),
             Block::Quote(text) => current.lines.push(SlideLine::Quote(text)),
         }
     }
@@ -717,7 +771,8 @@ pub(crate) struct Run {
 }
 
 /// The runs of a line: `**bold**` (or `__bold__`), `*italic*` (or
-/// `_italic_` between spaces), `` `code` ``; a mark without its pair is text.
+/// `_italic_` between spaces), `` `code` ``; a mark without its pair is text,
+/// and so is one with a space on its inner side, `2 * 3 * 4`.
 pub(crate) fn inlines(text: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     let (mut bold, mut italic) = (false, false);
@@ -759,7 +814,14 @@ pub(crate) fn inlines(text: &str) -> Vec<Run> {
             && i > 0
             && chars[i - 1].is_alphanumeric()
             && chars.get(i + 1).is_some_and(|n| n.is_alphanumeric());
-        if (c == '*' || c == '_') && !word_inside && (italic || closes(i + 1, &[c])) {
+        let after_space = |j: usize| j == 0 || chars[j - 1].is_whitespace();
+        let pairs = if italic {
+            !after_space(i)
+        } else {
+            chars.get(i + 1).is_some_and(|n| !n.is_whitespace())
+                && (i + 2..chars.len()).any(|j| chars[j] == c && !after_space(j))
+        };
+        if (c == '*' || c == '_') && !word_inside && pairs {
             push(&mut runs, &mut current, bold, italic, false);
             italic = !italic;
             i += 1;
@@ -947,9 +1009,9 @@ pub(crate) fn docx(blocks: &[Block], look: &Look) -> std::io::Result<Vec<u8>> {
             }
             Block::Paragraph(text) => body.push_str(&paragraph("", text, "")),
             Block::Quote(text) => body.push_str(&paragraph("Quote", text, "")),
-            Block::List { ordered, items } => {
+            Block::List { ordered, start, items } => {
                 for (i, item) in items.iter().enumerate() {
-                    let mark = if *ordered { format!("{}.\t", i + 1) } else { "•\t".to_string() };
+                    let mark = if *ordered { format!("{}.\t", start + i) } else { "•\t".to_string() };
                     body.push_str(&paragraph("ListParagraph", item, &mark));
                 }
             }
@@ -1054,18 +1116,115 @@ fn run(r: &Run) -> String {
     out
 }
 
-/// A table with a border, its first row bold when it has more than one.
-fn table(rows: &[Vec<String>], look: &Look) -> String {
+/// The characters a line of text across the page holds, about, in the body
+/// size of the documents made here.
+const LINE_CHARS: f32 = 90.0;
+
+/// A row taller than this many lines may break across pages: kept whole it
+/// would leave most of a page empty, or not fit on one.
+const WHOLE_ROW_LINES: usize = 25;
+
+/// Each column's part of the table's width, from what its cells hold: no
+/// narrower than its longest word, and what is left shared by how much text
+/// each has. Columns of one width gave an ID of two letters as much room as
+/// a paragraph beside it (31-12-2026).
+pub(crate) fn column_shares(rows: &[Vec<String>]) -> Vec<f32> {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
-    let grid: String = (0..columns).map(|_| r#"<w:gridCol w:w="2000"/>"#).collect();
+    // About how wide a text is: capitals are wider, and a Chinese or
+    // Japanese character takes two.
+    let width = |text: &str| -> f32 {
+        text.chars()
+            .map(|c| match c {
+                '\u{2E80}'.. => 2.0,
+                c if c.is_uppercase() => 1.3,
+                _ => 1.0,
+            })
+            .sum()
+    };
+    // The space beside the text in a cell.
+    const PAD: f32 = 3.0;
+    let mut least = vec![PAD; columns];
+    let mut most = vec![PAD; columns];
+    for c in 0..columns {
+        let (mut word, mut longest, mut total, mut filled) = (0f32, 0f32, 0f32, 0f32);
+        for (r, row) in rows.iter().enumerate() {
+            let Some(cell) = row.get(c).map(|t| strip_inline(t)) else {
+                continue;
+            };
+            let bold = if r == 0 { 1.1 } else { 1.0 };
+            for w in cell.split_whitespace() {
+                word = word.max(width(w) * bold);
+            }
+            let w = width(&cell) * bold;
+            longest = longest.max(w);
+            total += w;
+            filled += f32::from(w > 0.0);
+        }
+        // Between its longest cell and its average one: one long cell does
+        // not take the room of a column that is long on every row.
+        let text = (longest + total / filled.max(1.0)) / 2.0;
+        least[c] += word.min(LINE_CHARS / 3.0);
+        most[c] += text.max(word.min(LINE_CHARS / 3.0));
+    }
+    let (narrow, wide) = (least.iter().sum::<f32>(), most.iter().sum::<f32>());
+    if wide <= LINE_CHARS {
+        most.iter().map(|w| w / wide).collect()
+    } else if narrow >= LINE_CHARS {
+        least.iter().map(|w| w / narrow).collect()
+    } else {
+        let part = (LINE_CHARS - narrow) / (wide - narrow);
+        least
+            .iter()
+            .zip(&most)
+            .map(|(l, m)| (l + (m - l) * part) / LINE_CHARS)
+            .collect()
+    }
+}
+
+/// Whether `row` is kept on one page in columns of these `shares`.
+pub(crate) fn keeps_whole(row: &[String], shares: &[f32]) -> bool {
+    row.iter().zip(shares).all(|(cell, share)| {
+        let line = (share * LINE_CHARS - 2.0).max(1.0);
+        (cell.chars().count() as f32 / line).ceil() as usize <= WHOLE_ROW_LINES
+    })
+}
+
+/// The width of the text on an A4 page with this document's margins, in
+/// twentieths of a point.
+const DOCX_TEXT_W: f32 = 9638.0;
+
+/// A table with a border, its first row bold when it has more than one and
+/// repeated on every page the table goes on to.
+fn table(rows: &[Vec<String>], look: &Look) -> String {
+    let shares = column_shares(rows);
+    let columns = shares.len();
+    let widths: Vec<u32> = shares
+        .iter()
+        .map(|s| (s * DOCX_TEXT_W).round() as u32)
+        .collect();
+    let grid: String = widths
+        .iter()
+        .map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#))
+        .collect();
     let mut out = format!(
-        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>"#
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>"#
     );
     for (r, row) in rows.iter().enumerate() {
+        let header = r == 0 && rows.len() > 1;
         out.push_str("<w:tr>");
-        for c in 0..columns {
+        let whole = keeps_whole(row, &shares);
+        if whole || header {
+            out.push_str("<w:trPr>");
+            if whole {
+                out.push_str("<w:cantSplit/>");
+            }
+            if header {
+                out.push_str("<w:tblHeader/>");
+            }
+            out.push_str("</w:trPr>");
+        }
+        for (c, width) in widths.iter().enumerate().take(columns) {
             let text = row.get(c).map(String::as_str).unwrap_or("");
-            let header = r == 0 && rows.len() > 1;
             let cell = if header {
                 format!(
                     r#"<w:p><w:r><w:rPr><w:b/><w:color w:val="{}"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
@@ -1084,7 +1243,7 @@ fn table(rows: &[Vec<String>], look: &Look) -> String {
                 String::new()
             };
             out.push_str(&format!(
-                r#"<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>{shade}</w:tcPr>{cell}</w:tc>"#
+                r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{shade}</w:tcPr>{cell}</w:tc>"#
             ));
         }
         out.push_str("</w:tr>");
@@ -1104,6 +1263,11 @@ mod tests {
         let mut text = String::new();
         file.read_to_string(&mut text).unwrap();
         text
+    }
+
+    /// The file made of a text the model wrote as one.
+    fn render(name: &str, source: &str) -> Result<Rendered, String> {
+        super::render(name, source, false)
     }
 
     #[test]
@@ -1175,10 +1339,12 @@ mod tests {
                 Block::Paragraph("Un **primo** paragrafo su due righe.".into()),
                 Block::List {
                     ordered: false,
+                    start: 1,
                     items: vec!["uno".into(), "due".into()]
                 },
                 Block::List {
                     ordered: true,
+                    start: 1,
                     items: vec!["a".into(), "b".into()]
                 },
                 Block::Table(vec![
@@ -1206,6 +1372,170 @@ mod tests {
                 (" snake_case 2*3", false, false, false),
             ]
         );
+    }
+
+    #[test]
+    fn a_numbered_list_goes_on_after_a_paragraph() {
+        let source = "1. **Uno**\n\nTesto.\n\n2. **Due**\n- punto\n3. Tre\n4. Quattro\n";
+        let made = render("e.docx", source).unwrap();
+        let word = part(&made.bytes, "word/document.xml");
+        for mark in ["1.", "2.", "3.", "4."] {
+            assert_eq!(
+                word.matches(&format!(r#"<w:t xml:space="preserve">{mark}</w:t>"#))
+                    .count(),
+                1,
+                "{mark}"
+            );
+        }
+        let odt = part(&render("e.odt", source).unwrap().bytes, "content.xml");
+        assert!(odt.contains(r#"<text:list-item text:start-value="2">"#));
+        assert!(odt.contains(r#"<text:list-item text:start-value="3">"#));
+        let pdf = render("e.pdf", source).unwrap();
+        let pdf = String::from_utf8_lossy(&pdf.bytes);
+        assert!(pdf.contains("(2.) Tj") && pdf.contains("(4.) Tj"));
+    }
+
+    /// An answer showing a configuration lost its `layout:` line when it was
+    /// exported, and one that starts with a front matter lost all of it.
+    #[test]
+    fn a_verbatim_text_keeps_the_lines_that_choose_a_look() {
+        let source = "---\ntheme: dark\n\nfont: Georgia\n---\n\n```\nlayout: cover\n```\n";
+        for (name, inner) in [("e.docx", "word/document.xml"), ("e.odt", "content.xml")] {
+            let kept = part(&super::render(name, source, true).unwrap().bytes, inner);
+            let read = part(&render(name, source).unwrap().bytes, inner);
+            for words in ["theme: dark", "font: Georgia", "layout: cover"] {
+                assert!(kept.contains(words), "{name}: {words}");
+                assert!(!read.contains(words), "{name}: {words}");
+            }
+        }
+        let pdf = super::render("e.pdf", source, true).unwrap();
+        let pdf = String::from_utf8_lossy(&pdf.bytes);
+        assert!(pdf.contains("layout: cover") && pdf.contains("theme: dark"));
+    }
+
+    #[test]
+    fn an_asterisk_between_spaces_is_text() {
+        for text in ["2 * 3 * 4 = 24", "i file *.rs e *.py", "a * b*"] {
+            assert_eq!(strip_inline(text), text);
+        }
+        let runs = inlines("un *corsivo* e **un *misto* qui** e 2 * 3");
+        let italic: Vec<&str> = runs
+            .iter()
+            .filter(|r| r.italic)
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(italic, ["corsivo", "misto"]);
+        assert!(runs.last().unwrap().text.ends_with("2 * 3"));
+    }
+
+    #[test]
+    fn a_table_without_outer_pipes_and_its_marks_are_kept() {
+        let found = blocks("Voce | Euro\n---|---:\n**Affitto** | 700\nLuce | 90\n\nA | B\n");
+        let row = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
+        assert_eq!(
+            found,
+            [
+                Block::Table(vec![
+                    row("Voce", "Euro"),
+                    row("**Affitto**", "700"),
+                    row("Luce", "90")
+                ]),
+                Block::Paragraph("A | B".into()),
+            ]
+        );
+    }
+
+    /// The export of 31-12-2026: an ID, a severity and three columns of
+    /// text, over 19 pages.
+    fn findings(rows: usize) -> String {
+        let mut out = String::from(
+            "| ID | Gravità | Conflitto | Posizione | Correzione |\n|---|---|---|---|---|\n",
+        );
+        for i in 1..=rows {
+            out.push_str(&format!(
+                "| A{i} | Media | {} | Sezione 1.2, tabella {i} | {} |\n",
+                "Le due date indicate non sono compatibili tra loro. ".repeat(4),
+                "Uniformare tutte le occorrenze. ".repeat(3)
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn columns_are_as_wide_as_what_they_hold() {
+        let Block::Table(rows) = &blocks(&findings(12))[0] else {
+            panic!("no table");
+        };
+        let shares = column_shares(rows);
+        assert!(
+            (shares.iter().sum::<f32>() - 1.0).abs() < 0.001,
+            "{shares:?}"
+        );
+        assert!(shares[0] < 0.08, "{shares:?}");
+        assert!(shares[1] < 0.15, "{shares:?}");
+        assert!(shares[2] > shares[4] && shares[4] > shares[3], "{shares:?}");
+        // Numbers and empty tables, and a word longer than the page.
+        assert_eq!(column_shares(&[]), [1.0]);
+        let long = vec![vec!["x".repeat(400), "a".into()], vec![String::new()]];
+        let shares = column_shares(&long);
+        assert!(shares[1] > 0.02 && shares[0] < 0.98, "{shares:?}");
+    }
+
+    #[test]
+    fn a_long_table_repeats_its_header_and_keeps_its_rows_whole() {
+        let source = findings(40);
+        let word = render("t.docx", &source).unwrap();
+        let word = part(&word.bytes, "word/document.xml");
+        assert_eq!(word.matches("<w:tblHeader/>").count(), 1);
+        assert_eq!(word.matches("<w:cantSplit/>").count(), 41);
+        assert!(word.contains(r#"<w:tblLayout w:type="fixed"/>"#));
+
+        let odt = part(&render("t.odt", &source).unwrap().bytes, "content.xml");
+        assert_eq!(odt.matches("<table:table-header-rows>").count(), 1);
+        assert_eq!(odt.matches(r#"table:style-name="RowWhole""#).count(), 41);
+        assert_eq!(odt.matches("<table:table-column ").count(), 5);
+
+        let pdf = render("t.pdf", &source).unwrap();
+        let pdf = String::from_utf8_lossy(&pdf.bytes);
+        let pages = pdf.matches("/Type /Page ").count();
+        assert!(pages > 1);
+        assert_eq!(pdf.matches("(Conflitto) Tj").count(), pages);
+    }
+
+    #[test]
+    fn a_pdf_heading_stays_with_the_table_under_it() {
+        for n in 30..60 {
+            let before: String = (0..n).map(|i| format!("Riga {i}.\n\n")).collect();
+            let source = format!("{before}## TITOLO\n{}", findings(3));
+            let made = render("t.pdf", &source).unwrap();
+            let text = String::from_utf8_lossy(&made.bytes);
+            let page = text
+                .split("endstream")
+                .find(|p| p.contains("TITOLO"))
+                .unwrap();
+            assert!(page.contains("(A1) Tj"), "{n} lines before the heading");
+        }
+    }
+
+    /// A row longer than a page went past its foot, and the text was lost.
+    #[test]
+    fn a_pdf_row_longer_than_a_page_goes_on_to_the_next() {
+        let cell: String = (0..900).map(|i| format!("parola{i} ")).collect();
+        let source = format!("| A | B |\n|---|---|\n| uno | {cell} |\n| due | fine |\n");
+        let made = render("t.pdf", &source).unwrap();
+        let text = String::from_utf8_lossy(&made.bytes);
+        assert!(text.matches("/Type /Page ").count() > 1);
+        assert!(text.contains("parola899"));
+        for line in text.lines().filter(|l| l.starts_with("BT ")) {
+            let y: f32 = line.split(' ').nth(2).unwrap().parse().unwrap();
+            assert!(y > 20.0, "{line}");
+        }
+        // Too long to be kept whole in the other two.
+        let word = part(
+            &render("t.docx", &source).unwrap().bytes,
+            "word/document.xml",
+        );
+        assert_eq!(word.matches("<w:cantSplit/>").count(), 2);
     }
 
     #[test]

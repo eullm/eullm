@@ -1612,13 +1612,24 @@ async fn extract_document(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct RenderQuery {
+    /// The name of the file to make, whose extension is its format.
+    #[serde(default)]
+    name: Option<String>,
+    /// Whether the text is one to keep as it is, not one written as a file.
+    #[serde(default)]
+    verbatim: bool,
+}
+
 /// `POST /api/files/render?name=<file name>`, the file's content as text in
 /// the body: the file, made in the format its name's extension says, for
 /// the chat to offer as a download (an answer's ```` ```file:<name> ```` block).
 /// EuLLM's own endpoint; nothing is kept on the server. See `tools::files`
-/// for the formats and how each is written as text.
+/// for the formats and how each is written as text. With `&verbatim=true`
+/// the text is kept whole, lines that would choose the file's look included.
 async fn render_file(
-    Query(q): Query<ExtractQuery>,
+    Query(q): Query<RenderQuery>,
     body: axum::body::Bytes,
 ) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
     let name = q.name.unwrap_or_default();
@@ -1640,15 +1651,16 @@ async fn render_file(
         )
     })?;
     let file_name = name.clone();
-    let rendered = tokio::task::spawn_blocking(move || tools::files::render(&file_name, &source))
-        .await
-        .map_err(|e| {
-            refuse(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("the file could not be made: {e}"),
-            )
-        })?
-        .map_err(|e| refuse(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    let rendered =
+        tokio::task::spawn_blocking(move || tools::files::render(&file_name, &source, q.verbatim))
+            .await
+            .map_err(|e| {
+                refuse(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("the file could not be made: {e}"),
+                )
+            })?
+            .map_err(|e| refuse(StatusCode::UNPROCESSABLE_ENTITY, e))?;
     tracing::info!(
         "File made: {} ({} KB)",
         rendered.mime,
