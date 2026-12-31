@@ -513,28 +513,29 @@ fn largest_fitting(min: u64, failed: u64, step: u64, fits: impl Fn(u64) -> bool)
 /// slots and their compute need at the first long prompt (patch 0003 asks
 /// for 1,817 MiB free beside 4 slots) and a margin, and a second probe
 /// with the larger cache must still leave that margin. Whatever fails keeps
-/// the planned size. Not tried with drafts (`--mtp`), whose own context is
-/// made after this one, nor with a size given in MiB, which is used as given.
-/// `params_for` builds the context the caller will really make.
-pub(crate) fn grow_moe_cache(
-    backend: &LlamaBackend,
+/// the planned size. Not tried with a size given in MiB, which is used as
+/// given. `make` builds what the caller will really make with a
+/// configuration, and returns it to be held while the free VRAM is read: the
+/// context, and with `--mtp` the head's own beside it, which is made after
+/// it and would otherwise find the VRAM gone. `None` when either fails.
+pub(crate) fn grow_moe_cache<T>(
     model: &LlamaModel,
     config: &InferenceConfig,
-    params_for: impl Fn(&InferenceConfig) -> LlamaContextParams,
+    make: impl Fn(&InferenceConfig) -> Option<T>,
 ) -> u64 {
     let planned = config.moe_cache_bytes;
     let Some(grow) = config.moe_cache_grow else {
         return planned;
     };
-    if planned == 0 || config.mtp > 0 || config.mtp_model.is_some() {
+    if planned == 0 {
         return planned;
     }
     let measure = |bytes: u64| -> Option<u64> {
         let mut probe = config.clone();
         probe.moe_cache_bytes = bytes;
-        let ctx = model.new_context(backend, params_for(&probe)).ok()?;
+        let made = make(&probe)?;
         let memory = gpu_memory(config.first_gpu_only);
-        drop(ctx);
+        drop(made);
         memory.map(|(free, _)| free)
     };
     // Never less than the reserve the whole load is sized to leave. Without
@@ -643,6 +644,26 @@ fn sized_moe_cache(
     }
 }
 
+/// `params` for the GPUs the text model of `config` goes to: the first alone
+/// (`InferenceConfig::first_gpu_only`), or llama.cpp's choice. The MTP head's
+/// own file (`--mtp-model`) loads with the same ones: left to llama.cpp it
+/// went to the card with the most free memory, a Radeon RX 6700 XT on two
+/// PCIe lanes beside the RTX 5070 Ti the model was on, and every draft crossed
+/// between them (Qwen4-35B-A3B: 18 tokens/s, 144 with the head on the 5070 Ti).
+pub(crate) fn on_the_models_gpus(
+    config: &InferenceConfig,
+    params: LlamaModelParams,
+) -> Result<LlamaModelParams, String> {
+    if !config.first_gpu_only {
+        return Ok(params);
+    }
+    let first = crate::fit::first_gpu_registry_index()
+        .ok_or_else(|| "no GPU to load on alone".to_string())?;
+    params
+        .with_devices(&[first])
+        .map_err(|e| format!("loading on the first GPU alone: {e}"))
+}
+
 /// The parameters the scheduler loads the text model of `config` with, given
 /// to `f`: `gpu_layers` (`check_gpu_support`'s) on the GPU, the MTP layers
 /// where `--mtp` drafts, the file mapping, the split across GPUs and the
@@ -676,16 +697,7 @@ pub(crate) fn with_text_model_params<R>(
         model_params
     };
     let model_params = model_params.with_whole_tables(config.table_in_ram);
-    // The first GPU alone (`InferenceConfig::first_gpu_only`).
-    let model_params = if config.first_gpu_only {
-        let first = crate::fit::first_gpu_registry_index()
-            .ok_or_else(|| "no GPU to load on alone".to_string())?;
-        model_params
-            .with_devices(&[first])
-            .map_err(|e| format!("loading on the first GPU alone: {e}"))?
-    } else {
-        model_params
-    };
+    let model_params = on_the_models_gpus(config, model_params)?;
     let mut model_params = pin!(config.gpu_split.apply(model_params)?);
     // Patterns passed to `add_cpu_buft_override` are stored as raw pointers
     // (not copied) inside `model_params`, so they must outlive `f`: kept
@@ -2411,8 +2423,11 @@ impl InferenceEngine {
         // text context was the thing that did not fit).
         config.context_size = Self::probe_and_shrink_context(&backend, &model, &config)?;
         if let Some(ctx_size) = NonZeroU32::new(config.context_size) {
-            config.moe_cache_bytes =
-                grow_moe_cache(&backend, &model, &config, |c| build_ctx_params(c, ctx_size));
+            config.moe_cache_bytes = grow_moe_cache(&model, &config, |c| {
+                model
+                    .new_context(&backend, build_ctx_params(c, ctx_size))
+                    .ok()
+            });
         }
 
         Ok(Self {

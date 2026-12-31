@@ -813,12 +813,30 @@ against 184 tokens/s at 16 requests), and so did one whose cache held a
 tenth of the experts (DeepSeek-V3.1, about 90% out, 3.2-3.7 against 4.1-5.3
 at 4 and 16), while in the band it won (Qwen3-235B, about 60% out, 1.6 to
 3.2 times; Qwen3.6-35B-A3B on a 16 GB card, about half out, 55 to 133). It
-stays off with `--no-fit`, `--cpu-moe`, `--n-cpu-moe`, `--mtp` and with more
+stays off with `--no-fit`, `--cpu-moe`, `--n-cpu-moe` and with more
 than one GPU. `--moe-cache auto` or a size asks for it whatever the share,
 `--moe-cache off` turns it off anywhere. `--fit-strict` does not turn it off, and does not refuse a MoE
 model whose experts do not fit: it loads with them in RAM.
 
-Combined with `--mtp` it was slower, not faster: on that model the head's
+With `--mtp` it comes on by the same rule, the experts of a head in the
+model's own GGUF stay on the GPU (where they take no more than a quarter of the
+cache's room, and unless `--cpu-moe` or `--n-cpu-moe` place them), and the
+cache takes the VRAM left beside the head's context. On an RTX 5070 Ti with
+the experts and the lookup table in RAM, Qwen4-35B-A3B UD-Q4_K_M wrote, in
+tokens per second, one answer each:
+
+| Setting | A text about fractals | A Python function |
+| --- | ---: | ---: |
+| no drafts | 127.6 | — |
+| `--mtp 2`, the head's experts in RAM | 129.7 | 140.2 |
+| `--mtp 2`, the head on the GPU (its Q8_0 file) | 144.1 | 151.2 |
+| the same, `--ctx-size 32768` | 142.2 | 145.6 |
+
+These are from before the cache was measured beside the head: it was 7 GiB, as
+first estimated, at 4,096 tokens.
+
+How much drafts add to the cache depends on how many are kept. In the first
+measure on Qwen3.8-Flash-Next (IQ2_XS) they made it slower, not faster: the
 drafts were kept 52% of the time, and each check of 3 tokens reads up to 3
 times the experts of a single step, most of them copied in. A head that is
 right more often gains, but little. On unsloth's Qwen3.6-35B-A3B-MTP

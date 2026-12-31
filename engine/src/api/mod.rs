@@ -513,20 +513,15 @@ impl AppState {
         // layout.
         let effective_ctx = override_ctx_size.unwrap_or(self.ctx_size);
         // The expert cache, where this machine can run one.
-        let moe_cache = crate::fit::effective_moe_cache(
-            self.moe_cache,
-            self.fit,
-            self.cpu_moe,
-            self.n_cpu_moe,
-            self.mtp,
-        )
-        .and_then(|request| match crate::fit::moe_cache_support() {
-            Ok(()) => Some(request),
-            Err(why) => {
-                tracing::info!("--moe-cache: {why}; loading without the cache");
-                None
-            }
-        });
+        let moe_cache =
+            crate::fit::effective_moe_cache(self.moe_cache, self.fit, self.cpu_moe, self.n_cpu_moe)
+                .and_then(|request| match crate::fit::moe_cache_support() {
+                    Ok(()) => Some(request),
+                    Err(why) => {
+                        tracing::info!("--moe-cache: {why}; loading without the cache");
+                        None
+                    }
+                });
         // The prefetch runs where the expert cache does, on one CUDA or ROCm GPU
         // only; it is on by default, so elsewhere it goes without a word.
         let moe_prefetch = if crate::fit::moe_prefetch_support() {
@@ -556,20 +551,19 @@ impl AppState {
         // The MTP head drafts only on the scheduler with one slot, which a
         // model with a projector never gets (see `batch_size` below); its
         // context comes after the load, so sizing must leave it room.
-        let drafts = self.mtp > 0
-            && mmproj_path.is_none()
-            && override_batch_size.unwrap_or(self.batch_size) == 1;
-        let mtp_reserve = if drafts {
-            crate::fit::mtp_reserve_bytes(
-                info.as_ref(),
-                effective_ctx,
-                kv_bpe_k,
-                kv_bpe_v,
-                self.n_ubatch.unwrap_or(crate::inference::DEFAULT_N_UBATCH),
-            )
-        } else {
-            0
-        };
+        let head = crate::vram_claims::MtpHead::of(
+            self.mtp,
+            self.mtp_model.as_deref(),
+            override_batch_size.unwrap_or(self.batch_size),
+            mmproj_path.is_some(),
+        );
+        let mtp_reserve = head.reserve_bytes(
+            info.as_ref(),
+            effective_ctx,
+            kv_bpe_k,
+            kv_bpe_v,
+            self.n_ubatch.unwrap_or(crate::inference::DEFAULT_N_UBATCH),
+        );
         let sizing = Sizing {
             info: info.as_ref(),
             layout: layout.as_ref(),
@@ -595,6 +589,7 @@ impl AppState {
                     // `size_load` reads it, once room has been made.
                     ram: crate::fit::Ram::default(),
                 },
+                drafts_with_own_head: head == crate::vram_claims::MtpHead::BuiltIn,
             },
             mtp_reserve,
         };
@@ -1273,10 +1268,26 @@ impl AppState {
         }
     }
 
-    /// Size a load against the VRAM free right now (see `fit::plan_offload`),
-    /// less what the free figure does not show yet: the reserved companions'
-    /// requests, and the context every sequential resident creates per
-    /// request.
+    /// What this load leaves out of the free VRAM: the reserved companions'
+    /// requests and the context every sequential resident creates per
+    /// request, which the free figure does not show yet, the MTP head, and
+    /// the larger compute buffer of a micro-batch above the default. The
+    /// projector is `fit::plan_offload`'s to place and count.
+    async fn vram_claims(&self, sizing: &Sizing<'_>) -> crate::vram_claims::VramClaims {
+        crate::vram_claims::VramClaims {
+            companions: self
+                .reserved_embedding_bytes()
+                .await
+                .saturating_add(self.reserved_decision_bytes().await)
+                .saturating_add(self.models.read().await.unallocated_reserve()),
+            projector: 0,
+            mtp_head: sizing.mtp_reserve,
+            micro_batch: crate::fit::ubatch_reserve_bytes(
+                self.n_ubatch.unwrap_or(crate::inference::DEFAULT_N_UBATCH),
+            ),
+        }
+    }
+
     /// `fit::balance_moe_split` for this load, on the GPUs as they are now,
     /// the first less what companions and resident models will need, as
     /// `size_load` counts it. `None` with one GPU, or no split that holds.
@@ -1287,12 +1298,7 @@ impl AppState {
         n_ubatch: u32,
     ) -> Option<crate::fit::BalancedSplit> {
         let (info, layout) = (sizing.info?, sizing.layout?);
-        let reserve_bytes = self
-            .reserved_embedding_bytes()
-            .await
-            .saturating_add(self.reserved_decision_bytes().await)
-            .saturating_add(self.models.read().await.unallocated_reserve())
-            .saturating_add(sizing.mtp_reserve);
+        let reserve_bytes = self.vram_claims(sizing).await.beside_the_model();
         let mut free: Vec<u64> = crate::fit::device_vram()
             .into_iter()
             .map(|(free, _)| free)
@@ -1312,6 +1318,8 @@ impl AppState {
         )
     }
 
+    /// Size a load against the VRAM free right now (see `fit::plan_offload`),
+    /// less what else will take some of it (`vram_claims`).
     async fn size_load(&self, sizing: &Sizing<'_>) -> crate::fit::OffloadPlan {
         // Counted below as reserved; the context the decision model keeps
         // between requests must not show up as used as well.
@@ -1319,17 +1327,7 @@ impl AppState {
         // The models this load replaces are gone by now, and their RAM free.
         let mut flags = sizing.flags;
         flags.moe_prefetch.ram = crate::fit::Ram::now();
-        let reserve_bytes = self
-            .reserved_embedding_bytes()
-            .await
-            .saturating_add(self.reserved_decision_bytes().await)
-            .saturating_add(self.models.read().await.unallocated_reserve())
-            // A micro-batch above the default needs a larger compute buffer
-            // than the flat reserve the fit charges (`--n-ubatch`).
-            .saturating_add(crate::fit::ubatch_reserve_bytes(
-                self.n_ubatch.unwrap_or(crate::inference::DEFAULT_N_UBATCH),
-            ))
-            .saturating_add(sizing.mtp_reserve);
+        let reserve_bytes = self.vram_claims(sizing).await.total();
         crate::fit::plan_offload(
             crate::fit::vram_bytes(),
             sizing.info,
@@ -2164,8 +2162,8 @@ struct Sizing<'a> {
     kv_bpe_v: f64,
     mmproj_bytes: u64,
     flags: crate::fit::OffloadFlags,
-    /// What `--mtp`'s draft context will take once the model has loaded
-    /// (`fit::mtp_reserve_bytes`); `0` when the load will draft nothing.
+    /// What `--mtp`'s head will take once the model has loaded
+    /// (`vram_claims::MtpHead::reserve_bytes`); `0` when the load will draft nothing.
     mtp_reserve: u64,
 }
 

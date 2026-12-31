@@ -1346,6 +1346,26 @@ struct MtpState<'m> {
     batch: LlamaBatch<'static>,
 }
 
+/// The MTP head's context on `head`, beside the `target` context.
+fn mtp_context<'m>(
+    head: &'m LlamaModel,
+    backend: &LlamaBackend,
+    config: &InferenceConfig,
+    ctx_size: NonZeroU32,
+    target: &LlamaContext<'_>,
+    n_max: u32,
+) -> Result<LlamaContext<'m>, String> {
+    let params = super::build_ctx_params(config, ctx_size)
+        .with_context_type(LlamaContextType::Mtp)
+        .with_moe_cache_size(0)
+        .with_moe_prefetch_slots(0)
+        .with_n_rs_seq(0)
+        .with_n_seq_max(1)
+        .with_n_outputs_max(n_max + 1);
+    head.new_context_with_ctx_other(backend, params, target)
+        .map_err(|e| format!("could not create the MTP draft context: {e}"))
+}
+
 /// The draft context and drafter for `--mtp n_max`, set up as llama-server
 /// sets up `--spec-type draft-mtp`: a context of type MTP on the same model,
 /// bound to the target context (`ctx_other`), sized like it, with no
@@ -1359,18 +1379,9 @@ fn start_mtp<'m>(
     target: &LlamaContext<'_>,
     n_max: u32,
 ) -> Result<MtpState<'m>, String> {
-    let params = super::build_ctx_params(config, ctx_size)
-        .with_context_type(LlamaContextType::Mtp)
-        .with_moe_cache_size(0)
-        .with_moe_prefetch_slots(0)
-        .with_n_rs_seq(0)
-        .with_n_seq_max(1)
-        .with_n_outputs_max(n_max + 1);
     // The head's own file when there is one, else the model itself.
-    let draft_ctx = draft_model
-        .unwrap_or(model)
-        .new_context_with_ctx_other(backend, params, target)
-        .map_err(|e| format!("could not create the MTP draft context: {e}"))?;
+    let head = draft_model.unwrap_or(model);
+    let draft_ctx = mtp_context(head, backend, config, ctx_size, target, n_max)?;
     // What the head's own context takes beside the target's: `--fit`
     // reserves an estimate of it (`fit::mtp_reserve_bytes`), and this is the
     // figure to check that estimate against.
@@ -2188,8 +2199,12 @@ fn run_scheduler_loop(
             let params = LlamaModelParams::default()
                 .with_n_gpu_layers(1000)
                 .with_load_mtp(true);
-            let params = pin!(params);
-            match LlamaModel::load_from_file(&backend, path, &params) {
+            // On the model's own GPU (`super::on_the_models_gpus`).
+            let loaded = super::on_the_models_gpus(&config, params).and_then(|params| {
+                let params = pin!(params);
+                LlamaModel::load_from_file(&backend, path, &params).map_err(|e| e.to_string())
+            });
+            match loaded {
                 Ok(m) => Some(m),
                 Err(e) => {
                     tracing::warn!(
@@ -2390,11 +2405,21 @@ fn run_scheduler_loop(
         }
     }
     // `--moe-cache auto`: the VRAM the plan left over goes to the cache, measured
-    // with the context this scheduler really makes.
-    config.moe_cache_bytes = super::grow_moe_cache(&backend, model, &config, |c| {
-        super::build_ctx_params(c, ctx_size)
+    // with the context this scheduler really makes, and the MTP head's beside
+    // it. The head's is first in the pair, so that it drops first: it points
+    // at the other.
+    config.moe_cache_bytes = super::grow_moe_cache(model, &config, |c| {
+        let params = super::build_ctx_params(c, ctx_size)
             .with_n_seq_max(sched_config.max_batch_size as u32)
-            .with_n_outputs_max(n_outputs_max)
+            .with_n_outputs_max(n_outputs_max);
+        let target = model.new_context(&backend, params).ok()?;
+        let head = if mtp_draft > 0 {
+            let head = draft_model.as_ref().unwrap_or(model);
+            Some(mtp_context(head, &backend, c, ctx_size, &target, mtp_draft).ok()?)
+        } else {
+            None
+        };
+        Some((head, target))
     });
     let ctx_params = super::build_ctx_params(&config, ctx_size)
         .with_n_seq_max(sched_config.max_batch_size as u32)

@@ -2131,9 +2131,11 @@ pub fn parse_moe_cache(s: &str) -> Result<MoeCache, String> {
 /// UD-Q4_K_M wrote 55 tokens/s with the split and 133 with the cache, and
 /// read a prompt 25% faster. It stays off where the user placed the experts
 /// (`--cpu-moe`, `--n-cpu-moe`), where there is no sizing to place a cache
-/// (`--no-fit`), with `--mtp` (not measured to gain) and wherever the
-/// machine cannot run one, all without a word: only an asked-for cache says
-/// why it did not run. Where it comes on by itself it is
+/// (`--no-fit`) and wherever the machine cannot run one, all without a word:
+/// only an asked-for cache says why it did not run. With `--mtp` it comes on
+/// by the same rule: Qwen4-35B-A3B UD-Q4_K_M on an RTX 5070 Ti wrote 142-151
+/// tokens/s with drafts (the head on the GPU) and the cache, 128 with the
+/// cache alone. Where it comes on by itself it is
 /// [`MoeCache::Default`], which `plan_moe_cache` plans only where the share
 /// of the experts the usual split leaves in RAM says the cache gains
 /// ([`MOE_CACHE_DEFAULT_OUT`]), and never for a dense model or one whose
@@ -2143,9 +2145,8 @@ pub fn effective_moe_cache(
     fit: bool,
     cpu_moe: bool,
     n_cpu_moe: u32,
-    mtp: u32,
 ) -> Option<MoeCache> {
-    effective_moe_cache_on(asked, fit, cpu_moe, n_cpu_moe, mtp, &gpu_names())
+    effective_moe_cache_on(asked, fit, cpu_moe, n_cpu_moe, &gpu_names())
 }
 
 /// [`effective_moe_cache`] for the GPUs ggml lists, by name.
@@ -2163,7 +2164,6 @@ pub fn effective_moe_cache_on(
     fit: bool,
     cpu_moe: bool,
     n_cpu_moe: u32,
-    mtp: u32,
     gpus: &[String],
 ) -> Option<MoeCache> {
     match asked {
@@ -2172,7 +2172,6 @@ pub fn effective_moe_cache_on(
         None => (fit
             && !cpu_moe
             && n_cpu_moe == 0
-            && mtp == 0
             && moe_cache_support_on(gpus).is_ok())
         .then_some(MoeCache::Default),
     }
@@ -2350,6 +2349,26 @@ pub struct MoeCachePlan {
 /// fell to 47.1.
 pub const MOE_CACHE_N_UBATCH: u32 = 2048;
 
+/// The most of the room left for the expert cache that the experts of the MTP
+/// head may take. A head is one layer beside the model's tens: 0.5 of 11 GiB
+/// for Qwen4-35B-A3B on a 16 GB card. On a model many times the card's size
+/// that one layer would be a large part of a small cache, which every layer
+/// of every step reads. Not measured there: a caution, not an optimum.
+const MTP_HEAD_MAX_SHARE: f64 = 0.25;
+
+/// The first of the model's MTP layers, which come last, and the bytes of
+/// their experts. `None` for a model without a head or with a dense one.
+fn mtp_head_experts(info: &GgufInfo, layout: &MoeLayout) -> Option<(u32, u64)> {
+    let nextn = info.nextn_layers.filter(|&n| n > 0 && n < info.n_layers)?;
+    let first = info.n_layers - nextn;
+    let bytes: u64 = layout
+        .expert_bytes_per_layer
+        .iter()
+        .skip(first as usize)
+        .sum();
+    (bytes > 0).then_some((first, bytes))
+}
+
 /// Size a load's expert cache. `None` when it gets none: not a MoE model,
 /// one whose experts all fit on the GPU anyway, or no room for a cache once
 /// the rest of the model is placed. The usual MoE sizing applies then.
@@ -2360,6 +2379,12 @@ pub const MOE_CACHE_N_UBATCH: u32 = 2048;
 /// Qwen3.8-Flash-Next IQ2_XS on an RTX 5070 Ti: every expert in RAM with an
 /// 8,000 MiB cache wrote 49.4 tokens/s, 4,000 MiB 33.1, and the split that
 /// keeps the last layers' experts on the GPU 22.4.
+///
+/// With `drafts_with_own_head` (`--mtp`, the head in the model's own GGUF)
+/// the head's experts stay on the GPU where they take a small part of the
+/// room ([`MTP_HEAD_MAX_SHARE`]): llama.cpp's cache leaves the head's layers
+/// out, so in RAM they are computed by the CPU, at every draft. Where the
+/// user placed the experts they stay as asked.
 ///
 /// Beside the cache the room may hold the larger micro-batch's compute
 /// buffer (`auto_n_ubatch`) and the prefetch's slots (`prefetch`, where the
@@ -2378,6 +2403,7 @@ pub fn plan_moe_cache(
     n_cpu_moe: u32,
     auto_n_ubatch: bool,
     prefetch: MoePrefetch,
+    drafts_with_own_head: bool,
 ) -> Option<MoeCachePlan> {
     if request == MoeCache::Off {
         return None;
@@ -2424,82 +2450,101 @@ pub fn plan_moe_cache(
             out * 100.0
         );
     }
-    let kept_on_gpu: u64 = if cpu_moe || n_cpu_moe == 0 {
-        0
-    } else {
-        layout
-            .expert_bytes_per_layer
-            .iter()
-            .skip(n_cpu_moe as usize)
-            .sum()
-    };
-    let in_ram = expert_bytes.saturating_sub(kept_on_gpu);
-    let room = usable - fixed_cost - kept_on_gpu as f64;
-    if room <= 0.0 || in_ram == 0 {
-        return None;
-    }
-    let step_down = |bytes: u64| bytes / MOE_CACHE_STEP_BYTES * MOE_CACHE_STEP_BYTES;
-    // The cache a given room holds, as the request asks: (bytes, asked).
-    let size = |room: f64| -> Option<(u64, Option<u64>)> {
-        if room <= 0.0 {
-            return None;
-        }
-        let room = (room as u64).min(in_ram);
-        let (bytes, asked_bytes) = match request {
-            MoeCache::Auto | MoeCache::Default => (step_down(room), None),
-            MoeCache::Off => return None,
-            MoeCache::Mib(mib) => {
-                let asked = u64::from(mib) * 1024 * 1024;
-                if asked <= room {
-                    (asked, None)
-                } else {
-                    (step_down(room), Some(asked))
-                }
-            }
+    // The plan with the experts of the first `n_cpu_moe` layers in RAM (all
+    // of them at 0).
+    let place = |n_cpu_moe: u32| -> Option<MoeCachePlan> {
+        let kept_on_gpu: u64 = if cpu_moe || n_cpu_moe == 0 {
+            0
+        } else {
+            layout
+                .expert_bytes_per_layer
+                .iter()
+                .skip(n_cpu_moe as usize)
+                .sum()
         };
-        if bytes == 0 || (request.is_auto() && bytes < MOE_CACHE_MIN_BYTES) {
+        let in_ram = expert_bytes.saturating_sub(kept_on_gpu);
+        let room = usable - fixed_cost - kept_on_gpu as f64;
+        if room <= 0.0 || in_ram == 0 {
             return None;
         }
-        Some((bytes, asked_bytes))
+        let step_down = |bytes: u64| bytes / MOE_CACHE_STEP_BYTES * MOE_CACHE_STEP_BYTES;
+        // The cache a given room holds, as the request asks: (bytes, asked).
+        let size = |room: f64| -> Option<(u64, Option<u64>)> {
+            if room <= 0.0 {
+                return None;
+            }
+            let room = (room as u64).min(in_ram);
+            let (bytes, asked_bytes) = match request {
+                MoeCache::Auto | MoeCache::Default => (step_down(room), None),
+                MoeCache::Off => return None,
+                MoeCache::Mib(mib) => {
+                    let asked = u64::from(mib) * 1024 * 1024;
+                    if asked <= room {
+                        (asked, None)
+                    } else {
+                        (step_down(room), Some(asked))
+                    }
+                }
+            };
+            if bytes == 0 || (request.is_auto() && bytes < MOE_CACHE_MIN_BYTES) {
+                return None;
+            }
+            Some((bytes, asked_bytes))
+        };
+        // What the room holds beside the cache, in the order tried: the first
+        // that leaves a cache wins, and only the last may cut a size the user
+        // asked for. The larger micro-batch comes in when the caller sized with
+        // the default and left the choice here: it reads a prompt twice as fast
+        // (963.8 tokens/s against 451.5 on Qwen3.8-Flash-Next IQ2_XS), the slots
+        // of the prefetch a quarter faster again, so the slots give way first.
+        let larger = auto_n_ubatch.then_some(MOE_CACHE_N_UBATCH);
+        let slots_bytes = u64::from(prefetch.slots_for(in_ram)) * prefetch_slot_bytes(layout);
+        let mut beside = Vec::with_capacity(3);
+        if slots_bytes > 0 {
+            beside.push((larger, slots_bytes));
+        }
+        if larger.is_some() {
+            beside.push((larger, 0));
+        }
+        beside.push((None, 0));
+        let last = beside.len() - 1;
+        let ((bytes, asked_bytes), n_ubatch, prefetch_bytes) = beside
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, (n_ubatch, slots_bytes))| {
+                let buffer = n_ubatch.map_or(0, ubatch_reserve_bytes);
+                let sized = size(room - buffer as f64 - slots_bytes as f64)?;
+                (i == last || sized.1.is_none()).then_some((sized, n_ubatch, slots_bytes))
+            })?;
+        Some(MoeCachePlan {
+            cpu_moe: cpu_moe || n_cpu_moe == 0,
+            n_cpu_moe,
+            bytes,
+            asked_bytes,
+            host_bytes: in_ram,
+            n_ubatch,
+            prefetch_bytes,
+            grow: request.is_auto().then_some(MoeCacheGrow {
+                keep_bytes: prefetch_bytes,
+                max_bytes: in_ram,
+            }),
+        })
     };
-    // What the room holds beside the cache, in the order tried: the first
-    // that leaves a cache wins, and only the last may cut a size the user
-    // asked for. The larger micro-batch comes in when the caller sized with
-    // the default and left the choice here: it reads a prompt twice as fast
-    // (963.8 tokens/s against 451.5 on Qwen3.8-Flash-Next IQ2_XS), the slots
-    // of the prefetch a quarter faster again, so the slots give way first.
-    let larger = auto_n_ubatch.then_some(MOE_CACHE_N_UBATCH);
-    let slots_bytes = u64::from(prefetch.slots_for(in_ram)) * prefetch_slot_bytes(layout);
-    let mut beside = Vec::with_capacity(3);
-    if slots_bytes > 0 {
-        beside.push((larger, slots_bytes));
+    if drafts_with_own_head
+        && !cpu_moe
+        && n_cpu_moe == 0
+        && let Some((first, bytes)) = mtp_head_experts(info, layout)
+        && bytes as f64 <= (usable - fixed_cost) * MTP_HEAD_MAX_SHARE
+        // A size the user asked for is not cut to make this room.
+        && let Some(plan) = place(first).filter(|plan| plan.asked_bytes.is_none())
+    {
+        tracing::info!(
+            "MTP: the head's experts ({}) stay on the GPU, beside the expert cache",
+            gib(bytes)
+        );
+        return Some(plan);
     }
-    if larger.is_some() {
-        beside.push((larger, 0));
-    }
-    beside.push((None, 0));
-    let last = beside.len() - 1;
-    let ((bytes, asked_bytes), n_ubatch, prefetch_bytes) = beside
-        .into_iter()
-        .enumerate()
-        .find_map(|(i, (n_ubatch, slots_bytes))| {
-            let buffer = n_ubatch.map_or(0, ubatch_reserve_bytes);
-            let sized = size(room - buffer as f64 - slots_bytes as f64)?;
-            (i == last || sized.1.is_none()).then_some((sized, n_ubatch, slots_bytes))
-        })?;
-    Some(MoeCachePlan {
-        cpu_moe: cpu_moe || n_cpu_moe == 0,
-        n_cpu_moe,
-        bytes,
-        asked_bytes,
-        host_bytes: in_ram,
-        n_ubatch,
-        prefetch_bytes,
-        grow: request.is_auto().then_some(MoeCacheGrow {
-            keep_bytes: prefetch_bytes,
-            max_bytes: in_ram,
-        }),
-    })
+    place(n_cpu_moe)
 }
 
 /// The machine's RAM, as far as it can be read.
@@ -3366,6 +3411,7 @@ pub fn run_moe_cache(
     auto_n_ubatch: bool,
     prefetch: MoePrefetch,
     kv: KvLayout,
+    drafts_with_own_head: bool,
 ) -> Option<MoeCachePlan> {
     let info = read_gguf_info(model_path).map(|info| info.with_kv_layout(kv));
     let file_size = model_file_bytes(model_path);
@@ -3389,6 +3435,7 @@ pub fn run_moe_cache(
         n_cpu_moe,
         auto_n_ubatch,
         prefetch,
+        drafts_with_own_head,
     )
 }
 
@@ -3625,6 +3672,9 @@ pub struct OffloadFlags {
     /// `--vram-reserve` in bytes: what must stay free after the load (see
     /// [`DEFAULT_VRAM_RESERVE_MIB`]).
     pub vram_reserve: u64,
+    /// The load drafts with the MTP head of the model's own GGUF (see
+    /// [`plan_moe_cache`]).
+    pub drafts_with_own_head: bool,
 }
 
 /// What sizing decided, before the `--gpu-layers` ceiling: what the load
@@ -3751,6 +3801,7 @@ pub fn plan_offload(
             flags.n_cpu_moe,
             flags.auto_n_ubatch,
             flags.moe_prefetch,
+            flags.drafts_with_own_head,
         )
     });
     if let Some(cache) = cache {
@@ -4710,6 +4761,7 @@ mod plan_offload_tests {
             auto_n_ubatch: false,
             moe_prefetch: MoePrefetch::default(),
             vram_reserve: DEFAULT_VRAM_RESERVE_BYTES,
+            drafts_with_own_head: false,
         }
     }
 
@@ -5183,40 +5235,115 @@ mod plan_offload_tests {
     #[test]
     fn the_expert_cache_comes_on_by_itself_only_where_nothing_places_the_experts() {
         let cuda = vec!["CUDA0".to_string()];
-        let on = |asked, fit, cpu_moe, n_cpu_moe, mtp, gpus: &[String]| {
-            effective_moe_cache_on(asked, fit, cpu_moe, n_cpu_moe, mtp, gpus)
+        let on = |asked, fit, cpu_moe, n_cpu_moe, gpus: &[String]| {
+            effective_moe_cache_on(asked, fit, cpu_moe, n_cpu_moe, gpus)
         };
         for asked in [MoeCache::Auto, MoeCache::Mib(4000)] {
             // The user's word wins whatever the other flags and the GPUs are.
-            assert_eq!(on(Some(asked), false, true, 7, 2, &[]), Some(asked));
+            assert_eq!(on(Some(asked), false, true, 7, &[]), Some(asked));
         }
         // `off` plans nothing and says nothing, whatever the machine.
         for gpus in [vec![], cuda.clone(), vec!["CUDA0".into(), "CUDA1".into()]] {
-            assert_eq!(on(Some(MoeCache::Off), true, false, 0, 0, &gpus), None);
+            assert_eq!(on(Some(MoeCache::Off), true, false, 0, &gpus), None);
         }
-        // No sizing (`--no-fit`), experts placed by hand, or drafts: no cache.
-        assert_eq!(on(None, false, false, 0, 0, &cuda), None);
-        assert_eq!(on(None, true, true, 0, 0, &cuda), None);
-        assert_eq!(on(None, true, false, 20, 0, &cuda), None);
-        assert_eq!(on(None, true, false, 0, 2, &cuda), None);
+        // No sizing (`--no-fit`) or experts placed by hand: no cache.
+        assert_eq!(on(None, false, false, 0, &cuda), None);
+        assert_eq!(on(None, true, true, 0, &cuda), None);
+        assert_eq!(on(None, true, false, 20, &cuda), None);
         // Otherwise the default, which the planner keeps to where the cache
         // gains, where the first GPU is of the CUDA backend, CUDA or ROCm,
         // another beside it or not; not on none or on another backend.
-        assert_eq!(on(None, true, false, 0, 0, &cuda), Some(MoeCache::Default));
+        assert_eq!(on(None, true, false, 0, &cuda), Some(MoeCache::Default));
         assert_eq!(
-            on(None, true, false, 0, 0, &["ROCm0".to_string()]),
+            on(None, true, false, 0, &["ROCm0".to_string()]),
             Some(MoeCache::Default)
         );
         assert_eq!(
-            on(None, true, false, 0, 0, &["CUDA0".into(), "Vulkan0".into()]),
+            on(None, true, false, 0, &["CUDA0".into(), "Vulkan0".into()]),
             Some(MoeCache::Default)
         );
         assert_eq!(
-            on(None, true, false, 0, 0, &["Vulkan0".into(), "CUDA0".into()]),
+            on(None, true, false, 0, &["Vulkan0".into(), "CUDA0".into()]),
             None
         );
-        assert_eq!(on(None, true, false, 0, 0, &["Vulkan0".to_string()]), None);
-        assert_eq!(on(None, true, false, 0, 0, &[]), None);
+        assert_eq!(on(None, true, false, 0, &["Vulkan0".to_string()]), None);
+        assert_eq!(on(None, true, false, 0, &[]), None);
+    }
+
+    /// `--mtp` with the head in the model's own GGUF: its layer, the last,
+    /// keeps its experts on the GPU, out of the room of the cache and of
+    /// what the cache copies from. Not where the user placed the experts or
+    /// asked for a size this would cut, nor where one layer is a large part
+    /// of the room.
+    #[test]
+    fn the_mtp_heads_experts_stay_on_the_gpu_beside_the_cache() {
+        let (info, layout, _) = moe();
+        let info = GgufInfo {
+            nextn_layers: Some(1),
+            ..info
+        };
+        let plan = |request, free, cpu_moe, n_cpu_moe, info: &GgufInfo, own_head| {
+            plan_moe_cache(
+                request,
+                Some((free, 16 * GIB)),
+                Some(info),
+                Some(&layout),
+                4096,
+                F16.0,
+                F16.1,
+                DEFAULT_VRAM_RESERVE_BYTES,
+                cpu_moe,
+                n_cpu_moe,
+                false,
+                MoePrefetch::default(),
+                own_head,
+            )
+        };
+        let free = 14 * GIB;
+        let without = plan(MoeCache::Auto, free, false, 0, &info, false).unwrap();
+        assert!(without.cpu_moe && without.n_cpu_moe == 0);
+        for request in [MoeCache::Auto, MoeCache::Default] {
+            let with = plan(request, free, false, 0, &info, true).unwrap();
+            assert_eq!((with.cpu_moe, with.n_cpu_moe), (false, 47));
+            assert_eq!(with.host_bytes, without.host_bytes - 400 * MIB);
+            assert_eq!(with.grow.unwrap().max_bytes, with.host_bytes);
+            let less = without.bytes - with.bytes;
+            assert!((256 * MIB..=512 * MIB).contains(&less), "{less}");
+        }
+        // The experts placed by hand, all or some of them.
+        for (cpu_moe, n) in [(true, 0), (false, 20)] {
+            assert_eq!(
+                plan(MoeCache::Auto, free, cpu_moe, n, &info, true),
+                plan(MoeCache::Auto, free, cpu_moe, n, &info, false)
+            );
+        }
+        // A size that only fits with the head's experts in RAM is not cut.
+        let asked = MoeCache::Mib((without.bytes / MIB) as u32);
+        let kept = plan(asked, free, false, 0, &info, true).unwrap();
+        assert_eq!((kept.bytes, kept.asked_bytes), (without.bytes, None));
+        assert!(kept.cpu_moe);
+        // A model without a head.
+        let headless = GgufInfo {
+            nextn_layers: None,
+            ..info.clone()
+        };
+        assert_eq!(
+            plan(MoeCache::Auto, free, false, 0, &headless, true),
+            Some(without)
+        );
+        // A small card: the layer would take more than a quarter of the room.
+        let (usable, fixed) = moe_budget(
+            free,
+            &info,
+            &layout,
+            4096,
+            F16.0,
+            F16.1,
+            DEFAULT_VRAM_RESERVE_BYTES,
+        );
+        let tight = free - (usable - fixed) as u64 + 1200 * MIB;
+        let small = plan(MoeCache::Auto, tight, false, 0, &info, true).unwrap();
+        assert!(small.cpu_moe, "{small:?}");
     }
 
     /// The cache gets the room the experts would have had on the GPU, and the
@@ -5238,7 +5365,8 @@ mod plan_offload_tests {
                 cpu_moe,
                 n_cpu_moe,
                 false,
-                MoePrefetch::default())
+                MoePrefetch::default(),
+                false)
         };
         let card = (14 * GIB, 16 * GIB);
         let (usable, fixed) = moe_budget(card.0, &info, &layout, 4096, F16.0, F16.1, DEFAULT_VRAM_RESERVE_BYTES);
@@ -5316,7 +5444,8 @@ mod plan_offload_tests {
                 false,
                 0,
                 false,
-                MoePrefetch::default())
+                MoePrefetch::default(),
+                false)
         };
         let share = |free| {
             let (usable, fixed) =
@@ -5371,7 +5500,8 @@ mod plan_offload_tests {
                 false,
                 0,
                 auto_n_ubatch,
-                MoePrefetch::default())
+                MoePrefetch::default(),
+                false)
         };
         let card = (14 * GIB, 16 * GIB);
         let default = cache(MoeCache::Auto, card, false).unwrap();
@@ -5479,7 +5609,8 @@ mod plan_offload_tests {
                 false,
                 0,
                 auto_n_ubatch,
-                prefetch)
+                prefetch,
+                false)
         };
         let card = (14 * GIB, 16 * GIB);
         let (usable, fixed) = moe_budget(card.0, &info, &layout, 4096, F16.0, F16.1, DEFAULT_VRAM_RESERVE_BYTES);
