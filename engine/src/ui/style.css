@@ -348,6 +348,7 @@ body {
   cursor: pointer;
 }
 .meta-copy:hover, .meta-copy:focus-visible { color: var(--text); border-color: var(--border); }
+.meta-actions { display: inline-flex; align-items: center; margin-left: auto; }
 
 .msg.assistant.streaming .msg-content::after {
   content: "▌";

@@ -13,6 +13,19 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
+## Unreleased
+
+### Added
+- **Export an answer as a document.** Under each answer in the chat, *Export* saves it as Word (`.docx`), LibreOffice (`.odt`), PDF or Markdown, word for word and at once. Asking the model for "the same in a Word file" has it write the text again, which takes as long as the answer did and changes words on the way.
+
+### Changed
+- **Tables in Word, LibreOffice and PDF files are laid out by what they hold.** Each column is as wide as its text needs, where all had the same width and an ID took as much room as a paragraph, and a report full of tables takes fewer pages. The header is repeated on every page a table goes on to, and a row is no longer broken across two pages unless it is very long. Bold, italic and code inside a cell are kept.
+
+### Fixed
+- **Numbered lists keep their numbers** when text or bullets come between their items: each item started again from 1, in the chat and in the files made from it.
+- **A PDF no longer loses the end of a very long table row**, which went past the foot of the page, nor leaves a heading at the foot of a page with its table on the next.
+- **A table written without the outer `|`** is a table in Word, LibreOffice and PDF files too, as it already was in the chat.
+
 ## 0.10.80 — 2026-12-31
 
 ### Changed

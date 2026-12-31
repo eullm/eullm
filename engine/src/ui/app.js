@@ -595,10 +595,13 @@
         continue;
       }
       // Ordered list item
-      const ol = line.match(/^\s*\d+\.\s+(.+)$/);
+      // Text between its items ends a list: the next one goes on from the
+      // number written, not from 1.
+      const ol = line.match(/^\s*(\d{1,9})\.\s+(.+)$/);
       if (ol) {
-        if (listKind !== "ol") { closeList(); out.push("<ol>"); listKind = "ol"; }
-        out.push(`<li>${renderInline(ol[1])}</li>`);
+        const from = Number(ol[1]);
+        if (listKind !== "ol") { closeList(); out.push(from === 1 ? "<ol>" : `<ol start="${from}">`); listKind = "ol"; }
+        out.push(`<li>${renderInline(ol[2])}</li>`);
         continue;
       }
       // Blockquote (after HTML escape, `>` is `&gt;`)
@@ -1006,8 +1009,8 @@
     b.textContent = "Regenerate";
     b.title = "Answer the last message again";
     b.addEventListener("click", regenerate);
-    const copy = meta.querySelector(".meta-copy");
-    if (copy) copy.before(b); else { b.style.marginLeft = "auto"; meta.appendChild(b); }
+    const actions = meta.querySelector(".meta-actions");
+    if (actions) actions.before(b); else { b.style.marginLeft = "auto"; meta.appendChild(b); }
   }
 
   function editMessage(msg) {
@@ -1610,7 +1613,19 @@
     if (finishReason === "length") {
       items.push(`<span class="meta-warn" title="Raise the longest answer or the context size">cut at the length limit</span>`);
     }
-    metaEl.innerHTML = `${items.join("")}<button type="button" class="meta-copy" title="Copy the answer">Copy</button>`;
+    metaEl.innerHTML = `${items.join("")}<span class="meta-actions">
+      <details class="export-menu meta-export">
+        <summary class="meta-act" title="Save the answer as a file, word for word">Export</summary>
+        <div class="export-pop" role="menu">
+          <button type="button" role="menuitem" data-as="docx">Word (.docx)</button>
+          <button type="button" role="menuitem" data-as="odt">LibreOffice (.odt)</button>
+          <button type="button" role="menuitem" data-as="pdf">PDF</button>
+          <button type="button" role="menuitem" data-as="md">Markdown</button>
+        </div>
+      </details><button type="button" class="meta-copy" title="Copy the answer">Copy</button></span>`;
+    const menu = metaEl.querySelector(".meta-export");
+    menu.querySelectorAll("[data-as]").forEach((b) =>
+      b.addEventListener("click", () => exportAnswer(menu, answer, b.dataset.as)));
     const btn = metaEl.querySelector(".meta-copy");
     btn.addEventListener("click", async () => {
       try {
@@ -1621,6 +1636,42 @@
       }
       setTimeout(() => (btn.textContent = "Copy"), 1500);
     });
+  }
+
+  // An answer as a document: its text as the chat shows it, not written again
+  // by the model, which changes words when asked for the same text in a file.
+  // A line is a line in the chat, where Markdown would join it to the next;
+  // a file the answer carries is read as text, or as code when it is not a
+  // document.
+  function answerDocument(answer) {
+    const text = stripThink(answer).replace(
+      /```file:([^\n`]+)\n([\s\S]*?)\n?```/g,
+      (_, name, content) => (["docx", "odt", "pdf", "md"].includes(fileExt(name.trim()))
+        ? content.replace(/^\s*---\n(?:\s*[^\n:]+:[^\n]*\n)+---\n/, "")
+        : `\`\`\`\n${content}\n\`\`\``));
+    const plain = (l) => !!l?.trim() && !/^\s|^(?:#|>|[-*+] |\d+[.)] |```)|\|/.test(l);
+    const lines = text.split("\n");
+    let fenced = false;
+    return lines.map((l, i) => {
+      if (/^\s*```/.test(l)) fenced = !fenced;
+      return !fenced && plain(l) && plain(lines[i + 1]) ? `${l}\n` : l;
+    }).join("\n");
+  }
+
+  async function exportAnswer(menu, answer, ext) {
+    const button = menu.querySelector("summary");
+    menu.open = false;
+    const stamp = new Date().toISOString().slice(0, 10);
+    const name = `${fileSlug(chatTitle(chatTurns()))}-${stamp}.${ext}`;
+    try {
+      const content = ext === "md" ? stripThink(answer) : answerDocument(answer);
+      await downloadFile({ name, content });
+      button.textContent = "Export";
+      button.title = "Save the answer as a file, word for word";
+    } catch (err) {
+      button.textContent = "Export failed";
+      button.title = err.message;
+    }
   }
 
   function canSend() {
@@ -2465,7 +2516,9 @@
       }
     }));
   document.addEventListener("click", (e) => {
-    if (els.exportMenu.open && !els.exportMenu.contains(e.target)) els.exportMenu.open = false;
+    document.querySelectorAll(".export-menu[open]").forEach((menu) => {
+      if (!menu.contains(e.target)) menu.open = false;
+    });
   });
 
   els.importBtn.addEventListener("click", () => els.importInput.click());

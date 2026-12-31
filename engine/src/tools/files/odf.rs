@@ -3,7 +3,7 @@
 //! standard. A zip whose first member is `mimetype`, stored uncompressed, a
 //! manifest, the content and the styles.
 
-use super::{Block, Look, Run, Sheet, Slide, inlines, number, xml};
+use super::{Block, Look, Run, Sheet, Slide, column_shares, inlines, keeps_whole, number, xml};
 use std::io::{Cursor, Write};
 
 const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" office:version="1.3""#;
@@ -96,6 +96,9 @@ fn keep_spaces(text: &str) -> String {
 /// A text document of `blocks`.
 pub(super) fn odt(blocks: &[Block], look: &Look) -> std::io::Result<Vec<u8>> {
     let mut body = String::new();
+    // The styles of the tables' columns, whose widths are each table's own.
+    let mut widths = String::new();
+    let mut tables = 0;
     for block in blocks {
         match block {
             Block::Heading(level, text) => body.push_str(&format!(
@@ -109,12 +112,21 @@ pub(super) fn odt(blocks: &[Block], look: &Look) -> std::io::Result<Vec<u8>> {
                     spans(text)
                 ));
             }
-            Block::List { ordered, items } => {
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
                 let style = if *ordered { "L2" } else { "L1" };
                 body.push_str(&format!(r#"<text:list text:style-name="{style}">"#));
-                for item in items {
+                for (i, item) in items.iter().enumerate() {
+                    let from = if *ordered && i == 0 {
+                        format!(r#" text:start-value="{start}""#)
+                    } else {
+                        String::new()
+                    };
                     body.push_str(&format!(
-                        r#"<text:list-item><text:p text:style-name="P_List">{}</text:p></text:list-item>"#,
+                        r#"<text:list-item{from}><text:p text:style-name="P_List">{}</text:p></text:list-item>"#,
                         spans(item)
                     ));
                 }
@@ -128,7 +140,10 @@ pub(super) fn odt(blocks: &[Block], look: &Look) -> std::io::Result<Vec<u8>> {
                     ));
                 }
             }
-            Block::Table(rows) => body.push_str(&odt_table(rows)),
+            Block::Table(rows) => {
+                tables += 1;
+                body.push_str(&odt_table(rows, tables, &mut widths));
+            }
             Block::Quote(text) => body.push_str(&format!(
                 r#"<text:p text:style-name="P_Quote">{}</text:p>"#,
                 spans(text)
@@ -137,7 +152,7 @@ pub(super) fn odt(blocks: &[Block], look: &Look) -> std::io::Result<Vec<u8>> {
         }
     }
     let content = format!(
-        r##"<?xml version="1.0" encoding="UTF-8"?><office:document-content {NS}><office:font-face-decls><style:font-face style:name="Liberation Mono" svg:font-family="'Liberation Mono'" style:font-family-generic="modern" style:font-pitch="fixed"/></office:font-face-decls><office:automatic-styles>{TEXT_STYLES}<style:style style:name="P_List" style:family="paragraph" style:parent-style-name="Text_20_body"><style:paragraph-properties fo:margin-bottom="0.1cm"/></style:style><style:style style:name="P_Code" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:background-color="#f2f2f2"/><style:text-properties style:font-name="Liberation Mono" fo:font-family="'Liberation Mono'" fo:font-size="9pt"/></style:style><style:style style:name="P_Quote" style:family="paragraph" style:parent-style-name="Text_20_body"><style:paragraph-properties fo:margin-left="1cm"/><style:text-properties fo:font-style="italic" fo:color="#555555"/></style:style><style:style style:name="P_Rule" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:border-bottom="0.5pt solid #999999" fo:padding-bottom="0.1cm"/></style:style><style:style style:name="P_Head" style:family="paragraph" style:parent-style-name="Standard"><style:text-properties fo:font-weight="bold"/></style:style><style:style style:name="Cell" style:family="table-cell"><style:table-cell-properties fo:padding="0.08cm" fo:border="0.5pt solid #999999"/></style:style><style:style style:name="CellHead" style:family="table-cell"><style:table-cell-properties fo:padding="0.08cm" fo:border="0.5pt solid #999999" fo:background-color="#003399"/></style:style><text:list-style style:name="L1"><text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="0.635cm" fo:text-indent="-0.635cm" fo:margin-left="0.635cm"/></style:list-level-properties></text:list-level-style-bullet></text:list-style><text:list-style style:name="L2"><text:list-level-style-number text:level="1" style:num-suffix="." style:num-format="1"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="0.635cm" fo:text-indent="-0.635cm" fo:margin-left="0.635cm"/></style:list-level-properties></text:list-level-style-number></text:list-style></office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"##
+        r##"<?xml version="1.0" encoding="UTF-8"?><office:document-content {NS}><office:font-face-decls><style:font-face style:name="Liberation Mono" svg:font-family="'Liberation Mono'" style:font-family-generic="modern" style:font-pitch="fixed"/></office:font-face-decls><office:automatic-styles>{TEXT_STYLES}{widths}<style:style style:name="RowWhole" style:family="table-row"><style:table-row-properties fo:keep-together="always"/></style:style><style:style style:name="P_List" style:family="paragraph" style:parent-style-name="Text_20_body"><style:paragraph-properties fo:margin-bottom="0.1cm"/></style:style><style:style style:name="P_Code" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0cm" fo:background-color="#f2f2f2"/><style:text-properties style:font-name="Liberation Mono" fo:font-family="'Liberation Mono'" fo:font-size="9pt"/></style:style><style:style style:name="P_Quote" style:family="paragraph" style:parent-style-name="Text_20_body"><style:paragraph-properties fo:margin-left="1cm"/><style:text-properties fo:font-style="italic" fo:color="#555555"/></style:style><style:style style:name="P_Rule" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:border-bottom="0.5pt solid #999999" fo:padding-bottom="0.1cm"/></style:style><style:style style:name="P_Head" style:family="paragraph" style:parent-style-name="Standard"><style:text-properties fo:font-weight="bold"/></style:style><style:style style:name="Cell" style:family="table-cell"><style:table-cell-properties fo:padding="0.08cm" fo:border="0.5pt solid #999999"/></style:style><style:style style:name="CellHead" style:family="table-cell"><style:table-cell-properties fo:padding="0.08cm" fo:border="0.5pt solid #999999" fo:background-color="#003399"/></style:style><text:list-style style:name="L1"><text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="0.635cm" fo:text-indent="-0.635cm" fo:margin-left="0.635cm"/></style:list-level-properties></text:list-level-style-bullet></text:list-style><text:list-style style:name="L2"><text:list-level-style-number text:level="1" style:num-suffix="." style:num-format="1"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="0.635cm" fo:text-indent="-0.635cm" fo:margin-left="0.635cm"/></style:list-level-properties></text:list-level-style-number></text:list-style></office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"##
     );
     let heading = |n: u8, size: &str| {
         format!(
@@ -153,16 +168,43 @@ pub(super) fn odt(blocks: &[Block], look: &Look) -> std::io::Result<Vec<u8>> {
     package(ODT, &styled(content, look), &styled(styles, look))
 }
 
-/// A table with borders, its first row bold when it has more than one.
-fn odt_table(rows: &[Vec<String>]) -> String {
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
-    let mut out =
-        format!(r#"<table:table><table:table-column table:number-columns-repeated="{columns}"/>"#);
+/// The width of the text on the page, in centimetres.
+const ODT_TEXT_W: f32 = 17.0;
+
+/// Table number `n`, with borders, its first row bold when it has more than
+/// one and repeated on every page the table goes on to. Its own styles, the
+/// columns' widths, are added to `styles`.
+fn odt_table(rows: &[Vec<String>], n: usize, styles: &mut String) -> String {
+    let shares = column_shares(rows);
+    let columns = shares.len();
+    styles.push_str(&format!(
+        r#"<style:style style:name="Table{n}" style:family="table"><style:table-properties style:width="{ODT_TEXT_W}cm" table:align="margins"/></style:style>"#
+    ));
+    let mut out = format!(r#"<table:table table:name="Table{n}" table:style-name="Table{n}">"#);
+    for (c, share) in shares.iter().enumerate() {
+        let name = format!("Table{n}.{}", c + 1);
+        styles.push_str(&format!(
+            r#"<style:style style:name="{name}" style:family="table-column"><style:table-column-properties style:column-width="{:.3}cm" style:rel-column-width="{}*"/></style:style>"#,
+            share * ODT_TEXT_W,
+            (share * 65535.0).round()
+        ));
+        out.push_str(&format!(
+            r#"<table:table-column table:style-name="{name}"/>"#
+        ));
+    }
     for (r, row) in rows.iter().enumerate() {
-        out.push_str("<table:table-row>");
+        let header = r == 0 && rows.len() > 1;
+        if header {
+            out.push_str("<table:table-header-rows>");
+        }
+        out.push_str(if keeps_whole(row, &shares) {
+            r#"<table:table-row table:style-name="RowWhole">"#
+        } else {
+            "<table:table-row>"
+        });
         for c in 0..columns {
             let text = row.get(c).map(String::as_str).unwrap_or("");
-            let (cell, style) = if r == 0 && rows.len() > 1 {
+            let (cell, style) = if header {
                 ("CellHead", "P_Head")
             } else {
                 ("Cell", "Standard")
@@ -173,6 +215,9 @@ fn odt_table(rows: &[Vec<String>]) -> String {
             ));
         }
         out.push_str("</table:table-row>");
+        if header {
+            out.push_str("</table:table-header-rows>");
+        }
     }
     out.push_str("</table:table>");
     out

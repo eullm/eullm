@@ -6,7 +6,7 @@
 //! as `?`. Headings, paragraphs, lists, tables with borders, code on a grey
 //! ground, rules, and page numbers.
 
-use super::{Block, Look, inlines};
+use super::{Block, Look, column_shares, inlines};
 
 /// A colour as PDF's fill operator.
 fn fill(hex: &str) -> String {
@@ -333,7 +333,7 @@ impl Pages {
 /// A PDF of `blocks`.
 pub(super) fn pdf(blocks: &[Block], look: &Look) -> Vec<u8> {
     let mut pages = Pages::new();
-    for block in blocks {
+    for (b, block) in blocks.iter().enumerate() {
         match block {
             Block::Heading(level, text) => {
                 let size = match level {
@@ -345,7 +345,13 @@ pub(super) fn pdf(blocks: &[Block], look: &Look) -> Vec<u8> {
                 // page: a heading at the foot of a page, its text on the next,
                 // came out of a deck turned into a PDF (05-12-2026).
                 let lines = wrap(text, size, TEXT_W, true, false);
-                pages.need(size * 0.9 + lines.len() as f32 * size * 1.25 + 2.0 * 14.5);
+                // Of a table, its header and first row.
+                let heading = size * 0.9 + lines.len() as f32 * size * 1.25;
+                let under = match blocks.get(b + 1) {
+                    Some(Block::Table(rows)) => table_start(rows),
+                    _ => 2.0 * 14.5,
+                };
+                pages.need((heading + under).min(PAGE_H - 2.0 * MARGIN));
                 pages.y -= size * 0.6;
                 pages.page.push_str(&format!("{}\n", fill(&look.accent)));
                 for line in lines {
@@ -360,10 +366,14 @@ pub(super) fn pdf(blocks: &[Block], look: &Look) -> Vec<u8> {
                 }
                 pages.y -= 6.0;
             }
-            Block::List { ordered, items } => {
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
                 for (i, item) in items.iter().enumerate() {
                     let mark = if *ordered {
-                        format!("{}.", i + 1)
+                        format!("{}.", start + i)
                     } else {
                         "•".to_string()
                     };
@@ -446,54 +456,117 @@ pub(super) fn pdf(blocks: &[Block], look: &Look) -> Vec<u8> {
     document(pages.finish(), look.serif())
 }
 
-/// A table: equal columns, cells wrapped inside them, borders, the first
-/// row bold when there is more than one; a row that does not fit goes to the
-/// next page whole.
+/// The size of a table's text, its lines' height and the space around it.
+const CELL: (f32, f32, f32) = (10.0, 12.5, 4.0);
+
+/// A row's cells broken into lines in columns of these `shares`.
+fn wrap_row(row: &[String], shares: &[f32], bold: bool) -> Vec<Vec<Vec<Piece>>> {
+    let (size, _, pad) = CELL;
+    shares
+        .iter()
+        .enumerate()
+        .map(|(c, share)| {
+            let text = row.get(c).map(String::as_str).unwrap_or("");
+            wrap(text, size, share * TEXT_W - 2.0 * pad, bold, false)
+        })
+        .collect()
+}
+
+/// The lines of a wrapped row, and the height of a row of `lines`.
+fn row_lines(cells: &[Vec<Vec<Piece>>]) -> usize {
+    cells.iter().map(Vec::len).max().unwrap_or(1).max(1)
+}
+
+fn row_height(lines: usize) -> f32 {
+    let (_, leading, pad) = CELL;
+    lines as f32 * leading + 2.0 * pad
+}
+
+/// The height of a table's first two rows, the least of it that goes on one
+/// page.
+fn table_start(rows: &[Vec<String>]) -> f32 {
+    let shares = column_shares(rows);
+    rows.iter()
+        .take(2)
+        .enumerate()
+        .map(|(r, row)| row_height(row_lines(&wrap_row(row, &shares, r == 0 && rows.len() > 1))))
+        .sum()
+}
+
+/// A table: columns as wide as what they hold, cells wrapped inside them,
+/// borders, the first row bold when there is more than one and drawn again on
+/// every page the table goes on to. A row that does not fit goes to the next
+/// page whole; one longer than a page goes on over the next ones.
 fn table(pages: &mut Pages, rows: &[Vec<String>], look: &Look) {
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
-    let col_w = TEXT_W / columns as f32;
-    let (size, leading, pad) = (10.0, 12.5, 4.0);
-    for (r, row) in rows.iter().enumerate() {
-        let bold = r == 0 && rows.len() > 1;
-        let cells: Vec<Vec<Vec<Piece>>> = (0..columns)
-            .map(|c| {
-                wrap(
-                    row.get(c).map(String::as_str).unwrap_or(""),
-                    size,
-                    col_w - 2.0 * pad,
-                    bold,
-                    false,
-                )
-            })
-            .collect();
-        let lines = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
-        let height = lines as f32 * leading + 2.0 * pad;
-        pages.need(height);
-        let top = pages.y;
-        if bold {
-            pages.page.push_str(&format!(
-                "{} {MARGIN:.2} {:.2} {TEXT_W:.2} {height:.2} re f 0 g\n",
-                fill(&look.accent),
-                top - height
-            ));
-        }
-        for (c, cell) in cells.iter().enumerate() {
-            let x = MARGIN + c as f32 * col_w;
-            pages.page.push_str(&format!(
-                "0.6 G 0.5 w {x:.2} {:.2} {col_w:.2} {height:.2} re S 0 G\n",
-                top - height
-            ));
+    let shares = column_shares(rows);
+    let (size, leading, pad) = CELL;
+    let wrapped: Vec<Vec<Vec<Vec<Piece>>>> = rows
+        .iter()
+        .enumerate()
+        .map(|(r, row)| wrap_row(row, &shares, r == 0 && rows.len() > 1))
+        .collect();
+    // Lines `from..to` of a row's cells, at the top of what is left.
+    let draw =
+        |pages: &mut Pages, cells: &[Vec<Vec<Piece>>], from: usize, to: usize, bold: bool| {
+            let top = pages.y;
+            let height = row_height(to - from);
             if bold {
-                pages.page.push_str(&format!("{}\n", fill(&look.on_accent)));
+                pages.page.push_str(&format!(
+                    "{} {MARGIN:.2} {:.2} {TEXT_W:.2} {height:.2} re f 0 g\n",
+                    fill(&look.accent),
+                    top - height
+                ));
             }
-            for (k, line) in cell.iter().enumerate() {
-                pages.text(line, x + pad, top - pad - size - k as f32 * leading, size);
+            let mut x = MARGIN;
+            for (cell, share) in cells.iter().zip(&shares) {
+                let col_w = share * TEXT_W;
+                pages.page.push_str(&format!(
+                    "0.6 G 0.5 w {x:.2} {:.2} {col_w:.2} {height:.2} re S 0 G\n",
+                    top - height
+                ));
+                if bold {
+                    pages.page.push_str(&format!("{}\n", fill(&look.on_accent)));
+                }
+                for (k, line) in cell.iter().take(to).skip(from).enumerate() {
+                    pages.text(line, x + pad, top - pad - size - k as f32 * leading, size);
+                }
+                if bold {
+                    pages.page.push_str("0 g\n");
+                }
+                x += col_w;
             }
-            if bold {
-                pages.page.push_str("0 g\n");
+            pages.y = top - height;
+        };
+    let page_h = PAGE_H - 2.0 * MARGIN;
+    let header = (rows.len() > 1).then(|| &wrapped[0]);
+    // A header as tall as half a page is not worth repeating.
+    let header_h = header.map_or(0.0, |h| row_height(row_lines(h)));
+    let repeated = header.filter(|_| header_h < page_h / 2.0);
+    let room = page_h - repeated.map_or(0.0, |_| header_h);
+    let per_page = (((room - 2.0 * pad) / leading) as usize).max(1);
+    for (r, cells) in wrapped.iter().enumerate() {
+        let total = row_lines(cells);
+        let bold = r == 0 && header.is_some();
+        let mut from = 0;
+        while from < total {
+            let to = total.min(from + per_page);
+            // The header on the page of the row under it.
+            let under = if bold && to == total {
+                row_height(row_lines(&wrapped[1]).min(per_page))
+            } else {
+                0.0
+            };
+            let page = pages.done.len();
+            pages.need((row_height(to - from) + under).min(page_h));
+            if let Some(h) = repeated
+                && pages.done.len() > page
+                && !bold
+            {
+                draw(pages, h, 0, row_lines(h), true);
             }
+            draw(pages, cells, from, to, bold);
+            from = to;
         }
-        pages.y = top - height;
     }
     pages.y -= 8.0;
 }

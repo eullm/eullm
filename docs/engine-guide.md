@@ -249,6 +249,13 @@ any model, small ones included: no tool call is needed.
 | `.pptx` `.odp` | Markdown, a slide per `#` or `##` heading (or between `---` lines), its points as a list | the engine |
 | `.csv` `.txt` `.md` `.json` `.html` `.svg`, source code | The file itself | the browser |
 
+An answer that is already in the chat needs no model to become a file: *Export*
+under it saves it as `.docx`, `.odt`, `.pdf` or `.md`, word for word, without its
+reasoning. A formula goes into the file as the model wrote it (LaTeX).
+
+In a document's tables each column is as wide as its text needs, the header is
+repeated on every page, and a row stays on one page unless it is very long.
+
 In an Excel file numbers are written as numbers (`1200,50` and `1200.50`
 alike), values with leading zeros stay text (codes, postcodes), the first
 row is bold and frozen, and each column is as wide as its text. The Office
