@@ -13,7 +13,7 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
-## Unreleased
+## 0.10.80 — 2026-12-31
 
 ### Changed
 - **`--mtp` with a MoE model that does not fit in VRAM needs no other option.** The expert cache now comes on by itself with `--mtp` too, by the rule it follows without it; until now `--mtp` turned it off unless `--moe-cache auto` was given. The head's experts, for a head in the model's own GGUF, stay on the GPU instead of going to RAM with the others, where the CPU computed them at every draft. The cache is then sized by measuring the VRAM left beside the model and the head, as it is without drafts, instead of staying at the first estimate. On an RTX 5070 Ti at `--ctx-size 32768`, Qwen4-35B-A3B UD-Q4_K_M with `--mtp 2` goes from 142 to 156 tokens/s on a text and from 146 to 168 on Python, without the separate head file it needed for the first figures; it writes about 130 without drafts. `--moe-cache off`, a size in MiB, `--cpu-moe` and `--n-cpu-moe` still decide where they are given. Without `--mtp` nothing changes.
