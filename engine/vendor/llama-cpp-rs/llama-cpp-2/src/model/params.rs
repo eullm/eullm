@@ -614,6 +614,34 @@ impl LlamaModelParams {
         self
     }
 
+    /// EuLLM: sets `lazy_mode` to off (`true`) or back to llama.cpp's default
+    /// (`false`). By default the tables an architecture marks for it (the
+    /// per-layer input embeddings) are left in the file when larger than 4
+    /// GiB, whatever `use_mmap` says, and their rows read as tokens need them;
+    /// off, they are loaded like every other tensor.
+    /// ```
+    /// # use llama_cpp_2::model::params::LlamaModelParams;
+    /// let params = LlamaModelParams::default();
+    /// assert!(!params.loads_whole_tables());
+    /// assert!(params.with_whole_tables(true).loads_whole_tables());
+    /// ```
+    #[must_use]
+    pub fn with_whole_tables(mut self, whole: bool) -> Self {
+        self.params.lazy_mode = if whole {
+            llama_cpp_sys_2::LLAMA_LAZY_MODE_OFF
+        } else {
+            llama_cpp_sys_2::LLAMA_LAZY_MODE_AUTO
+        };
+        self
+    }
+
+    /// EuLLM: whether every table is loaded whole (see
+    /// [`Self::with_whole_tables`]).
+    #[must_use]
+    pub fn loads_whole_tables(&self) -> bool {
+        self.params.lazy_mode == llama_cpp_sys_2::LLAMA_LAZY_MODE_OFF
+    }
+
     /// sets `use_mlock`
     #[must_use]
     pub fn with_use_mlock(mut self, use_mlock: bool) -> Self {

@@ -697,6 +697,9 @@ pub struct MoeLayout {
     /// prefetch has to hold (see [`prefetch_slot_bytes`]). `0` for a dense
     /// model.
     pub largest_expert_tensor_bytes: u64,
+    /// The per-layer input embedding ([`is_host_only_tensor_name`]), a table
+    /// no GPU holds: in none of the figures above. `0` for most models.
+    pub host_table_bytes: u64,
 }
 
 impl MoeLayout {
@@ -824,6 +827,7 @@ pub fn parse_gguf_moe_layout(data: &[u8], file_size: u64, n_layers: u32) -> Opti
             non_expert_bytes_per_layer: vec![0u64; n_layers as usize],
             expert_bytes_per_layer: vec![0u64; n_layers as usize],
             largest_expert_tensor_bytes: 0,
+            host_table_bytes: 0,
         });
     }
 
@@ -834,6 +838,7 @@ pub fn parse_gguf_moe_layout(data: &[u8], file_size: u64, n_layers: u32) -> Opti
     let mut non_expert_bytes_per_layer = vec![0u64; n_layers as usize];
     let mut expert_bytes_per_layer = vec![0u64; n_layers as usize];
     let mut largest_expert_tensor_bytes: u64 = 0;
+    let mut host_table_bytes: u64 = 0;
 
     for (idx, (name, offset)) in tensors.iter().enumerate() {
         let size = match tensors.get(idx + 1) {
@@ -850,7 +855,7 @@ pub fn parse_gguf_moe_layout(data: &[u8], file_size: u64, n_layers: u32) -> Opti
             // them a row at a time, whatever is offloaded; Qwen3.8-Flash-Next
             // carries a 28.8 GB one per layer (`per_layer_token_embd`), which
             // counted as VRAM left no room for the expert cache at all.
-            _ if is_host_only_tensor_name(name) => {}
+            _ if is_host_only_tensor_name(name) => host_table_bytes += size,
             (false, Some(layer)) if (layer as usize) < non_expert_bytes_per_layer.len() => {
                 non_expert_bytes_per_layer[layer as usize] += size;
                 non_expert_bytes += size;
@@ -864,6 +869,7 @@ pub fn parse_gguf_moe_layout(data: &[u8], file_size: u64, n_layers: u32) -> Opti
         non_expert_bytes_per_layer,
         expert_bytes_per_layer,
         largest_expert_tensor_bytes,
+        host_table_bytes,
     })
 }
 
@@ -962,6 +968,7 @@ pub fn read_model_moe_layout(path: &Path, n_layers: u32) -> Option<MoeLayout> {
             None => layout,
             Some(mut t) => {
                 t.non_expert_bytes += layout.non_expert_bytes;
+                t.host_table_bytes += layout.host_table_bytes;
                 for (sum, part_bytes) in t
                     .non_expert_bytes_per_layer
                     .iter_mut()
@@ -2607,6 +2614,128 @@ pub fn plan_read_into_memory(
             .to_string(),
     };
     (false, Some(why))
+}
+
+/// A model's lookup table (`MoeLayout::host_table_bytes`) larger than this is
+/// left in the file by llama.cpp unless told otherwise, however the rest is
+/// loaded (`llama_model_loader::lazy_read::add`).
+const TABLE_LEFT_IN_FILE_BYTES: u64 = 4 << 30;
+
+/// Where a load leaves the model's layers and experts, for
+/// [`plan_table_in_ram`].
+#[derive(Debug, Clone, Copy)]
+pub struct Placement {
+    /// Every layer goes to a GPU; the experts below may still stay in RAM.
+    pub layers_on_gpu: bool,
+    /// `--cpu-moe`: every expert in RAM.
+    pub cpu_moe: bool,
+    /// `--n-cpu-moe`: the experts of the first layers in RAM.
+    pub n_cpu_moe: u32,
+}
+
+/// Whether the model's lookup table is loaded into memory whole, and with it
+/// the rest of the model that stays in RAM (`--no-mmap`), and the line that
+/// says so, or that says it stays in the file.
+///
+/// Every token reads rows scattered over the table. Left in the file, as
+/// llama.cpp does above 4 GiB even without mmap, each one not in the page
+/// cache is a seek: Qwen4-35B-A3B UD-Q4_K_M (10.73 GiB of table, 16 rows a
+/// token) wrote 4 to 11 tokens/s from a USB hard disk, 66 KB read per token,
+/// CPU and GPU idle, also after the file had been read through once
+/// (31-12-2026).
+///
+/// Done only where the RAM free now is known (Linux, outside a cgroup limit)
+/// and holds the table together with everything else the load keeps in RAM,
+/// with [`free_ram_to_keep`] to spare; `--mmap` leaves the table in the file.
+/// Unlike [`pin_fits_in_ram`] the size of the RAM alone is not enough: a
+/// table left in the file still works, and a load that runs out does not.
+pub fn plan_table_in_ram(
+    layout: &MoeLayout,
+    model_bytes: u64,
+    placement: Placement,
+    keep_mapped: bool,
+    ram: Ram,
+) -> (bool, Option<String>) {
+    let table = layout.host_table_bytes;
+    if keep_mapped || table <= TABLE_LEFT_IN_FILE_BYTES {
+        return (false, None);
+    }
+    let in_ram = if placement.layers_on_gpu {
+        let layers = if placement.cpu_moe {
+            usize::MAX
+        } else {
+            placement.n_cpu_moe as usize
+        };
+        let experts: u64 = layout.expert_bytes_per_layer.iter().take(layers).sum();
+        table.saturating_add(experts)
+    } else {
+        // Some layers in RAM too, or all: no more than the whole model.
+        model_bytes
+    };
+    let stays = format!(
+        "the model's lookup table ({}) stays in its file, and every token reads rows scattered \
+         over it: fine from an SSD, many times slower from a hard disk",
+        gib(table)
+    );
+    let Some(free) = ram.available else {
+        return (false, Some(stays));
+    };
+    let need = in_ram.saturating_add(free_ram_to_keep(free));
+    if need <= free {
+        return (
+            true,
+            Some(format!(
+                "reading the model's lookup table ({}) into memory too: every token reads rows \
+                 scattered over it, which a hard disk is slow at (--mmap leaves it in its file)",
+                gib(table)
+            )),
+        );
+    }
+    let advice = if ram.total.is_some_and(|total| need < total) {
+        format!(
+            ". It is read into memory with {} more of RAM free",
+            gib(need - free)
+        )
+    } else {
+        String::new()
+    };
+    (false, Some(format!("{stays}{advice}")))
+}
+
+/// Whether llama.cpp may leave this architecture's lookup table in the file:
+/// all that have one (`TENSOR_READ_LAZY` in `src/models/`) but Gemma 3n,
+/// which loads it with the rest.
+fn table_may_stay_in_file(architecture: Option<&str>) -> bool {
+    architecture != Some("gemma3n")
+}
+
+/// [`plan_table_in_ram`] for the model at `path`, given the `--gpu-layers`
+/// it is loaded with. An unreadable header changes nothing.
+pub fn run_table_in_ram(
+    path: &Path,
+    gpu_layers: i32,
+    cpu_moe: bool,
+    n_cpu_moe: u32,
+    keep_mapped: bool,
+    ram: Ram,
+) -> (bool, Option<String>) {
+    let Some(info) = read_gguf_info(path) else {
+        return (false, None);
+    };
+    if !table_may_stay_in_file(info.architecture.as_deref()) {
+        return (false, None);
+    }
+    let Some(layout) = read_model_moe_layout(path, info.n_layers) else {
+        return (false, None);
+    };
+    let layers_on_gpu = vram_bytes().is_some_and(|(_, total)| total > 0)
+        && every_layer_on_gpu(gpu_layers, Some(info.n_layers), false, 0, 0);
+    let placement = Placement {
+        layers_on_gpu,
+        cpu_moe,
+        n_cpu_moe,
+    };
+    plan_table_in_ram(&layout, model_file_bytes(path), placement, keep_mapped, ram)
 }
 
 /// Whether every layer of the model, and every expert, goes to the GPUs:
@@ -5580,6 +5709,143 @@ mod plan_offload_tests {
         assert!(why.unwrap().contains("not known"));
     }
 
+    /// Qwen4-35B-A3B UD-Q4_K_M on the reference PC (31-12-2026): 19.28 GiB of
+    /// experts in RAM beside a table of 10.73 GiB, in files of 32.8 GiB.
+    fn with_a_table(table: u64) -> MoeLayout {
+        let mut experts = vec![480 * MIB; 41];
+        experts[0] = 19 * GIB + 288 * MIB - 40 * 480 * MIB;
+        MoeLayout {
+            non_expert_bytes: 2 * GIB + 500 * MIB,
+            expert_bytes_per_layer: experts,
+            host_table_bytes: table,
+            ..Default::default()
+        }
+    }
+
+    const MODEL: u64 = 32 * GIB + 800 * MIB;
+    const TABLE: u64 = 10 * GIB + 748 * MIB;
+
+    fn free_of(available: u64, total: u64) -> Ram {
+        Ram {
+            available: Some(available),
+            ..ram_of(total)
+        }
+    }
+
+    const CACHED: Placement = Placement {
+        layers_on_gpu: true,
+        cpu_moe: true,
+        n_cpu_moe: 0,
+    };
+
+    #[test]
+    fn a_lookup_table_is_read_into_memory_when_the_free_ram_holds_it_and_the_experts() {
+        let plan = |free| {
+            plan_table_in_ram(
+                &with_a_table(TABLE),
+                MODEL,
+                CACHED,
+                false,
+                free_of(free, 60 * GIB),
+            )
+        };
+        let (read, why) = plan(52 * GIB);
+        assert!(read);
+        let why = why.unwrap();
+        assert!(why.contains("10.73 GiB") && why.contains("--mmap"), "{why}");
+        // The experts and the table, and 4 GiB to spare: not a byte less.
+        let need = 19 * GIB + 288 * MIB + TABLE + 4 * GIB;
+        assert!(plan(need).0);
+        let (read, why) = plan(need - 2 * GIB);
+        assert!(!read);
+        let why = why.unwrap();
+        assert!(why.contains("stays in its file"), "{why}");
+        assert!(why.contains("2.00 GiB more"), "{why}");
+    }
+
+    /// Nothing changes for a model with no such table or a small one, with
+    /// `--mmap`, or where the free RAM is not known; there it says so.
+    #[test]
+    fn a_lookup_table_stays_in_its_file_where_the_rule_does_not_reach() {
+        let plan = |table, keep_mapped, ram| {
+            plan_table_in_ram(&with_a_table(table), MODEL, CACHED, keep_mapped, ram)
+        };
+        let plenty = free_of(480 * GIB, 512 * GIB);
+        assert_eq!(plan(0, false, plenty), (false, None));
+        assert_eq!(plan(4 * GIB, false, plenty), (false, None));
+        assert!(plan(4 * GIB + 1, false, plenty).0);
+        assert_eq!(plan(TABLE, true, plenty), (false, None));
+        let (read, why) = plan(TABLE, false, ram_of(512 * GIB));
+        assert!(!read);
+        assert!(why.unwrap().contains("stays in its file"));
+        // More than the machine has: nothing to free is asked for.
+        let (read, why) = plan(TABLE, false, free_of(28 * GIB, 32 * GIB));
+        assert!(!read);
+        assert!(!why.unwrap().contains("more of RAM"));
+    }
+
+    /// The architectures whose table llama.cpp marks, read from its sources so
+    /// that a new version that changes them is noticed here.
+    #[test]
+    fn only_gemma_3n_loads_its_lookup_table_whole_by_itself() {
+        let models = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("vendor/llama-cpp-rs/llama-cpp-sys-2/llama.cpp/src/models");
+        let Ok(files) = std::fs::read_dir(&models) else {
+            return; // the submodule is not checked out
+        };
+        let mut unmarked = Vec::new();
+        for file in files.filter_map(Result::ok) {
+            let source = std::fs::read_to_string(file.path()).unwrap_or_default();
+            if source.contains("per_layer_tok_embd   = create_tensor(")
+                || source.contains("per_layer_tok_embd = create_tensor(")
+            {
+                if !source.contains("TENSOR_READ_LAZY") {
+                    unmarked.push(file.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        assert_eq!(unmarked, ["gemma3n.cpp"]);
+        assert!(!table_may_stay_in_file(Some("gemma3n")));
+        assert!(table_may_stay_in_file(Some("qwen4exp")));
+        assert!(table_may_stay_in_file(None));
+    }
+
+    /// Only what stays in RAM counts: the table alone with every expert on
+    /// the GPU, the experts of the first layers with `--n-cpu-moe`, the whole
+    /// model when layers stay on the CPU.
+    #[test]
+    fn a_lookup_tables_room_counts_what_else_the_load_keeps_in_ram() {
+        let fits = |placement, free| {
+            plan_table_in_ram(
+                &with_a_table(TABLE),
+                MODEL,
+                placement,
+                false,
+                free_of(free, 60 * GIB),
+            )
+            .0
+        };
+        let on_gpu = Placement {
+            cpu_moe: false,
+            ..CACHED
+        };
+        assert!(fits(on_gpu, TABLE + 4 * GIB));
+        assert!(!fits(on_gpu, TABLE + 4 * GIB - 1));
+        let some = Placement {
+            n_cpu_moe: 11,
+            ..on_gpu
+        };
+        let first = 19 * GIB + 288 * MIB - 30 * 480 * MIB;
+        assert!(fits(some, TABLE + first + 4 * GIB));
+        assert!(!fits(some, TABLE + first + 4 * GIB - 1));
+        let on_cpu = Placement {
+            layers_on_gpu: false,
+            ..on_gpu
+        };
+        assert!(fits(on_cpu, MODEL + 4 * GIB));
+        assert!(!fits(on_cpu, MODEL + 4 * GIB - 1));
+    }
+
     /// A model that goes to the GPUs whole is read in when its files are more
     /// than half the memory (LUMI-G's 480B: 270 GiB of a 480 GiB job), and
     /// on a local disk stays mapped below (the 235B's 132 GiB), when part of
@@ -6448,6 +6714,7 @@ mod moe_layout_tests {
         let layout = parse_gguf_moe_layout(&bytes, size, 1).expect("parses");
         assert_eq!(layout.non_expert_bytes, 1000 + 100);
         assert_eq!(layout.expert_bytes_per_layer, vec![3000]);
+        assert!(layout.host_table_bytes >= 90000);
     }
 
     #[test]
@@ -7040,6 +7307,7 @@ mod balanced_split_tests {
             non_expert_bytes_per_layer: vec![GB / 2; 40],
             expert_bytes_per_layer: vec![3 * GB; 40],
             largest_expert_tensor_bytes: GB,
+            host_table_bytes: 0,
         }
     }
 

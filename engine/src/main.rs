@@ -583,7 +583,8 @@ struct RuntimeOpts {
     /// a network file system (Lustre, NFS, GPFS...), which is otherwise read
     /// in: mapped, such a model did not load in an hour on LUMI-G, read in it
     /// loaded in 3 to 4 minutes; servers mapping one smaller model from
-    /// Lustre at once took up to half an hour.
+    /// Lustre at once took up to half an hour. Also leaves in the file a
+    /// lookup table above 4 GiB (Qwen4) that the free RAM could hold.
     #[arg(long, conflicts_with = "no_mmap", help_heading = HELP_GPU)]
     mmap: bool,
 
@@ -3944,6 +3945,21 @@ async fn cmd_run(
             }
         }
 
+        // A lookup table llama.cpp would leave in the file, read in where the
+        // free RAM holds it (`fit::plan_table_in_ram`).
+        let (table_in_ram, why) = fit::run_table_in_ram(
+            &gguf_path,
+            gpu_layers,
+            cpu_moe,
+            n_cpu_moe,
+            mmap,
+            fit::Ram::now(),
+        );
+        if let Some(why) = why {
+            println!("[EULLM] {why}.");
+        }
+        no_mmap |= table_in_ram;
+
         // The prefetch's slots, where experts are kept in RAM and pinned, on
         // the one CUDA or ROCm GPU it runs on.
         moe_prefetch_slots =
@@ -3981,6 +3997,7 @@ async fn cmd_run(
             moe_cache_grow,
             vram_reserve,
             no_mmap,
+            table_in_ram,
             moe_prefetch_slots,
             load_threads,
             kv_unified,

@@ -13,6 +13,11 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
+## Unreleased
+
+### Fixed
+- **Qwen4 no longer waits for the disk at every token.** Qwen4-35B-A3B has a lookup table of 10.73 GiB, and llama.cpp leaves a table above 4 GiB in the model file even when the rest is read into memory: each token read 16 rows scattered over it, and from a USB hard disk a PC with an RTX 5070 Ti wrote 4 to 11 tokens/s with the CPU and the GPU idle. The table is now read into memory with the rest when the free RAM holds it, together with the experts kept there and at least 4 GiB to spare (Linux, outside a cgroup memory limit). The load takes longer by the time it takes to read the table. Where it does not fit it stays in the file as before, and a line at the start says so. `--mmap` leaves it in the file. The other models whose table llama.cpp leaves in the file follow the same rule (Gemma 4, DeepSeek 4.1 and Hy V4 Flash, when it is above 4 GiB); nothing changes for the rest.
+
 ## 0.10.71 — 2026-12-25
 
 ### Fixed

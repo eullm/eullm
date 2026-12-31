@@ -895,6 +895,13 @@ gets an expert cache:
   at least 4 GiB (Linux, outside a cgroup memory limit). `--mmap` keeps the
   file mapped. Where the RAM's size is not known (Windows), the file stays
   mapped; `--no-mmap` reads it in anyway.
+- reads the model's lookup table into memory too, with or without an expert
+  cache, where the model has one above 4 GiB (Qwen4, some Gemma 4) and the
+  free RAM holds it with the experts and the same margin. llama.cpp leaves
+  such a table in the file even with `--no-mmap` and reads its rows as the
+  tokens need them, which is fine from an SSD: Qwen4-35B-A3B (10.73 GiB, 16
+  rows a token) wrote 4 to 11 tokens/s from a USB hard disk. A line at the
+  start says which of the two it did; `--mmap` leaves the table in the file.
 
   It matters most when the experts nearly fill the RAM: Mistral 5 Nano (46.22
   GiB of experts, 60.7 GiB of RAM, an RTX 5070 Ti, the file on a hard disk)

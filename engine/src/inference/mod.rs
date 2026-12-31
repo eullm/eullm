@@ -675,6 +675,7 @@ pub(crate) fn with_text_model_params<R>(
     } else {
         model_params
     };
+    let model_params = model_params.with_whole_tables(config.table_in_ram);
     // The first GPU alone (`InferenceConfig::first_gpu_only`).
     let model_params = if config.first_gpu_only {
         let first = crate::fit::first_gpu_registry_index()
@@ -932,6 +933,10 @@ pub struct InferenceConfig {
     /// the file is not mapped ("avoid using a host buffer when using mmap",
     /// `llama-model-loader.cpp`).
     pub no_mmap: bool,
+    /// The model's lookup table is loaded whole rather than left in its file,
+    /// where llama.cpp leaves one above 4 GiB (`fit::plan_table_in_ram`, which
+    /// sets `no_mmap` with it).
+    pub table_in_ram: bool,
     /// Slots of VRAM the experts in RAM of a long prompt are copied into
     /// ahead of their layer (0 = none): `--moe-prefetch` where the load keeps
     /// experts in RAM and pinned, never the flag itself (see
@@ -989,6 +994,7 @@ impl Default for InferenceConfig {
             moe_cache_grow: None,
             vram_reserve: crate::fit::DEFAULT_VRAM_RESERVE_BYTES,
             no_mmap: false,
+            table_in_ram: false,
             moe_prefetch_slots: 0,
             load_threads: crate::readahead::LoadThreads::default(),
             kv_unified: false,
@@ -2343,6 +2349,7 @@ impl InferenceEngine {
         } else {
             model_params
         };
+        let model_params = model_params.with_whole_tables(config.table_in_ram);
         // `--split-mode`, `--tensor-split`: llama.cpp's defaults unless given.
         if !config.gpu_split.is_default() {
             tracing::info!("Split across the GPUs: {}", config.gpu_split.describe());

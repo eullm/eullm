@@ -803,6 +803,22 @@ impl AppState {
                     load_no_mmap = true;
                 }
             }
+            // A lookup table llama.cpp would leave in the file, read in where
+            // the free RAM holds it (`fit::plan_table_in_ram`).
+            let (table_in_ram, why) = crate::fit::run_table_in_ram(
+                &gguf_path,
+                gpu_layers,
+                cpu_moe,
+                n_cpu_moe,
+                self.mmap,
+                crate::fit::Ram::now(),
+            );
+            match why {
+                Some(why) if table_in_ram => tracing::info!("{why}"),
+                Some(why) => tracing::warn!("{why}"),
+                None => {}
+            }
+            load_no_mmap |= table_in_ram;
             // An expert cache beside a GPU of another backend: the first GPU
             // alone (`fit::moe_cache_on_first_gpu_alone`).
             let first_gpu_only = moe_cache_bytes > 0
@@ -854,6 +870,7 @@ impl AppState {
                 moe_cache_grow,
                 vram_reserve: self.vram_reserve,
                 no_mmap: load_no_mmap,
+                table_in_ram,
                 moe_prefetch_slots,
                 load_threads: self.load_threads,
                 kv_unified: self.kv_unified,
