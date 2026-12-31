@@ -827,13 +827,16 @@ tokens per second, one answer each:
 
 | Setting | A text about fractals | A Python function |
 | --- | ---: | ---: |
-| no drafts | 127.6 | — |
-| `--mtp 2`, the head's experts in RAM | 129.7 | 140.2 |
-| `--mtp 2`, the head on the GPU (its Q8_0 file) | 144.1 | 151.2 |
+| no drafts | 127.6, 133.2 | — |
+| `--mtp 2` until 0.10.71: the head's experts in RAM | 129.7 | 140.2 |
+| the same, the head on the GPU from its Q8_0 file | 144.1 | 151.2 |
 | the same, `--ctx-size 32768` | 142.2 | 145.6 |
+| `--mtp 2 --ctx-size 32768` now | 156.0 | 167.9 |
 
-These are from before the cache was measured beside the head: it was 7 GiB, as
-first estimated, at 4,096 tokens.
+The drafts kept are the same, 50% on the text and 72% on the code: what
+changed is the time of a step. With that last setting a document of 17,179
+tokens was read at 3,066 tokens/s and summarized at 169.4, and an answer of
+13,494 tokens, up to the end of the context, was written at 173.3.
 
 How much drafts add to the cache depends on how many are kept. In the first
 measure on Qwen3.8-Flash-Next (IQ2_XS) they made it slower, not faster: the
