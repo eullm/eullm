@@ -1189,6 +1189,15 @@ row, drafts kept in brackets:
 Each check still reads the experts of every token it checks, which is why the
 gain is a fraction of a dense model's.
 
+**A DFlash2 draft model (experimental).** `--mtp-model` also takes a GGUF of
+architecture `dflash`, made for the model it drafts for. It proposes the whole
+block in one pass (up to 7 tokens with a block of 8) where a head makes one
+pass per token, so longer drafts cost only the check: try `--mtp 3`, `5` and
+`7`. It is used only when named. For Qwen4-35B-A3B the file must say
+`dflash.target_feature_tap = attn_input`: llama.cpp reads that key since 16
+December 2026, and a file converted earlier loads without a warning and has
+few drafts kept.
+
 A head is trained to guess one token ahead; the drafts after the first are
 its guesses on its own guesses, kept less and less often, and each costs a
 pass of the head and a position in the check. `--mtp-p-min P` stops drafting

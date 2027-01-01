@@ -466,7 +466,14 @@ extern "C" struct llama_rs_mtp_speculative * llama_rs_mtp_speculative_init(
 
     try {
         auto wrapper = std::make_unique<llama_rs_mtp_speculative>();
-        wrapper->params.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
+        // EuLLM: a DFlash draft model goes through the same calls. draft-dflash runs DFlash2,
+        // DSpark and LiliCorr too, each with the driver of its head.
+        char arch[32] = {};
+        const bool dflash = llama_model_meta_val_str(
+            llama_get_model(ctx_dft), "general.architecture", arch, sizeof(arch)) >= 0 &&
+            std::strcmp(arch, "dflash") == 0;
+        wrapper->params.types = {
+            dflash ? COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH : COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
         wrapper->params.draft.ctx_tgt = ctx_tgt;
         wrapper->params.draft.ctx_dft = ctx_dft;
         wrapper->params.draft.n_max = n_max;

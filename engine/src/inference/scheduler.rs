@@ -1366,6 +1366,23 @@ impl MtpState<'_> {
     }
 }
 
+/// Whether `head` is a DFlash draft model, which drafts a block of tokens in
+/// one pass, and not an MTP head.
+fn is_dflash(head: &LlamaModel) -> bool {
+    head.meta_val_str("general.architecture")
+        .is_ok_and(|arch| arch == "dflash")
+}
+
+/// Outputs of a DFlash draft context: the block it was trained to draft, and
+/// the token before it.
+fn dflash_outputs(head: &LlamaModel) -> u32 {
+    head.meta_val_str("dflash.block_size")
+        .ok()
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(16)
+        + 1
+}
+
 /// The MTP head's context on `head`, beside the `target` context.
 fn mtp_context<'m>(
     head: &'m LlamaModel,
@@ -1375,13 +1392,18 @@ fn mtp_context<'m>(
     target: &LlamaContext<'_>,
     n_max: u32,
 ) -> Result<LlamaContext<'m>, String> {
+    let (kind, n_outputs) = if is_dflash(head) {
+        (LlamaContextType::Default, dflash_outputs(head))
+    } else {
+        (LlamaContextType::Mtp, n_max + 1)
+    };
     let params = super::build_ctx_params(config, ctx_size)
-        .with_context_type(LlamaContextType::Mtp)
+        .with_context_type(kind)
         .with_moe_cache_size(0)
         .with_moe_prefetch_slots(0)
         .with_n_rs_seq(0)
         .with_n_seq_max(1)
-        .with_n_outputs_max(n_max + 1);
+        .with_n_outputs_max(n_outputs);
     head.new_context_with_ctx_other(backend, params, target)
         .map_err(|e| format!("could not create the MTP draft context: {e}"))
 }
@@ -2277,6 +2299,7 @@ fn run_scheduler_loop(
     };
     // A head in a file of its own that failed to load leaves nothing to draft with.
     let mtp_layers = match (config.mtp_model.is_some(), draft_model.as_ref()) {
+        (true, Some(m)) if is_dflash(m) => 1,
         (true, Some(m)) => m.n_layer_nextn(),
         (true, None) => 0,
         (false, _) => model.n_layer_nextn(),
