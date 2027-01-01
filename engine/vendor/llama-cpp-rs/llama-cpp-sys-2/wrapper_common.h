@@ -114,6 +114,13 @@ llama_rs_status llama_rs_mtp_speculative_draft(
     size_t out_tokens_capacity,
     size_t * out_tokens_count);
 
+// EuLLM: how sure the drafter is of each token of the last draft, from 0 to 1. Returns how many
+// were written, 0 for a drafter that does not say (only DFlash2 does).
+size_t llama_rs_mtp_speculative_sure(
+    const struct llama_rs_mtp_speculative * spec,
+    float * out,
+    size_t out_capacity);
+
 llama_rs_status llama_rs_mtp_speculative_accept(
     struct llama_rs_mtp_speculative * spec,
     uint16_t n_accepted);

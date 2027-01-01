@@ -99,7 +99,7 @@ QUESTIONS = {
     ],
 }
 # The fields of a step in the server's log (`mtp_step` in the scheduler).
-STEP = "asked,checked,kept,us_drafted,us_sent,us_picked,us_step,hits,misses,bytes"
+STEP = "asked,checked,kept,us_drafted,us_sent,us_picked,us_step,hits,misses,bytes,sure"
 
 
 def call(url, body=None, timeout=900):

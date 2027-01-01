@@ -2126,10 +2126,11 @@ fn mtp_step(
     // Every step, for `bench/draft_compare.py --steps`: drafts asked for,
     // checked and kept; microseconds until the drafts were there, the check
     // was sent, its picks were read, and the step was over; experts found in
-    // the cache and copied to it, and bytes copied.
+    // the cache and copied to it, bytes copied, and how sure the draft model
+    // was of each draft, where it says.
     tracing::trace!(
         target: "eullm_engine::draft_steps",
-        "step,{asked},{},{kept},{},{},{},{},{},{},{}",
+        "step,{asked},{},{kept},{},{},{},{},{},{},{},{}",
         drafts.len(),
         drafted_in.as_micros(),
         sent_in.as_micros(),
@@ -2138,6 +2139,13 @@ fn mtp_step(
         read.0,
         read.1,
         read.2,
+        mtp.drafter
+            .sure()
+            .iter()
+            .take(drafts.len())
+            .map(|sure| format!("{sure:.3}"))
+            .collect::<Vec<_>>()
+            .join("/"),
     );
 
     // Timed before the text goes out: that costs the same whatever the drafts.

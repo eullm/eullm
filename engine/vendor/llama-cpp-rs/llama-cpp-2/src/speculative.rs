@@ -336,6 +336,22 @@ impl MtpDrafter {
         Ok(raw_out.into_iter().map(LlamaToken).collect())
     }
 
+    /// How sure the drafter is of each token of the last draft, from 0 to 1.
+    /// Empty for one that does not say: only a `DFlash2` draft model does.
+    #[must_use]
+    pub fn sure(&self) -> Vec<f32> {
+        let mut sure = vec![0.0; self.n_max];
+        let written = unsafe {
+            llama_cpp_sys_2::llama_rs_mtp_speculative_sure(
+                self.raw.as_ptr(),
+                sure.as_mut_ptr(),
+                sure.len(),
+            )
+        };
+        sure.truncate(written);
+        sure
+    }
+
     /// Settle the last non-empty draft: how many of its tokens, from the
     /// first, the target agreed with.
     ///

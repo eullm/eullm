@@ -432,6 +432,7 @@ struct llama_rs_mtp_speculative {
     common_batch batch_in;
     std::vector<llama_token> prompt;
     std::vector<llama_token> draft;
+    std::vector<float> sure; // EuLLM: how sure the drafter is of each token of draft
     size_t last_draft_len = 0;
     bool draft_pending = false;
 };
@@ -575,6 +576,7 @@ extern "C" llama_rs_status llama_rs_mtp_speculative_draft(
         }
         llama_rs_assign_tokens(spec->prompt, prompt_tokens, prompt_tokens_count);
         spec->draft.clear();
+        spec->sure.clear();
         spec->last_draft_len = 0;
 
         auto & params = common_speculative_get_draft_params(spec->spec, LLAMA_RS_MTP_SEQ_ID);
@@ -587,6 +589,7 @@ extern "C" llama_rs_status llama_rs_mtp_speculative_draft(
             &spec->prompt,
             &spec->draft,
         };
+        params.result_p = &spec->sure;
 
         common_speculative_draft(spec->spec);
 
@@ -606,6 +609,18 @@ extern "C" llama_rs_status llama_rs_mtp_speculative_draft(
     } catch (...) {
         return LLAMA_RS_STATUS_EXCEPTION;
     }
+}
+
+extern "C" size_t llama_rs_mtp_speculative_sure(
+    const struct llama_rs_mtp_speculative * spec,
+    float * out,
+    size_t out_capacity) {
+    if (!spec || !out) {
+        return 0;
+    }
+    const size_t n = std::min({ spec->sure.size(), spec->draft.size(), out_capacity });
+    std::copy_n(spec->sure.begin(), n, out);
+    return n;
 }
 
 extern "C" llama_rs_status llama_rs_mtp_speculative_accept(
