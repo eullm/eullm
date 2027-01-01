@@ -60,6 +60,8 @@ it reads, so the slots no longer keep track of a copy reused by a later
 split, and the scheduler's reallocation (ggml_backend_sched_on_realloc) is
 where the slots learn that they have to be placed again.
 
+Regenerated on b13876: next to upstream's new moe_cache_host_size, nothing else changed.
+
 diff --git a/ggml/include/ggml-backend-prefetch.h b/ggml/include/ggml-backend-prefetch.h
 new file mode 100644
 index 000000000..73a0b3eea
@@ -539,19 +541,19 @@ index 2e7e0ed7f..57379b6fb 100644
      GGML_ASSERT(sched);
      return sched->n_splits;
 diff --git a/include/llama.h b/include/llama.h
-index ad6da2f12..17618a692 100644
+index 8b2afec88..a085da652 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -409,6 +409,7 @@ extern "C" {
- 
+@@ -411,6 +411,7 @@ extern "C" {
          size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
          float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
+         size_t moe_cache_host_size; // host RAM tier in bytes between the device cache and the model files, 0 = disabled [EXPERIMENTAL]
 +        uint32_t moe_prefetch_slots; // VRAM slots the experts in pinned host memory of a long prompt are copied into ahead of their layer, 0 = disabled, else 2 to 8 [EXPERIMENTAL, EuLLM]
  
          // directory for a file that holds the K/V of the sparse attention layers, mapped to host memory, nullptr = off
          // Linux and macOS only [EXPERIMENTAL]
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 193b88631..8c849f30e 100644
+index e97f7509d..1d96e8223 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,6 +1,7 @@
@@ -562,15 +564,15 @@ index 193b88631..8c849f30e 100644
  #include "llama-arch.h"
  #include "llama-graph.h"
  #include "llama-impl.h"
-@@ -414,6 +415,7 @@ llama_context::llama_context(
- 
+@@ -429,6 +430,7 @@ llama_context::llama_context(
      cparams.moe_cache_size      = params.moe_cache_size;
      cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+     cparams.moe_cache_host_size = params.moe_cache_host_size;
 +    cparams.moe_prefetch_slots  = params.moe_prefetch_slots;
  
      if (params.kv_offload_dir != nullptr && params.kv_offload_dir[0] != '\0') {
  #if !defined(__linux__) && !defined(__APPLE__)
-@@ -902,6 +904,10 @@ void llama_context::sched_new(const sched_params & params) {
+@@ -1071,6 +1073,10 @@ void llama_context::sched_new(const sched_params & params) {
  
      ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
      ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
@@ -581,22 +583,22 @@ index 193b88631..8c849f30e 100644
  
      if (parent != nullptr) {
          sched_child = true;
-@@ -4945,6 +4951,7 @@ llama_context_params llama_context_default_params() {
-         /*.type_v                      =*/ GGML_TYPE_F16,
+@@ -5430,6 +5436,7 @@ llama_context_params llama_context_default_params() {
          /*.moe_cache_size              =*/ 0,
          /*.moe_cache_cpu_share         =*/ 0.0f,
+         /*.moe_cache_host_size         =*/ 0,
 +        /*.moe_prefetch_slots          =*/ 0,
          /*.kv_offload_dir              =*/ nullptr,
          /*.abort_callback              =*/ nullptr,
          /*.abort_callback_data         =*/ nullptr,
 diff --git a/src/llama-cparams.h b/src/llama-cparams.h
-index 6248fc324..b834ab8ba 100644
+index 8e10958c5..e2abf77e7 100644
 --- a/src/llama-cparams.h
 +++ b/src/llama-cparams.h
-@@ -64,6 +64,7 @@ struct llama_cparams {
- 
+@@ -85,6 +85,7 @@ struct llama_cparams {
      size_t moe_cache_size;
      float  moe_cache_cpu_share;
+     size_t moe_cache_host_size;
 +    uint32_t moe_prefetch_slots; // EuLLM
  
      std::string kv_offload_dir; // K/V of the sparse attention layers in a mapped file in this dir, empty = off

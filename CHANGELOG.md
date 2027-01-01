@@ -22,6 +22,7 @@ something changed, less so for understanding what it means.
 
 ### Changed
 - **A model that reads images drafts too**, in conversations of text alone. Until now a model loaded with its projector never did.
+- **llama.cpp moves to b13876** (31 December). On NVIDIA cards it has faster kernels for reading prompts with MoE models, Qwen4 among them; on Vulkan a faster one for hybrid models such as Qwen3.5, and the fix of a rare crash with several threads. New models: GLM-5.4 (text) and Microsoft's BitNet b1.58 2B4T.
 - **Tables in Word, LibreOffice and PDF files are laid out by what they hold.** Each column is as wide as its text needs, where all had the same width and an ID took as much room as a paragraph, and a report full of tables takes fewer pages. The header is repeated on every page a table goes on to, and a row is no longer broken across two pages unless it is very long. Bold, italic and code inside a cell are kept.
 
 ### Fixed
