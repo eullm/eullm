@@ -138,18 +138,30 @@ def measure(base, question, tokens):
     return run
 
 
-def vram(pid):
-    """MiB the process holds on the NVIDIA cards, None where it cannot be told."""
-    query = ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]
+def nvidia_smi(query):
+    """The rows nvidia-smi answers, none where it cannot."""
+    command = ["nvidia-smi", query, "--format=csv,noheader,nounits"]
     try:
         answer = subprocess.run(
-            query, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20
+            command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20
         )
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    lines = [line.split(",") for line in answer.stdout.splitlines()]
-    used = [int(mib) for of, mib in lines if of.strip() == str(pid) and mib.strip().isdigit()]
-    return sum(used) if used else None
+        return []
+    return [[cell.strip() for cell in line.split(",")] for line in answer.stdout.splitlines()]
+
+
+def vram(pid):
+    """The VRAM of the process on the NVIDIA cards, or all that is used on them
+    where nvidia-smi does not tell it by process. None where it tells nothing."""
+    rows = nvidia_smi("--query-compute-apps=pid,used_memory")
+    mine = [row[1] for row in rows if len(row) == 2 and row[0] == str(pid)]
+    used = [int(mib) for mib in mine if mib.isdigit()]
+    if used:
+        return f"{sum(used)} MiB of VRAM at the end"
+    used = [int(row[0]) for row in nvidia_smi("--query-gpu=memory.used") if row[0].isdigit()]
+    if used:
+        return f"{sum(used)} MiB of VRAM at the end, other programs included"
+    return None
 
 
 COLUMNS = {
@@ -257,9 +269,9 @@ def main():
         steps.close()
         print(f"every step: {a.out / 'steps.csv'}")
     report(results, a.entries)
-    for entry, mib in held.items():
-        if mib is not None:
-            print(f"{entry:10} {mib} MiB of VRAM at the end")
+    for entry, text in held.items():
+        if text:
+            print(f"{entry:10} {text}")
 
 
 if __name__ == "__main__":
