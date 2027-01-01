@@ -19,6 +19,7 @@ mod llama_archs;
 mod load_progress;
 mod models;
 mod monitor;
+mod mtp;
 mod picker;
 mod gpu_split;
 mod readahead;
@@ -235,7 +236,7 @@ The options of run and serve used most (all of them: eullm run --help):
       --cache-type-v <TYPE>      KV cache for values, the same types [f16]
       --cpu-moe                  a MoE model's experts in RAM, the rest on the GPU
       --moe-cache <auto|MIB|off> experts in RAM, the most used ones in VRAM
-      --mtp <N>                  faster writing with a model's MTP head [0: off]
+      --mtp <auto|off|N>         faster writing with a model's MTP head [auto]
       --max-loaded-models <N>    models loaded at the same time [1]
       --default-model <NAME>     the model of a request that names none
       --embedding-model <NAME>   load an embedding model too, for RAG
@@ -716,27 +717,34 @@ struct RuntimeOpts {
     )]
     tensor_split: Option<gpu_split::TensorSplit>,
 
-    /// Tokens the MTP head drafts ahead; 2 is best on a GPU
+    /// Draft with the model's MTP head: auto, off, or N tokens ahead
     ///
     /// Speculative decoding with the model's own multi-token prediction
-    /// (MTP) head: after each token the model writes, the head drafts up to
-    /// N more, and one decode checks them all. Every draft the model agrees
+    /// (MTP) head: after each token the model writes, the head drafts a few
+    /// more, and one decode checks them all. Every draft the model agrees
     /// with is kept, so the answer is the one it would have written anyway,
-    /// in fewer steps. 0 (default) turns it off; 2 measured best on a GPU
-    /// (see docs/engine-guide.md). Needs a model whose GGUF carries its MTP
-    /// layers (unsloth's `*-MTP-GGUF` Qwen3.5/3.6, for instance) and one
-    /// request at a time (`--batch-size 1`, the default): otherwise the load
-    /// says why and runs without it. On a hybrid model (Qwen3.5/3.6) it
-    /// raises the recurrent-state rollback window to N, the drafts it may
-    /// have to take back.
+    /// in fewer steps. One request at a time only (`--batch-size 1`, the
+    /// default).
+    ///
+    /// auto (default) drafts for the models whose head was measured to pay
+    /// (Qwen3.5, 3.6, 3.8 and Qwen4), on a GPU, when the head fits beside
+    /// the model without taking layers from it, and measures while writing
+    /// how many tokens ahead are fastest, none if none are. The head is the
+    /// one in the model's GGUF or a file published beside it, which `eullm
+    /// pull` and `eullm run` download once if it is missing; `eullm serve`
+    /// uses the ones already here.
+    ///
+    /// N, up to 8, always drafts N, for any model with a head. 0 or off
+    /// turns it off. On a hybrid model (Qwen3.5/3.6) it raises the
+    /// recurrent-state rollback window to the drafts it may have to take
+    /// back.
     #[arg(
         long,
-        value_name = "N",
-        default_value_t = 0,
-        value_parser = clap::value_parser!(u32).range(0..=8),
+        value_name = "auto|off|N",
+        default_value_t = mtp::MtpAsk::Auto,
         help_heading = HELP_MTP
     )]
-    mtp: u32,
+    mtp: mtp::MtpAsk,
 
     /// Stop drafting below this head probability, 0 to 1
     ///
@@ -757,12 +765,12 @@ struct RuntimeOpts {
 
     /// A GGUF holding the MTP head alone, for a model whose GGUF has none
     ///
-    /// With `--mtp`: for a model whose own GGUF has no head
-    /// (Qwen3.8-Flash-Next's, for instance: the head is a separate file, such
-    /// as unsloth's `mtp-Qwen3.8-Flash-Next-Q8_0.gguf`). It is loaded onto the
-    /// GPU whole, so it costs that much VRAM (3.85 GB for that one), which
-    /// `--fit` keeps out of the layers and the expert cache. Without `--mtp`
-    /// it is ignored.
+    /// For a model whose own GGUF has no head (Qwen3.8-Flash-Next's, for
+    /// instance: the head is a separate file, such as unsloth's
+    /// `mtp-Qwen3.8-Flash-Next-Q8_0.gguf`). `--mtp auto` finds or downloads
+    /// one by itself; this names another. It is loaded onto the GPU whole, so
+    /// it costs that much VRAM (3.85 GB for that one), which `--fit` keeps
+    /// out of the layers and the expert cache. With `--mtp 0` it is ignored.
     #[arg(long, value_name = "FILE", help_heading = HELP_MTP)]
     mtp_model: Option<PathBuf>,
 
@@ -1907,6 +1915,7 @@ async fn cmd_pull_hf(store: &ModelStore, hf: &registry::HfRef) -> String {
     if let Some(gguf) = store.gguf_path(&id) {
         println!("Model '{id}' is already downloaded.");
         println!("  GGUF: {}", gguf.display());
+        pull_missing_mtp_head(store, &id).await;
         println!("\nRun with: eullm run {id}");
         return id;
     }
@@ -2123,6 +2132,7 @@ async fn cmd_pull(store: &ModelStore, model: &str) -> String {
             }
         }
 
+        pull_missing_mtp_head(store, &entry.id).await;
         println!("\nRun with: eullm run {model}");
         return entry.id.clone();
     }
@@ -2193,6 +2203,7 @@ async fn cmd_pull(store: &ModelStore, model: &str) -> String {
                 eprintln!("The model is still available as '{from}'.");
                 std::process::exit(1);
             }
+            pull_missing_mtp_head(store, &entry.id).await;
             println!("  Done. Model ready.");
             println!("\nRun with: eullm run {}", entry.id);
             return entry.id.clone();
@@ -2294,6 +2305,7 @@ async fn cmd_pull(store: &ModelStore, model: &str) -> String {
                 Some(&weights),
             ) {
                 Ok(_) => {
+                    pull_missing_mtp_head(store, &entry_clone.id).await;
                     println!("  Done. Model ready.");
                     println!("\nRun with: eullm run {}", short_name);
                 }
@@ -2622,6 +2634,11 @@ fn cmd_rm(store: &ModelStore, model: &str, force: bool) {
         }
     }
 
+    // Named before the model's file is gone, which is what tells whose they are.
+    let heads = store
+        .gguf_path(model)
+        .map(|gguf| mtp::heads_in_store(&gguf, store.root_with_source().0))
+        .unwrap_or_default();
     match store.delete(model) {
         // Weights a pull linked into a second id stay with that id.
         Ok(Some(removed)) if removed.shared > 0 => println!(
@@ -2640,6 +2657,12 @@ fn cmd_rm(store: &ModelStore, model: &str, force: bool) {
             eprintln!("Error removing model: {e}");
             std::process::exit(1);
         }
+    }
+    for head in heads {
+        println!(
+            "Its MTP head stays, for the model's other quantizations: {}",
+            head.display()
+        );
     }
 }
 
@@ -3006,11 +3029,188 @@ fn open_browser(url: &str) -> std::io::Result<()> {
         .map(|_| ())
 }
 
+/// Download `head` into the store with a progress line. `None` when it could
+/// not be, which is said: the model works without it.
+async fn fetch_mtp_head(
+    store: &ModelStore,
+    head: &mtp::Published,
+    info: &fit::GgufInfo,
+) -> Option<PathBuf> {
+    println!(
+        "MTP: downloading {} ({}) from {}, once: the head this model writes faster with \
+         (--mtp 0 does without).",
+        head.file_name(),
+        format_bytes(head.bytes),
+        head.repo
+    );
+    let last_printed = std::sync::atomic::AtomicU64::new(0);
+    let progress: registry::ProgressCallback = Box::new(move |downloaded, total| {
+        use std::sync::atomic::Ordering;
+        let last = last_printed.load(Ordering::Relaxed);
+        if downloaded.saturating_sub(last) > 10_000_000 || (total > 0 && downloaded >= total) {
+            last_printed.store(downloaded, Ordering::Relaxed);
+            eprint!("\r  {}", registry::format_progress(downloaded, total));
+            let _ = std::io::Write::flush(&mut std::io::stderr());
+        }
+    });
+    let done = mtp::download(head, info, store.root_with_source().0, Some(progress)).await;
+    eprintln!();
+    match done {
+        Ok(path) => Some(path),
+        Err(e) => {
+            println!("MTP: the head was not downloaded ({e}); going on without drafts.");
+            None
+        }
+    }
+}
+
+/// `eullm pull` of a model already here, or of the catalog's: the MTP head
+/// published for it, when it is missing.
+async fn pull_missing_mtp_head(store: &ModelStore, id: &str) {
+    let Some(gguf) = store.gguf_path(id) else {
+        return;
+    };
+    let repo = store.recorded_repo(&gguf);
+    let root = store.root_with_source().0;
+    if let Some((head, info)) = mtp::published_for_pull(&gguf, repo.as_deref(), root).await {
+        fetch_mtp_head(store, &head, &info).await;
+    }
+}
+
+/// What the launch model is sized with, for the plans `--mtp auto` compares.
+struct LaunchSizing<'a> {
+    info: &'a fit::GgufInfo,
+    layout: &'a fit::MoeLayout,
+    file_size: u64,
+    ctx_size: u32,
+    kv_bpe_k: f64,
+    kv_bpe_v: f64,
+    n_ubatch: u32,
+    /// Everything spoken for but the projector and the head.
+    reserve: u64,
+    mmproj_bytes: u64,
+    flags: fit::OffloadFlags,
+}
+
+impl LaunchSizing<'_> {
+    fn plan(&self, head_bytes: u64, own_head: bool) -> fit::OffloadPlan {
+        fit::plan_offload(
+            fit::vram_bytes(),
+            Some(self.info),
+            Some(self.layout),
+            self.file_size,
+            self.ctx_size,
+            self.kv_bpe_k,
+            self.kv_bpe_v,
+            self.reserve.saturating_add(head_bytes),
+            self.mmproj_bytes,
+            fit::OffloadFlags {
+                drafts_with_own_head: own_head,
+                ..self.flags
+            },
+        )
+    }
+
+    /// Whether a head has room beside the model: the one in its GGUF, or one
+    /// of `file_bytes` in a file, on this machine or still to download.
+    fn room_for(&self, file_bytes: Option<u64>) -> Result<(), &'static str> {
+        let (info, ctx, k, v) = (Some(self.info), self.ctx_size, self.kv_bpe_k, self.kv_bpe_v);
+        let head_bytes = match file_bytes {
+            Some(bytes) => fit::mtp_file_reserve_bytes(bytes, info, ctx, k, v, self.n_ubatch),
+            None => fit::mtp_reserve_bytes(info, ctx, k, v, self.n_ubatch),
+        };
+        mtp::room_for(
+            &self.plan(0, false),
+            &self.plan(head_bytes, file_bytes.is_none()),
+            file_bytes,
+        )
+    }
+}
+
+/// `--mtp N` for the launch model: where its GGUF has no head, the file to
+/// draft with, found or downloaded. Whoever gives N has weighed the room.
+async fn told_drafting(
+    store: &ModelStore,
+    gguf: &std::path::Path,
+    drafting: mtp::Drafting,
+    batch_size: usize,
+) -> mtp::Drafting {
+    if drafting.max == 0 || drafting.file.is_some() || batch_size != 1 {
+        return drafting;
+    }
+    let Some(info) = fit::read_gguf_info(gguf) else {
+        return drafting;
+    };
+    let Some(layout) = fit::read_model_moe_layout(gguf, info.n_layers) else {
+        return drafting;
+    };
+    let root = store.root_with_source().0;
+    let drafting = match mtp::with_local_file(drafting, gguf, &info, &layout, root) {
+        Ok(ready) => return ready,
+        Err(missing) => missing,
+    };
+    let recorded = store.recorded_repo(gguf);
+    let file = match mtp::published(gguf, &info, &layout, recorded.as_deref(), root).await {
+        Ok(Some(head)) => fetch_mtp_head(store, &head, &info).await,
+        Ok(None) => None,
+        Err(e) => {
+            println!("MTP: could not look for this model's head online ({e}).");
+            None
+        }
+    };
+    mtp::Drafting { file, ..drafting }
+}
+
+/// `--mtp auto` for the launch model: the head to draft with, downloaded when
+/// it is published and missing, or no drafts, and why.
+async fn auto_drafting(
+    store: &ModelStore,
+    gguf: &std::path::Path,
+    sizing: &LaunchSizing<'_>,
+) -> mtp::Drafting {
+    let root = store.root_with_source().0;
+    let mut why_not = None;
+    for drafting in mtp::local(gguf, sizing.info, sizing.layout, root) {
+        let bytes = drafting
+            .file
+            .as_deref()
+            .map(|f| std::fs::metadata(f).map_or(0, |m| m.len()));
+        match sizing.room_for(bytes) {
+            Ok(()) => return drafting,
+            Err(why) => why_not = Some(why),
+        }
+    }
+    let recorded = store.recorded_repo(gguf);
+    match mtp::published(gguf, sizing.info, sizing.layout, recorded.as_deref(), root).await {
+        Ok(Some(head)) => match sizing.room_for(Some(head.bytes)) {
+            Ok(()) => {
+                if let Some(file) = fetch_mtp_head(store, &head, sizing.info).await {
+                    return mtp::Drafting {
+                        file: Some(file),
+                        max: inference::draft_pace::AUTO_MAX_DRAFTS,
+                        auto: true,
+                    };
+                }
+                return mtp::Drafting::default();
+            }
+            Err(why) => why_not = Some(why),
+        },
+        Ok(None) => {}
+        Err(e) => println!("MTP: could not look for this model's head online ({e})."),
+    }
+    if let Some(why) = why_not {
+        println!("MTP: no drafts, {why} (--mtp N drafts anyway).");
+    }
+    mtp::Drafting::default()
+}
+
 /// `--ctx-size auto`: the window this launch gets, printed with why. A dense
-/// model is sized with [`fit::auto_context`]; anything else (a MoE model,
-/// `--mtp`, `--no-fit`, or a card or header that cannot be read) takes the
-/// default of 4096, because the window and what else is loaded trade against
-/// each other there and a number should be asked for.
+/// model is sized with [`fit::auto_context`], beside the MTP head it drafts
+/// with; anything else (a MoE model, `--no-fit`, or a card or header that
+/// cannot be read) takes the default of 4096, because the window and what
+/// else is loaded trade against each other there and a number should be asked
+/// for.
+#[allow(clippy::too_many_arguments)]
 fn resolve_auto_context(
     gguf_path: &std::path::Path,
     sized: bool,
@@ -3018,6 +3218,8 @@ fn resolve_auto_context(
     cache_type_v: &inference::KvCacheType,
     vram_reserve: u64,
     extra_reserve: u64,
+    head: vram_claims::MtpHead<'_>,
+    n_ubatch: u32,
     kv: fit::KvLayout,
 ) -> u32 {
     let default = fit::AUTO_CTX_FLOOR;
@@ -3031,7 +3233,7 @@ fn resolve_auto_context(
             if moe {
                 "a MoE model trades the window against its experts"
             } else {
-                "no sizing here (--no-fit or --mtp)"
+                "no sizing here (--no-fit)"
             }
         );
         return default;
@@ -3039,16 +3241,26 @@ fn resolve_auto_context(
     // The slots divide the window, in blocks of 256 tokens.
     let slots = kv.slots;
     let align = slots * 256 / gcd(slots, 256);
-    match fit::auto_context(
-        fit::vram_bytes(),
-        info.as_ref(),
-        fit::model_file_bytes(gguf_path),
-        inference::cache_type_bytes_per_elem(cache_type_k),
-        inference::cache_type_bytes_per_elem(cache_type_v),
-        vram_reserve,
-        extra_reserve,
-        align,
-    ) {
+    let kv_bpe_k = inference::cache_type_bytes_per_elem(cache_type_k);
+    let kv_bpe_v = inference::cache_type_bytes_per_elem(cache_type_v);
+    let file_size = fit::model_file_bytes(gguf_path);
+    let window_beside = |head_bytes: u64| {
+        fit::auto_context(
+            fit::vram_bytes(),
+            info.as_ref(),
+            file_size,
+            kv_bpe_k,
+            kv_bpe_v,
+            vram_reserve,
+            extra_reserve.saturating_add(head_bytes),
+            align,
+        )
+    };
+    let head_bytes =
+        |ctx: u32| head.reserve_bytes(info.as_ref(), ctx, kv_bpe_k, kv_bpe_v, n_ubatch);
+    // The head's own cache grows with the window: sized beside the head of a
+    // window that can only shrink from there, the second one leaves it room.
+    match window_beside(head_bytes(default)).and_then(|auto| window_beside(head_bytes(auto.ctx))) {
         Some(auto) if auto.whole => {
             println!(
                 "[EULLM] --ctx-size auto: {} tokens, the most that keeps every layer on the GPU.",
@@ -3153,7 +3365,7 @@ async fn cmd_run(
     cpu_moe: bool,
     n_cpu_moe: u32,
     rs_seq: u32,
-    mtp: u32,
+    mtp: mtp::MtpAsk,
     mtp_p_min: f32,
     mtp_model: Option<PathBuf>,
     moe_cache: Option<fit::MoeCache>,
@@ -3256,6 +3468,8 @@ async fn cmd_run(
     // Carried out of the load block so the API can keep it as the fallback
     // projector for a later model swap.
     let mut api_mmproj: Option<PathBuf> = None;
+    // What the launch model drafts with, for the banner.
+    let mut drafting = mtp::Drafting::default();
     let mut engine: Option<Arc<InferenceEngine>> = None;
     let mut scheduler: Option<inference::SchedulerHandle> = None;
     let mut n_ctx_train: u32 = 0;
@@ -3519,14 +3733,13 @@ async fn cmd_run(
             .or_else(|| store.resolve_mmproj(&model_name))
             .or_else(|| store.resolve_mmproj(model))
             .or_else(|| crate::models::store::mmproj_beside(&gguf_path));
-        // `--no-mmproj` leaves it on disk, and `--mtp` drafts on the
-        // scheduler's one slot only, which a projector rules out: see
+        // `--no-mmproj` leaves it on disk, and so does `--mtp N`: see
         // `choose_projector`.
         let (mmproj_for_config, projector_note) = crate::models::store::choose_projector(
             mmproj_for_config,
             crate::models::store::ProjectorAsk {
                 named: mmproj.is_some(),
-                drafts: mtp > 0 && batch_size == 1,
+                drafts: mtp.insists(batch_size),
                 refused: no_mmproj,
             },
             &model_name,
@@ -3553,10 +3766,66 @@ async fn cmd_run(
         // How the context lays out its KV cache: what the sliding-window
         // layers of a Gemma take depends on it (`fit::SlidingWindow`).
         let kv_layout = fit::KvLayout::new(batch_size, n_ubatch, kv_unified);
+        drafting = match mtp::asked(mtp, mtp_model.as_deref()) {
+            Some(drafting) => told_drafting(store, &gguf_path, drafting, batch_size).await,
+            None => {
+                let info = fit::read_gguf_info(&gguf_path).map(|i| i.with_kv_layout(kv_layout));
+                let layout = info
+                    .as_ref()
+                    .filter(|_| mtp::auto_applies(info.as_ref(), batch_size, fit, gpu_layers))
+                    .and_then(|i| fit::read_model_moe_layout(&gguf_path, i.n_layers));
+                match (&info, &layout) {
+                    (Some(info), Some(layout)) => {
+                        let sizing = LaunchSizing {
+                            info,
+                            layout,
+                            file_size: fit::model_file_bytes(&gguf_path),
+                            // `auto` gives the head its room out of the window.
+                            ctx_size: if ctx_size == fit::CTX_AUTO {
+                                fit::AUTO_CTX_FLOOR
+                            } else {
+                                ctx_size
+                            },
+                            kv_bpe_k: inference::cache_type_bytes_per_elem(&cache_type_k),
+                            kv_bpe_v: inference::cache_type_bytes_per_elem(&cache_type_v),
+                            n_ubatch,
+                            reserve: companion_reserve_bytes
+                                .saturating_add(fit::ubatch_reserve_bytes(n_ubatch)),
+                            mmproj_bytes,
+                            flags: fit::OffloadFlags {
+                                gpu_layers,
+                                cpu_moe,
+                                n_cpu_moe,
+                                mmproj_offload,
+                                moe_cache: fit::effective_moe_cache(
+                                    moe_cache, fit, cpu_moe, n_cpu_moe,
+                                )
+                                .filter(|_| fit::moe_cache_support().is_ok()),
+                                auto_n_ubatch: n_ubatch_flag.is_none(),
+                                moe_prefetch: fit::MoePrefetch {
+                                    slots: if fit::moe_prefetch_support() {
+                                        moe_prefetch
+                                    } else {
+                                        0
+                                    },
+                                    no_mmap,
+                                    keep_mapped: mmap,
+                                    ram: fit::Ram::now(),
+                                },
+                                vram_reserve,
+                                drafts_with_own_head: false,
+                            },
+                        };
+                        auto_drafting(store, &gguf_path, &sizing).await
+                    }
+                    _ => mtp::Drafting::default(),
+                }
+            }
+        };
         if ctx_size == fit::CTX_AUTO {
             ctx_size = resolve_auto_context(
                 &gguf_path,
-                fit && mtp == 0,
+                fit,
                 &cache_type_k,
                 &cache_type_v,
                 vram_reserve,
@@ -3567,6 +3836,8 @@ async fn cmd_run(
                     } else {
                         mmproj_bytes
                     }),
+                drafting.head(batch_size),
+                n_ubatch,
                 kv_layout,
             );
         }
@@ -3590,13 +3861,8 @@ async fn cmd_run(
             }
             // The MTP head's context, built once the model has loaded (see
             // `fit::mtp_reserve_bytes`): only where it will draft, on the
-            // scheduler's one slot, which a model with a projector never gets.
-            let head = vram_claims::MtpHead::of(
-                mtp,
-                mtp_model.as_deref(),
-                batch_size,
-                mmproj_for_config.is_some(),
-            );
+            // scheduler's one slot.
+            let head = drafting.head(batch_size);
             // Everything already spoken for before the text model is sized:
             // reserved embedding and decision companions, the projector
             // unless it is going to RAM, and the MTP head.
@@ -3980,9 +4246,10 @@ async fn cmd_run(
             cpu_moe,
             n_cpu_moe,
             rs_seq,
-            mtp,
+            mtp: drafting.max,
+            mtp_auto: drafting.auto,
             mtp_p_min,
-            mtp_model: mtp_model.clone(),
+            mtp_model: drafting.file.clone(),
             moe_cache_bytes,
             moe_cache_grow,
             vram_reserve,
@@ -4093,9 +4360,10 @@ async fn cmd_run(
             n_cpu_moe,
             rs_seq,
             // Drafts on the scheduler's one slot only.
-            mtp: if batch_size == 1 { mtp } else { 0 },
+            mtp: if batch_size == 1 { drafting.max } else { 0 },
+            mtp_auto: drafting.auto,
             mtp_p_min,
-            mtp_model: mtp_model.clone(),
+            mtp_model: drafting.file.clone(),
             moe_cache_bytes,
             no_mmap,
             moe_prefetch_slots,
@@ -4314,7 +4582,7 @@ async fn cmd_serve(
     cpu_moe: bool,
     n_cpu_moe: u32,
     rs_seq: u32,
-    mtp: u32,
+    mtp: mtp::MtpAsk,
     mtp_p_min: f32,
     mtp_model: Option<PathBuf>,
     moe_cache: Option<fit::MoeCache>,
@@ -5881,7 +6149,13 @@ mod cli_default_parity_tests {
     fn the_mtp_threshold_is_a_probability() {
         assert_eq!(runtime_opts(&["eullm", "serve"]).mtp_p_min, 0.0);
         let asked = runtime_opts(&["eullm", "serve", "--mtp", "3", "--mtp-p-min", "0.5"]);
-        assert_eq!((asked.mtp, asked.mtp_p_min), (3, 0.5));
+        assert_eq!((asked.mtp, asked.mtp_p_min), (mtp::MtpAsk::Fixed(3), 0.5));
+        assert_eq!(runtime_opts(&["eullm", "serve"]).mtp, mtp::MtpAsk::Auto);
+        assert_eq!(
+            runtime_opts(&["eullm", "run", "m.gguf", "--mtp", "off"]).mtp,
+            mtp::MtpAsk::Fixed(0)
+        );
+        assert!(Cli::try_parse_from(["eullm", "serve", "--mtp", "9"]).is_err());
         for refused in ["1.5", "-0.1", "half"] {
             assert!(Cli::try_parse_from(["eullm", "serve", "--mtp-p-min", refused]).is_err());
         }

@@ -320,7 +320,8 @@ pub fn mmproj_beside(gguf: &Path) -> Option<PathBuf> {
 pub struct ProjectorAsk {
     /// The projector was named with `--mmproj`, not found for the model.
     pub named: bool,
-    /// This load would draft with `--mtp` (on one slot) without a projector.
+    /// This load was told to draft, with `--mtp N` on one slot
+    /// (`mtp::MtpAsk::insists`).
     pub drafts: bool,
     /// `--no-mmproj`: no projector at all, the model reads text only.
     pub refused: bool,
@@ -330,8 +331,8 @@ pub struct ProjectorAsk {
 /// says why not.
 ///
 /// A model with a projector reads images into its own sequence of the
-/// scheduler, and does not draft with `--mtp`; before 19-11-2026 it was
-/// served by the sequential engine, one request at a time. Two things are
+/// scheduler; before 19-11-2026 it was served by the sequential engine, one
+/// request at a time. Two things are
 /// worth more than the images to some users, and each gives a reason to leave
 /// the projector on disk:
 ///
@@ -341,14 +342,13 @@ pub struct ProjectorAsk {
 ///   refused. It was first the way out of the sequential engine: on Leonardo
 ///   (19-11-2026), Gemma 4 31B with its projector beside the weights served
 ///   200 text requests one at a time with `--batch-size 8`.
-/// * `--mtp` on one slot (`drafts`): only the scheduler's single slot
-///   drafts, so `--mtp` on such a model did nothing and said nothing, the
-///   banner reading "MTP drafts" all the same: unsloth's Qwen3.5 and Qwen3.6
-///   MTP repositories ship `mmproj-*.gguf`, a pull fetches it with the
-///   weights, and LUMI-G measured no draft on them in any round
-///   (24-10-2026). A projector found for the model gives way to the drafts;
-///   one `named` with `--mmproj` stays, and the line says `--mtp` drafts
-///   nothing for the model.
+/// * `--mtp N` on one slot (`drafts`): whoever asks for drafts gets the
+///   projector's VRAM for them. unsloth's Qwen3.5 and Qwen3.6 MTP
+///   repositories ship `mmproj-*.gguf`, a pull fetches it with the weights,
+///   and LUMI-G measured no draft on them in any round (24-10-2026), when a
+///   model with a projector did not draft at all. It does since, for the
+///   conversations without images: `--mtp auto`, the default, and a
+///   projector `named` with `--mmproj` keep both.
 pub fn choose_projector(
     projector: Option<PathBuf>,
     ask: ProjectorAsk,
@@ -365,19 +365,12 @@ pub fn choose_projector(
         }
         Some(p) if ask.drafts && !ask.named => {
             let line = format!(
-                "--mtp: {model} loads without its projector ({}) so that the MTP head can draft; \
-                 it takes no images this way (without --mtp it loads with them)",
+                "--mtp N: {model} loads without its projector ({}), whose VRAM goes to the \
+                 drafts; it takes no images this way (--mtp auto drafts and keeps it)",
                 p.display()
             );
             (None, Some(line))
         }
-        Some(p) if ask.drafts => (
-            Some(p),
-            Some(format!(
-                "--mtp: {model} loads with --mmproj, and a model reading images does not \
-                 draft: --mtp does nothing for it"
-            )),
-        ),
         other => (other, None),
     }
 }
@@ -738,6 +731,18 @@ impl ModelStore {
     /// decision.
     pub fn root_with_source(&self) -> (&Path, &str) {
         (&self.root, &self.source)
+    }
+
+    /// The HuggingFace repository `gguf` was downloaded from, when it is a
+    /// model of this store whose manifest says.
+    pub fn recorded_repo(&self, gguf: &Path) -> Option<String> {
+        let dir = gguf.parent()?;
+        let manifest = self
+            .list()
+            .ok()?
+            .into_iter()
+            .find(|m| self.model_path(&m.id) == dir)?;
+        manifest.recorded_hf_file().map(|file| file.repo)
     }
 
     /// Whether the GGUF this manifest names is actually on disk.
@@ -1207,10 +1212,11 @@ mod choose_projector_tests {
         );
         assert!(line.contains("mmproj-F16.gguf"), "{line}");
 
-        // Named with --mmproj, it stays, and the line says --mtp is idle.
-        let (kept, line) = choose_projector(Some(p.clone()), ask(true, true, false), "qwen3.5-9b");
-        assert_eq!(kept, Some(p.clone()));
-        assert!(line.expect("said").contains("--mtp does nothing for it"));
+        // Named with --mmproj, it stays: text is drafted, images are read.
+        assert_eq!(
+            choose_projector(Some(p.clone()), ask(true, true, false), "qwen3.5-9b"),
+            (Some(p.clone()), None)
+        );
 
         // Without drafts to make room for, nothing changes and nothing is said.
         assert_eq!(

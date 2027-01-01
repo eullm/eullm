@@ -1,5 +1,6 @@
 #include "wrapper_common.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -548,7 +549,7 @@ extern "C" llama_rs_status llama_rs_mtp_speculative_draft(
     size_t out_tokens_capacity,
     size_t * out_tokens_count) {
     if (!spec || !spec->spec || (!prompt_tokens && prompt_tokens_count > 0) ||
-        !out_tokens_count || n_past < 0) {
+        !out_tokens_count || n_past < 0 || out_tokens_capacity == 0) {
         return LLAMA_RS_STATUS_INVALID_ARGUMENT;
     }
 
@@ -563,7 +564,8 @@ extern "C" llama_rs_status llama_rs_mtp_speculative_draft(
         auto & params = common_speculative_get_draft_params(spec->spec, LLAMA_RS_MTP_SEQ_ID);
         params = {
             true,
-            spec->params.draft.n_max,
+            // EuLLM: no more than the caller has room for, so that it can ask for a shorter draft
+            (int32_t) std::min<size_t>(spec->params.draft.n_max, out_tokens_capacity),
             n_past,
             id_last,
             &spec->prompt,

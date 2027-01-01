@@ -35,9 +35,11 @@ pub struct ModelBanner {
     pub n_cpu_moe: u32,
     pub rs_seq: u32,
     /// `--mtp`: drafts per step asked for, 0 where the load does not draft
-    /// (more than one slot, or the sequential engine of a model with a
-    /// projector); whether the model can is the scheduler's to say.
+    /// (more than one slot, or `auto` found no reason to); whether the model
+    /// can is the scheduler's to say.
     pub mtp: u32,
+    /// `--mtp auto`: `mtp` is the most, and how many pay is measured.
+    pub mtp_auto: bool,
     /// `--mtp-p-min`: the head's confidence below which it stops drafting.
     pub mtp_p_min: f32,
     /// `--mtp-model`: the file the MTP head is loaded from, when it is not in
@@ -148,8 +150,13 @@ impl ModelBanner {
         }
         if self.mtp > 0 {
             println!(
-                "  MTP drafts:    up to {} per step (speculative decoding with the model's MTP head)",
-                self.mtp
+                "  MTP drafts:    up to {} per step{} (speculative decoding with the model's MTP head)",
+                self.mtp,
+                if self.mtp_auto {
+                    ", as many as write fastest"
+                } else {
+                    ""
+                }
             );
             if let Some(file) = &self.mtp_model {
                 println!("                 head loaded from {}", file.display());

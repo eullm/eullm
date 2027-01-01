@@ -172,7 +172,7 @@ pub struct AppState {
     pub rs_seq: u32,
     /// `--mtp`: MTP drafts per step for every model this server loads (see
     /// `InferenceConfig::mtp`).
-    pub mtp: u32,
+    pub mtp: crate::mtp::MtpAsk,
     /// `--mtp-p-min` (see `InferenceConfig::mtp_p_min`).
     pub mtp_p_min: f32,
     /// `--mtp-model` (see `InferenceConfig::mtp_model`).
@@ -452,6 +452,8 @@ impl AppState {
         {
             return Ok(snapshot);
         }
+        // Slots this load gets, `--batch-size` unless the request says.
+        let load_slots = override_batch_size.unwrap_or(self.batch_size);
         // Resolve an mmproj sibling (vision projector) if the model store
         // declares one. Presence of a projector is the signal that this is
         // a multimodal model, which reads images into its own scheduler slot
@@ -477,14 +479,13 @@ impl AppState {
                 );
             })
         });
-        // `--no-mmproj` leaves it on disk, and `--mtp` drafts on the
-        // scheduler's one slot only, which a projector rules out: see
+        // `--no-mmproj` leaves it on disk, and so does `--mtp N`: see
         // `choose_projector`.
         let (mmproj_path, projector_note) = crate::models::store::choose_projector(
             mmproj_path,
             crate::models::store::ProjectorAsk {
                 named,
-                drafts: self.mtp > 0 && override_batch_size.unwrap_or(self.batch_size) == 1,
+                drafts: self.mtp.insists(load_slots),
                 refused: self.no_mmproj,
             },
             &crate::audit::sanitize_for_log(&normalized),
@@ -548,15 +549,39 @@ impl AppState {
         };
         let kv_bpe_k = crate::inference::cache_type_bytes_per_elem(&cache_type_k);
         let kv_bpe_v = crate::inference::cache_type_bytes_per_elem(&cache_type_v);
-        // The MTP head drafts only on the scheduler with one slot, which a
-        // model with a projector never gets (see `batch_size` below); its
-        // context comes after the load, so sizing must leave it room.
-        let head = crate::vram_claims::MtpHead::of(
-            self.mtp,
-            self.mtp_model.as_deref(),
-            override_batch_size.unwrap_or(self.batch_size),
-            mmproj_path.is_some(),
-        );
+        // The MTP head drafts only on the scheduler with one slot; its
+        // context comes after the load, so sizing must leave it room. With
+        // `--mtp auto`, the head this machine has for the model, dropped
+        // below where the model would pay for it.
+        let store_root = self.store.root_with_source().0;
+        let mut drafting = crate::mtp::asked(self.mtp, self.mtp_model.as_deref())
+            .map(|drafting| match (&info, &layout) {
+                (Some(info), Some(layout)) => {
+                    crate::mtp::with_local_file(drafting, &gguf_path, info, layout, store_root)
+                        .unwrap_or_else(|without| without)
+                }
+                _ => drafting,
+            })
+            .unwrap_or_else(|| match (&info, &layout) {
+                (Some(info), Some(layout))
+                    if crate::mtp::auto_applies(
+                        Some(info),
+                        load_slots,
+                        self.fit,
+                        self.gpu_layers,
+                    ) =>
+                {
+                    crate::mtp::local(&gguf_path, info, layout, store_root)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default()
+                }
+                _ => crate::mtp::Drafting::default(),
+            });
+        // A head that was asked for, `--mtp N` or `--mtp-model`, stays.
+        let head_may_go =
+            drafting.max > 0 && crate::mtp::asked(self.mtp, self.mtp_model.as_deref()).is_none();
+        let head = drafting.head(load_slots);
         let mtp_reserve = head.reserve_bytes(
             info.as_ref(),
             effective_ctx,
@@ -564,7 +589,11 @@ impl AppState {
             kv_bpe_v,
             self.n_ubatch.unwrap_or(crate::inference::DEFAULT_N_UBATCH),
         );
-        let sizing = Sizing {
+        let head_file_bytes = drafting
+            .file
+            .as_deref()
+            .map(|f| std::fs::metadata(f).map_or(0, |m| m.len()));
+        let mut sizing = Sizing {
             info: info.as_ref(),
             layout: layout.as_ref(),
             file_size,
@@ -592,6 +621,8 @@ impl AppState {
                 drafts_with_own_head: head == crate::vram_claims::MtpHead::BuiltIn,
             },
             mtp_reserve,
+            head_may_go,
+            head_file_bytes,
         };
 
         let mut make_more_room = false;
@@ -616,6 +647,14 @@ impl AppState {
                 Room::Loaded(snapshot) => return Ok(snapshot),
                 Room::Ready(plan) => plan,
             };
+            let plan = plan.map(|(plan, without_head)| {
+                if let Some(why) = without_head {
+                    tracing::info!("MTP: no drafts for this model, {why} (--mtp N drafts anyway)");
+                    drafting = crate::mtp::Drafting::default();
+                    sizing.drop_head();
+                }
+                plan
+            });
             if let Some(plan) = &plan {
                 let hint = match (&plan.basis, plan.free_vram, sizing.info) {
                     (
@@ -858,9 +897,10 @@ impl AppState {
                 cpu_moe,
                 n_cpu_moe,
                 rs_seq: self.rs_seq,
-                mtp: self.mtp,
+                mtp: drafting.max,
+                mtp_auto: drafting.auto,
                 mtp_p_min: self.mtp_p_min,
-                mtp_model: self.mtp_model.clone(),
+                mtp_model: drafting.file.clone(),
                 moe_cache_bytes,
                 moe_cache_grow,
                 vram_reserve: self.vram_reserve,
@@ -1052,9 +1092,10 @@ impl AppState {
                 n_cpu_moe: info.n_cpu_moe.unwrap_or(n_cpu_moe),
                 rs_seq: self.rs_seq,
                 // Drafts on the scheduler's one slot only.
-                mtp: if batch_size == 1 { self.mtp } else { 0 },
+                mtp: if batch_size == 1 { drafting.max } else { 0 },
+                mtp_auto: drafting.auto,
                 mtp_p_min: self.mtp_p_min,
-                mtp_model: self.mtp_model.clone(),
+                mtp_model: drafting.file.clone(),
                 moe_cache_bytes: info.moe_cache_bytes.unwrap_or(moe_cache_bytes),
                 no_mmap: load_no_mmap,
                 moe_prefetch_slots,
@@ -1250,7 +1291,7 @@ impl AppState {
                     if !self.fit {
                         return Ok(Room::Ready(None));
                     }
-                    let plan = self.size_load(sizing).await;
+                    let (plan, without_head) = self.size_beside_head(sizing).await;
                     // A second model gets what the first one left: whole, or
                     // not beside it — never a split it did not ask for.
                     if plan.sized() && !plan.full && !self.models.read().await.is_empty() {
@@ -1262,7 +1303,7 @@ impl AppState {
                         fits_now = Some(false);
                         continue;
                     }
-                    return Ok(Room::Ready(Some(plan)));
+                    return Ok(Room::Ready(Some((plan, without_head))));
                 }
             }
         }
@@ -1316,6 +1357,27 @@ impl AppState {
             &free,
             crate::fit::per_device_reserve(self.vram_reserve, n_ubatch),
         )
+    }
+
+    /// [`Self::size_load`], without the MTP head `--mtp auto` found where the
+    /// model would pay for it, and then why. Asked here and not once, up
+    /// front: it depends on what the resident models leave, and a head must
+    /// not unload one of them either.
+    async fn size_beside_head(
+        &self,
+        sizing: &Sizing<'_>,
+    ) -> (crate::fit::OffloadPlan, Option<&'static str>) {
+        let with = self.size_load(sizing).await;
+        if !sizing.head_may_go {
+            return (with, None);
+        }
+        let mut alone = sizing.clone();
+        alone.drop_head();
+        let without = self.size_load(&alone).await;
+        match crate::mtp::room_for(&without, &with, sizing.head_file_bytes) {
+            Ok(()) => (with, None),
+            Err(why) => (without, Some(why)),
+        }
     }
 
     /// Size a load against the VRAM free right now (see `fit::plan_offload`),
@@ -2147,12 +2209,14 @@ enum Removal {
 enum Room {
     /// Another request loaded the model while this one waited for room.
     Loaded(resident::SlotSnapshot),
-    /// There is room, and this is the load's plan (`None` without `--fit`).
-    Ready(Option<crate::fit::OffloadPlan>),
+    /// There is room, and this is the load's plan (`None` without `--fit`),
+    /// with why it leaves the MTP head out, if it does.
+    Ready(Option<(crate::fit::OffloadPlan, Option<&'static str>)>),
 }
 
 /// What sizing a load reads about the model: once per load, however many
 /// times it is sized while room is made for it.
+#[derive(Clone)]
 struct Sizing<'a> {
     info: Option<&'a crate::fit::GgufInfo>,
     layout: Option<&'a crate::fit::MoeLayout>,
@@ -2165,6 +2229,21 @@ struct Sizing<'a> {
     /// What `--mtp`'s head will take once the model has loaded
     /// (`vram_claims::MtpHead::reserve_bytes`); `0` when the load will draft nothing.
     mtp_reserve: u64,
+    /// The head is `--mtp auto`'s own choice, given up where the model would
+    /// pay for it.
+    head_may_go: bool,
+    /// The head's file, when it has one of its own.
+    head_file_bytes: Option<u64>,
+}
+
+impl Sizing<'_> {
+    /// The same load without the MTP head.
+    fn drop_head(&mut self) {
+        self.mtp_reserve = 0;
+        self.head_may_go = false;
+        self.head_file_bytes = None;
+        self.flags.drafts_with_own_head = false;
+    }
 }
 
 /// Free a generation model taken out of the residents, so that its memory
@@ -3070,7 +3149,7 @@ pub struct ServeConfig {
     pub rs_seq: u32,
     /// `--mtp`: MTP drafts per step for every model this server loads (see
     /// `InferenceConfig::mtp`).
-    pub mtp: u32,
+    pub mtp: crate::mtp::MtpAsk,
     /// `--mtp-p-min` (see `InferenceConfig::mtp_p_min`).
     pub mtp_p_min: f32,
     /// `--mtp-model` (see `InferenceConfig::mtp_model`).
@@ -3652,7 +3731,7 @@ impl AppState {
             cpu_moe: false,
             n_cpu_moe: 0,
             rs_seq: 0,
-            mtp: 0,
+            mtp: crate::mtp::MtpAsk::Fixed(0),
             mtp_p_min: 0.0,
             mtp_model: None,
             moe_cache: None,

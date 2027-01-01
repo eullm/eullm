@@ -9,6 +9,7 @@
 //!   workloads with many parallel requests.
 
 pub mod decision;
+pub mod draft_pace;
 pub mod embedding;
 pub mod measured_fit;
 pub(crate) mod output;
@@ -909,7 +910,9 @@ pub struct InferenceConfig {
     /// `(1 + n_rs_seq)` (confirmed in `llama-memory-recurrent.cpp`:
     /// `n_rows = mem_size * (1 + n_rs_seq)`), so even moderate values (64)
     /// have been observed to multiply resident memory by 2x+ on a 35B
-    /// hybrid MoE model. No effect on architectures that don't support
+    /// hybrid MoE model. The gated delta net of Qwen3.5 is spared that since
+    /// llama.cpp replays the last tokens instead (`rs_replay`): on the 0.8B,
+    /// 19.3 MiB at 0 and 22.1 at 3, which sizing leaves to its reserve. No effect on architectures that don't support
     /// recurrent-state rollback (`llm_arch_supports_rs_rollback` in
     /// llama.cpp) or on non-hybrid models. Kept as an experimental,
     /// off-by-default escape hatch — not a recommended path to KV reuse
@@ -919,6 +922,9 @@ pub struct InferenceConfig {
     /// off). Applied only to a model loaded with MTP layers and served one
     /// request at a time; the scheduler decides, and logs why when not.
     pub mtp: u32,
+    /// `--mtp auto`: `mtp` is the most a step drafts, and how many each does
+    /// is measured while writing, down to none ([`draft_pace::DraftPace`]).
+    pub mtp_auto: bool,
     /// `--mtp-p-min`: the MTP head stops drafting below this probability
     /// of its own (0 = always the full `mtp`).
     pub mtp_p_min: f32,
@@ -1000,6 +1006,7 @@ impl Default for InferenceConfig {
             n_cpu_moe: 0,
             rs_seq: 0,
             mtp: 0,
+            mtp_auto: false,
             mtp_p_min: 0.0,
             mtp_model: None,
             moe_cache_bytes: 0,

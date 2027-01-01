@@ -1,0 +1,25 @@
+MTP: a draft stops at the limit the caller gives for that draft
+
+common_speculative_draft_params carries an n_max for each call. draft-simple stops at it; draft-mtp
+runs the head for the n_max it was made with and has the surplus cut afterwards, so a shorter draft
+cost as many passes of the head as the longest one. EuLLM changes the length of the drafts while it
+writes (--mtp auto), and pays only for those it asks for. Nothing changes for a caller that always
+asks for the same number.
+
+EuLLM patch on b13685.
+
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index c91ab11..629a52d 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -2421,7 +2421,9 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+                     dp.result_q->emplace_back(cur_p->data, cur_p->data + cur_p->size);
+                 }
+ 
+-                if (params.n_max <= (int) result.size()) {
++                // EuLLM: the caller's limit for this draft too, as draft-simple has it
++                if (params.n_max <= (int) result.size() ||
++                    (dp.n_max > 0 && dp.n_max <= (int) result.size())) {
+                     drafting[seq_id] = false;
+                     n_drafting--;
+                     continue;

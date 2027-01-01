@@ -184,6 +184,10 @@ fn walk(
     let mut projectors = Vec::new();
     let mut weights = Vec::new();
     for (name, path, size) in ggufs {
+        if crate::mtp::is_head_file(&name) {
+            // A draft head: part of a model, found by `mtp`, never one.
+            continue;
+        }
         if is_projector(&name, &path) {
             projectors.push(path);
         } else {
@@ -291,6 +295,12 @@ fn is_projector(name: &str, path: &Path) -> bool {
 /// and stops at that key; the header puts it first in every GGUF llama.cpp's
 /// tools write, so this reads a few hundred bytes.
 fn gguf_architecture(path: &Path) -> io::Result<Option<String>> {
+    gguf_string(path, "general.architecture")
+}
+
+/// The string a GGUF's header gives for `wanted`, one of its `general.*`
+/// keys; `None` when it has none.
+pub(crate) fn gguf_string(path: &Path, wanted: &str) -> io::Result<Option<String>> {
     let mut r = BufReader::with_capacity(16 * 1024, File::open(path)?);
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic)?;
@@ -308,7 +318,7 @@ fn gguf_architecture(path: &Path) -> io::Result<Option<String>> {
     for _ in 0..n_kv.min(64) {
         let key = read_string(&mut r, 1 << 16)?;
         let ty = read_u32(&mut r)?;
-        if key == "general.architecture" && ty == GGUF_STRING {
+        if key == wanted && ty == GGUF_STRING {
             return Ok(Some(read_string(&mut r, 1 << 16)?));
         }
         skip_value(&mut r, ty)?;

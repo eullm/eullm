@@ -1037,39 +1037,79 @@ size, or why it is off. `bench/prefetch_check.sh` compares the answers, the
 speeds and the cache of each setting on any MoE (`docs/moe-offload-plan.md`,
 phase 6, has the measurements).
 
-## Speculative decoding with the model's MTP head (`--mtp N`)
+## Speculative decoding with the model's MTP head (`--mtp`)
 
 Some models are trained with a multi-token prediction (MTP) head: a small
-extra layer that guesses the tokens after the next one. Qwen3.5 and Qwen3.6
-have one. With `--mtp N`, after each token the model writes the head drafts
+extra layer that guesses the tokens after the next one. Qwen3.5, 3.6, 3.8 and
+Qwen4 have one. With `--mtp N`, after each token the model writes the head drafts
 up to N more, one decode of the model reads them all, and the model's own
 sampler picks a token at each position in turn: every draft it agrees with
 is kept, the first it does not is replaced by its own pick, and the rest are
 taken back from the memory. One decode can settle several tokens, and every
 token is still the model's choice.
 
+### On by itself (`--mtp auto`, the default)
+
+Nothing to ask for: a model whose head was measured to pay (the families
+above) drafts when
+
+- it runs on a GPU, sized by `--fit`, one request at a time (`--batch-size 1`,
+  the default). On the CPU alone the head costs what it saves;
+- the head has room beside it. It never takes a layer off the GPU, nor
+  unloads another model, and a head in a file of its own takes no more than a
+  third of an expert cache's room. Where it does not fit, one line says so and
+  the model runs as it did without drafts.
+
+How many tokens ahead is measured while the model writes: it tries none, one,
+two and three, keeps the one that writes the most tokens per second, and looks
+again at the others from time to time, since code keeps more drafts than
+prose. If none pays the head rests, costs nothing, and is tried again in a
+later answer. With images or audio in the conversation the model writes
+without drafts; the next conversation of text alone drafts again.
+
+The head comes from, in this order:
+
+1. the model's own GGUF, when its conversion kept it;
+2. a `mtp-<model>-<quantization>.gguf` beside the weights, in their `MTP/`
+   folder or in the folder above;
+3. one downloaded before, in `mtp-heads/` of the model store;
+4. the repository the model came from, where publishers such as unsloth keep
+   it in a file of its own. `eullm pull` fetches it with the model. `eullm run`
+   downloads it if it is missing, once, also for a file started from any
+   folder: the repository is then worked out from the publisher the GGUF
+   names and the file's name. The folders of your disk are not sent. Offline,
+   or if the download fails, the model starts without drafts.
+
+`eullm serve`, and a model chosen from the chat's menu, use the heads already
+on the disk and download nothing: a request does not wait for some GB. Run
+`eullm pull` once for those. `eullm rm` leaves a downloaded head where it is,
+since the model's other quantizations use it, and prints its path.
+
+`--mtp 0` (or `off`) turns all of it off, the download included. `--mtp N`
+drafts N tokens whatever they give, for any model with a head, and finds or
+downloads the head in the same way without weighing its room.
+
 ```bash
-eullm serve --default-model ./Qwen3.5-9B-Q4_K_M.gguf --mtp 2
+eullm run ./Qwen3.5-9B-Q4_K_M.gguf            # drafts by itself
+eullm run ./Qwen3.5-9B-Q4_K_M.gguf --mtp 2    # always two
+eullm run ./Qwen3.5-9B-Q4_K_M.gguf --mtp 0    # never
 ```
 
-What it needs:
+### What it needs
 
 - **A GGUF that still carries the MTP layers.** Most conversions drop them.
   unsloth publishes `*-MTP-GGUF` repositories that keep them
   (`unsloth/Qwen3.5-9B-MTP-GGUF`, `unsloth/Qwen3.6-35B-A3B-MTP-GGUF`, ...);
-  llama.cpp's `convert_hf_to_gguf.py` keeps them unless told `--no-mtp`. A
-  model without them loads normally, and the startup log says why `--mtp`
-  is off.
+  llama.cpp's `convert_hf_to_gguf.py` keeps them unless told `--no-mtp`. Or
+  the head in a file of its own. A model with neither loads normally, and with
+  `--mtp N` the startup log says why it does not draft.
 - **One request at a time**, `--batch-size 1`, the default. With more slots
   `--mtp` is off, and the log says so.
-- **No projector.** A model with one (a vision repo's `mmproj-*.gguf`) is
-  served by the sequential engine, which does not draft. unsloth's MTP
-  repositories ship one and a pull fetches it, so with `--mtp` a projector
-  found for the model gives way: it loads text only, and one log line says
-  so. Without `--mtp` it loads with its projector and reads images. A
-  projector passed with `--mmproj` stays, and the line says `--mtp` does
-  nothing for that model. Until this was fixed `--mtp` did nothing on these
-  models without saying so: on LUMI-G they wrote no draft at all.
+- **Text.** A model loaded with its projector (a vision repo's
+  `mmproj-*.gguf`) drafts in conversations of text alone, and writes without
+  drafts where there are images or audio. With `--mtp N` a projector found
+  for the model still gives way, so that the head has its memory: it loads
+  text only, and one log line says so. One passed with `--mmproj` stays.
 - An architecture llama.cpp drafts for: Qwen3.5/3.6 (`qwen35`, `qwen35moe`)
   and the others its MTP drafter supports. Qwen3.8-Flash-Next (`qwen4exp`)
   has its head in a file of its own: see `--mtp-model` below.
@@ -1124,9 +1164,10 @@ eullm serve --default-model ./Qwen3.8-Flash-Next-IQ2_XS.gguf --moe-cache auto \
 
 The head is loaded on the GPU beside the model and its draft context reads
 the model's own state, as with a head inside the GGUF; `--fit` counts the
-file and the context in what it reserves. Without `--mtp` the flag does
-nothing and the log says so; if the file cannot be loaded the model runs
-without drafts.
+file and the context in what it reserves. `--mtp auto` finds or downloads
+this file by itself when it has room; on a 16 GB card this model's does not,
+and naming it uses it all the same. With `--mtp 0` the flag does nothing and
+the log says so; if the file cannot be loaded the model runs without drafts.
 
 Measured on an RTX 5070 Ti (PCIe 4.0 x16), Qwen3.8-Flash-Next IQ2_XS (68 GB
 in two files, the experts pinned in RAM, `--moe-cache 5500`, 8,192 tokens of
@@ -1610,8 +1651,8 @@ is content-addressed and auto-detects image vs audio from the file bytes.
 >   start. Qwen-VL and other causal
 >   projectors read a large image a micro-batch at a time. A slot that read
 >   an image is not reused for the next
->   turn's prompt, which is read whole again. `--mtp` does not draft for a
->   model loaded with its projector. A multimodal model used for text alone
+>   turn's prompt, which is read whole again. The MTP head (`--mtp`) does not
+>   draft in a conversation with images or audio. A multimodal model used for text alone
 >   (RAG, rewriting, grading) can be loaded without its projector with
 >   `--no-mmproj`, which refuses requests with images or audio.
 > - Web Chat UI accepts **both images and audio** as of v0.6.2 — 📎 attach or

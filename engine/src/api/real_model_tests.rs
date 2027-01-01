@@ -1349,7 +1349,7 @@ async fn real_model_mtp_drafts_do_not_change_the_answer() {
     use std::sync::atomic::Ordering;
 
     let server = start_on(&mtp_test_model(), &["mtp-model"], |state| {
-        state.mtp = 2;
+        state.mtp = crate::mtp::MtpAsk::Fixed(2);
     })
     .await;
     let body = json!({
