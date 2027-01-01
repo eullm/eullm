@@ -1,0 +1,35 @@
+DFlash: a block for the drafts the caller asks for
+
+draft-dflash and draft-dflash2 decode a block for the n_max they were made with and have the surplus
+cut afterwards. EuLLM changes the length of the drafts while it writes (--mtp auto): with room for
+five drafts, a step that used three paid for the block of five (Qwen4-35B-A3B on an RTX 5070 Ti: 1.72
+ms instead of 1.52), and its positions see one another where the draft's attention is not causal, so
+the three were not those of a block of three either. Nothing changes for a caller that always asks
+for the same number.
+
+EuLLM patch on b13685.
+
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index cb3ce7a..8b4ca7b 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1408,7 +1408,8 @@ public:
+ 
+             const int32_t n = (int32_t) dp.pos0;
+ 
+-            const int32_t n_draft = params.n_max;
++            // EuLLM: a block for the drafts this call asks for, not for the longest one
++            const int32_t n_draft = dp.n_max > 0 ? std::min(params.n_max, dp.n_max) : params.n_max;
+             const int32_t n_block_tokens = n_draft + 1;
+             i_block_beg[seq_id] = batch.size();
+             n_block    [seq_id] = n_block_tokens;
+@@ -1797,7 +1798,8 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
+ 
+             const int32_t n = (int32_t) dp.pos0;
+ 
+-            const int32_t n_draft = params.n_max;
++            // EuLLM: a block for the drafts this call asks for, not for the longest one
++            const int32_t n_draft = dp.n_max > 0 ? std::min(params.n_max, dp.n_max) : params.n_max;
+             const int32_t n_block_tokens = n_draft + 1;
+             i_block_beg[seq_id] = batch.size();
+             n_block    [seq_id] = n_block_tokens;

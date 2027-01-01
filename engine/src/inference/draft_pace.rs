@@ -11,16 +11,24 @@
 //! averages.
 //!
 //! The shares come from every step, whatever its length, and weigh the last
-//! fifty or so. The times come from probes: now and then a few steps are
-//! taken with another length, and compared with the steps in use right before
-//! and right after them. Only that ratio is kept. Times of different moments
-//! are never compared, because a step slows down and speeds up as an expert
-//! cache fills: three drafts stayed on prose for that, where two wrote 15%
-//! more (Qwen4-35B-A3B on an RTX 5070 Ti, prose after code).
+//! hundred or so. They depend on the text far more than on the place of a draft
+//! (16,000 steps of Qwen4-35B-A3B with a DFlash2 draft: 0.53 on prose, 0.84 on
+//! maths, at every place), so what the first drafts do tells of the ones not
+//! tried.
 //!
-//! A probe goes to the length most likely to be the better one, mostly a
-//! neighbour of the one in use, so it costs next to nothing. Visiting every
-//! length each time, as before, took a third of an 800-token answer.
+//! The times come from probes: a few steps taken with another length, and
+//! compared with the steps in use right before and right after them. Only that
+//! ratio is kept. Times of different moments are never compared, because a
+//! step slows down and speeds up as an expert cache fills: three drafts stayed
+//! on prose for that, where two wrote 15% more (Qwen4-35B-A3B on an RTX 5070
+//! Ti, prose after code).
+//!
+//! Changing length costs by itself: llama.cpp builds the graph of the new
+//! batch size at the first step, and the GPU backend captures it at the
+//! second, 13 ms in all there, as much as a step. Ten changes an answer made
+//! the choice lose 3% to a fixed length. So the cost of a change is measured,
+//! another length must earn it back, and probes are rare: the ratio of two
+//! lengths is the machine's, and changes little.
 //!
 //! Comparing the speeds of stretches written with each length, the obvious
 //! way, takes hundreds of steps to tell 5% apart: the tokens of a step vary
@@ -34,34 +42,43 @@ pub const AUTO_MAX_DRAFTS: u32 = 3;
 pub const AUTO_MAX_BLOCK_DRAFTS: u32 = 5;
 
 /// What one more step leaves of the ones before it, in the shares of drafts
-/// kept: about the last fifty count.
-const KEPT_DECAY: f64 = 0.98;
+/// kept: about the last hundred count.
+const KEPT_DECAY: f64 = 0.99;
 /// What a new prompt leaves of them: its text may be another.
-const KEPT_AT_PROMPT: f64 = 0.5;
-/// The share of first drafts kept that is assumed before any was tried.
-const KEPT_PRIOR: f64 = 0.75;
-/// How many observations that assumption is worth.
-const PRIOR_WEIGHT: f64 = 6.0;
+const KEPT_AT_PROMPT: f64 = 0.1;
+/// The share of drafts kept that is assumed before any was tried, and how
+/// many observations that assumption is worth.
+const KEPT_PRIOR: f64 = 0.7;
+const PRIOR_WEIGHT: f64 = 12.0;
+/// How many observations the share of all the drafts is worth in the share of
+/// one place.
+const POOL_WEIGHT: f64 = 30.0;
 /// How much longer a step takes with 0, 1, 2, ... drafts, until measured; a
 /// draft more than these adds the last difference again.
 const COST_PRIOR: [f64; 3] = [1.0, 1.45, 1.65];
 /// Steps timed with the length probed, and with the one in use on each side.
-/// One more at each change is not timed: it builds the graph of the new batch
-/// size.
-const PROBE_STEPS: usize = 6;
+const PROBE_STEPS: usize = 16;
+/// Steps after a change that are slower for it, and not timed with the others.
+const CHANGE_STEPS: u32 = 2;
 /// The least weight of a new probe in a length's time: a moving average over
 /// the last few.
 const PROBE_WEIGHT: f64 = 0.25;
+/// How far, as a logarithm, the first probe of a length has to be from the
+/// time assumed for it to replace it whole.
+const FAR_OFF: f64 = 0.10;
 /// Steps between two probes: at first, and at most (doubled each time).
-const PROBE_FIRST: u32 = 12;
-const PROBE_LAST: u32 = 192;
+const PROBE_FIRST: u32 = 24;
+const PROBE_LAST: u32 = 1536;
 /// How much better than measured a length may still be after one probe, for
 /// the choice of what to probe; less with more of them.
-const DOUBT: f64 = 0.10;
+const DOUBT: f64 = 0.06;
 /// A length has to be expected this much faster than the one in use to
-/// replace it, and the one in use to have served this many steps.
-const SWITCH_GAIN: f64 = 1.05;
-const MIN_STAY: u32 = 16;
+/// replace it, beyond what the change costs, which it is given this many
+/// steps to earn back, with the way back; and the one in use to have served
+/// this many steps.
+const SWITCH_GAIN: f64 = 1.03;
+const EARN_BACK: f64 = 200.0;
+const MIN_STAY: u32 = 24;
 /// Probes in a row without drafts winning before the head is put to rest.
 const PROBES_TO_REST: u32 = 3;
 /// Steps the head rests, the first time and at most (doubled each time).
@@ -95,8 +112,14 @@ pub struct DraftPace {
     /// The number in use.
     now: usize,
     phase: Phase,
-    /// The next step is the first with this length, or after a prompt.
-    unsettled: bool,
+    /// Steps left that are slower for a change of length, or for a prompt,
+    /// and whether it was a change.
+    unsettled: u32,
+    changed: bool,
+    /// Seconds a change of length costs, a moving average; and the change
+    /// under way so far.
+    change_secs: f64,
+    changing: f64,
     /// The last times of the length in use, up to `PROBE_STEPS`, before a
     /// probe; of the length probed; and of the one in use after it.
     before: Vec<f64>,
@@ -113,9 +136,11 @@ pub struct DraftPace {
 }
 
 impl DraftPace {
-    /// Up to `max` drafts, starting from two.
+    /// Up to `max` drafts, starting from two, or from three where five are
+    /// within reach: a block drafted in one pass.
     pub fn new(max: u32) -> Self {
         let max = max as usize;
+        let start = if max > AUTO_MAX_DRAFTS as usize { 3 } else { 2 };
         let cost = |n: usize| {
             let last = COST_PRIOR.len() - 1;
             let more = n.saturating_sub(last) as f64;
@@ -126,9 +151,12 @@ impl DraftPace {
             cost: (0..=max).map(cost).collect(),
             probed: vec![0; max + 1],
             secs: None,
-            now: max.min(2),
+            now: max.min(start),
             phase: Phase::Steady,
-            unsettled: true,
+            unsettled: CHANGE_STEPS,
+            changed: false,
+            change_secs: 0.0,
+            changing: 0.0,
             before: Vec::new(),
             during: Vec::new(),
             after: Vec::new(),
@@ -161,10 +189,18 @@ impl DraftPace {
     pub fn at_prompt(&mut self) -> bool {
         // A probe under way goes on: where every answer is a tool call of a
         // few steps, none would ever end otherwise.
-        self.unsettled = true;
+        self.unsettled = self.unsettled.max(1);
         for (kept, tried) in &mut self.kept {
             *kept *= KEPT_AT_PROMPT;
             *tried *= KEPT_AT_PROMPT;
+        }
+        // The graph is another after a prompt in any case: a change is free.
+        if self.phase == Phase::Steady && self.resting.is_none() {
+            let rate = |n: usize| self.rate(n).unwrap_or(0.0);
+            let best = (0..self.cost.len())
+                .filter(|&n| n == self.now || self.probed[n] > 0)
+                .max_by(|&a, &b| rate(a).total_cmp(&rate(b)));
+            self.take(best.unwrap_or(self.now));
         }
         if self.resting != Some(0) {
             return false;
@@ -198,8 +234,19 @@ impl DraftPace {
         if asked != self.drafts() || !secs.is_finite() || secs <= 0.0 {
             return false;
         }
-        if self.unsettled {
-            self.unsettled = false;
+        if self.unsettled > 0 {
+            self.unsettled -= 1;
+            if self.changed {
+                // Against the time expected of this length.
+                let length = self.drafts();
+                let usual = (self.cost[length] - self.cost[self.now]).exp();
+                self.changing += secs - self.secs.unwrap_or(secs) * usual;
+                if self.unsettled == 0 {
+                    self.changed = false;
+                    let cost = self.changing.max(0.0);
+                    self.change_secs += 0.3 * (cost - self.change_secs);
+                }
+            }
             return false;
         }
         match self.phase {
@@ -214,16 +261,16 @@ impl DraftPace {
                 if self.stayed >= MIN_STAY && self.settle() {
                     return false;
                 }
-                if self.until_probe == 0 && self.before.len() == PROBE_STEPS {
-                    self.start_probe();
-                }
-                false
+                // A text that asks for a length never measured does not wait.
+                let due = self.until_probe == 0
+                    || (self.stayed >= MIN_STAY && self.faster(false).is_some());
+                due && self.before.len() == PROBE_STEPS && self.start_probe()
             }
             Phase::Probing(n) => {
                 self.during.push(secs);
                 if self.during.len() == PROBE_STEPS {
                     self.phase = Phase::Back(n);
-                    self.unsettled = true;
+                    self.change();
                 }
                 false
             }
@@ -236,13 +283,15 @@ impl DraftPace {
 
     /// Tokens a step with `n` drafts writes on average.
     fn tokens(&self, n: usize) -> f64 {
-        let (mut tokens, mut all_kept, mut before) = (1.0, 1.0, KEPT_PRIOR);
+        let (kept, tried) = self
+            .kept
+            .iter()
+            .fold((0.0, 0.0), |all, seen| (all.0 + seen.0, all.1 + seen.1));
+        let pool = (kept + PRIOR_WEIGHT * KEPT_PRIOR) / (tried + PRIOR_WEIGHT);
+        let (mut tokens, mut all_kept) = (1.0, 1.0);
         for &(kept, tried) in &self.kept[..n] {
-            // Little seen, a draft is taken to be kept as the one before it.
-            let share = (kept + PRIOR_WEIGHT * before) / (tried + PRIOR_WEIGHT);
-            all_kept *= share;
+            all_kept *= (kept + POOL_WEIGHT * pool) / (tried + POOL_WEIGHT);
             tokens += all_kept;
-            before = share;
         }
         tokens
     }
@@ -255,7 +304,7 @@ impl DraftPace {
     }
 
     /// What was chosen and why, for the log: the tokens per second expected
-    /// with no draft, one, two, ...
+    /// with no draft, one, two, ..., and the time lost at each change.
     pub fn summary(&self) -> String {
         let speeds: Vec<String> = (0..self.cost.len())
             .map(|n| self.rate(n).map_or("-".into(), |r| format!("{r:.1}")))
@@ -266,56 +315,83 @@ impl DraftPace {
             "the head rests".to_string()
         };
         format!(
-            "{state}; tokens/s expected with 0, 1, 2, ... drafts: {}",
-            speeds.join(", ")
+            "{state}; tokens/s expected with 0, 1, 2, ... drafts: {}; \
+             another length costs {:.1} ms",
+            speeds.join(", "),
+            self.change_secs * 1000.0
         )
     }
 
-    /// Change length if another is expected to be faster by enough, among
-    /// those measured. Returns whether it did.
-    fn settle(&mut self) -> bool {
-        let rate = |n: usize| self.rate(n).unwrap_or(0.0);
-        let best = (0..self.cost.len())
-            .filter(|&n| n != self.now && self.probed[n] > 0)
-            .max_by(|&a, &b| rate(a).total_cmp(&rate(b)));
-        let Some(best) = best.filter(|&n| rate(n) > rate(self.now) * SWITCH_GAIN) else {
-            return false;
-        };
-        self.secs = self
-            .secs
-            .map(|s| s * (self.cost[best] - self.cost[self.now]).exp());
-        self.now = best;
-        self.unsettled = true;
+    /// `n` is the length in use from here on.
+    fn take(&mut self, n: usize) {
+        if n == self.now {
+            return;
+        }
+        let ratio = (self.cost[n] - self.cost[self.now]).exp();
+        self.secs = self.secs.map(|secs| secs * ratio);
+        self.now = n;
         self.stayed = 0;
         self.before.clear();
-        // Its neighbours are others now.
-        self.interval = PROBE_FIRST;
-        self.until_probe = self.until_probe.min(PROBE_FIRST);
+    }
+
+    /// The next steps are of another length.
+    fn change(&mut self) {
+        self.unsettled = CHANGE_STEPS;
+        self.changed = true;
+        self.changing = 0.0;
+    }
+
+    /// The measured length expected to be faster than the one in use by enough
+    /// to pay for the change; or, of those not measured yet, the one that may
+    /// be.
+    fn faster(&self, measured: bool) -> Option<usize> {
+        let rate = |n: usize| self.rate(n).unwrap_or(0.0);
+        let secs = self.secs.unwrap_or(f64::INFINITY);
+        let needed = SWITCH_GAIN + 2.0 * self.change_secs / (EARN_BACK * secs);
+        let needed = needed - if measured { 0.0 } else { DOUBT };
+        (0..self.cost.len())
+            .filter(|&n| n != self.now && (self.probed[n] > 0) == measured)
+            .filter(|&n| rate(n) > rate(self.now) * needed)
+            .max_by(|&a, &b| rate(a).total_cmp(&rate(b)))
+    }
+
+    /// Change length if a measured one is faster. Returns whether it did.
+    fn settle(&mut self) -> bool {
+        let Some(best) = self.faster(true) else {
+            return false;
+        };
+        self.take(best);
+        self.change();
         true
     }
 
     /// Probe the length that may be the fastest, for all that is known: the
-    /// less it was measured, the more it is given.
-    fn start_probe(&mut self) {
+    /// less it was measured, the more it is given. None if none may be.
+    /// Returns `true` when that put the head to rest.
+    fn start_probe(&mut self) -> bool {
         let hope = |n: usize| {
             let doubt = DOUBT / f64::from(self.probed[n].max(1)).sqrt();
             let unseen = if self.probed[n] == 0 { DOUBT } else { 0.0 };
             self.rate(n).unwrap_or(0.0) * (1.0 + doubt + unseen)
         };
-        // One step at a time past what was measured, and no drafts at all.
-        let near = |n: usize| n.abs_diff(self.now) <= 1 || n == 0 || self.probed[n] > 0;
+        // Not far past what was measured.
+        let near = |n: usize| n.abs_diff(self.now) <= 2 || self.probed[n] > 0;
         let next = (0..self.cost.len())
             .filter(|&n| n != self.now && near(n))
+            .filter(|&n| hope(n) > self.rate(self.now).unwrap_or(0.0))
             .max_by(|&a, &b| hope(a).total_cmp(&hope(b)));
-        // No drafts at all are measured once in any case.
-        let plain = self.now != 0 && self.probed[0] == 0 && self.probed[self.now] > 1;
-        let Some(next) = (if plain { Some(0) } else { next }) else {
-            return;
+        // No drafts at all are measured first, and in any case: whether to
+        // draft matters more than how much.
+        let plain = self.now != 0 && self.probed[0] == 0;
+        let Some(next) = plain.then_some(0).or(next) else {
+            self.until_probe = PROBE_FIRST;
+            return self.rest_if_useless();
         };
         self.during.clear();
         self.after.clear();
         self.phase = Phase::Probing(next);
-        self.unsettled = true;
+        self.change();
+        false
     }
 
     /// The probe of `n` is over: its time against the mean of the steps
@@ -325,8 +401,17 @@ impl DraftPace {
         let measured = typical(&self.during).ln() - around;
         self.probed[n] = self.probed[n].saturating_add(1);
         self.probed[self.now] = self.probed[self.now].saturating_add(1);
-        let weight = (1.0 / f64::from(self.probed[n])).max(PROBE_WEIGHT);
-        let off = weight * (measured - (self.cost[n] - self.cost[self.now]));
+        let off = measured - (self.cost[n] - self.cost[self.now]);
+        // The time assumed at the start counts as a probe, one of sixteen
+        // steps being off by a few percent itself, unless it is plainly not
+        // this machine's.
+        let first = self.probed[n] == 1 && off.abs() > FAR_OFF;
+        let weight = if first {
+            1.0
+        } else {
+            (1.0 / f64::from(self.probed[n] + 1)).max(PROBE_WEIGHT)
+        };
+        let off = weight * off;
         // A length past it that was never measured goes along with it.
         let now = self.now;
         for m in 0..self.cost.len() {
@@ -341,6 +426,12 @@ impl DraftPace {
         self.until_probe = self.interval;
         self.interval = (self.interval * 2).min(PROBE_LAST);
         self.settle();
+        self.rest_if_useless()
+    }
+
+    /// What to probe was looked at: if no drafts are in use again, put the
+    /// head to rest. Returns whether it did.
+    fn rest_if_useless(&mut self) -> bool {
         self.probes_without = if self.now == 0 {
             self.probes_without + 1
         } else {
@@ -384,6 +475,11 @@ mod tests {
         secs: [f64; MOST + 1],
         kept: [f64; MOST],
         seed: u64,
+        /// Seconds the first and the second step after a change of length take
+        /// beside, the length of the last step, and the steps since a change.
+        change: [f64; 2],
+        last: usize,
+        since: usize,
         /// Tokens written and seconds spent.
         tokens: f64,
         time: f64,
@@ -395,6 +491,9 @@ mod tests {
                 secs,
                 kept,
                 seed: 7,
+                change: [0.0; 2],
+                last: usize::MAX,
+                since: 2,
                 tokens: 0.0,
                 time: 0.0,
             }
@@ -426,7 +525,10 @@ mod tests {
                     kept += 1;
                 }
                 let jitter = 0.95 + 0.1 * self.random();
-                let secs = self.secs[n] * slow(step) * jitter;
+                self.since = if n == self.last { self.since + 1 } else { 0 };
+                self.last = n;
+                let change = self.change.get(self.since).copied().unwrap_or(0.0);
+                let secs = self.secs[n] * slow(step) * jitter + change;
                 pace.record(n, n, kept, secs);
                 self.tokens += 1.0 + kept as f64;
                 self.time += secs;
@@ -562,8 +664,8 @@ mod tests {
         assert!(!pace.head_reads(), "it wakes only where a prompt is read");
         assert!(pace.at_prompt());
         assert!(pace.head_reads());
-        world.write(&mut pace, 40, STEADY);
-        assert!(!pace.head_reads(), "one round is enough the second time");
+        world.write(&mut pace, 80, STEADY);
+        assert!(!pace.head_reads(), "one probe is enough the second time");
         world.write(&mut pace, REST_FIRST, STEADY);
         assert!(!pace.at_prompt(), "the second rest is longer");
     }
@@ -621,49 +723,38 @@ mod tests {
     }
 
     /// A DFlash2 draft on Qwen4-35B-A3B and an RTX 5070 Ti, four texts in
-    /// turn: each is written about as fast as with the best fixed length for
-    /// it, which is not the same for all, and the length changes seldom.
+    /// turn with the times and shares measured there, where the two steps
+    /// after a change of length take 5 and 8 ms more: written faster than with
+    /// three drafts always, the best single length, and with few changes. Ten
+    /// of them an answer cost 3%.
     #[test]
-    fn four_texts_are_each_written_near_their_best_length() {
+    fn four_texts_are_written_faster_than_with_any_one_length() {
         let texts = [
-            (
-                [7.5, 11.2, 12.2, 13.3, 15.2, 16.8],
-                [0.66, 0.60, 0.55, 0.55, 0.50],
-            ),
-            (
-                [7.5, 11.2, 12.2, 13.5, 14.7, 16.8],
-                [0.75, 0.70, 0.66, 0.60, 0.55],
-            ),
-            (
-                [7.5, 11.3, 12.5, 14.0, 15.6, 17.6],
-                [0.86, 0.84, 0.82, 0.78, 0.75],
-            ),
-            (
-                [8.2, 12.8, 14.4, 15.6, 16.3, 18.8],
-                [0.84, 0.80, 0.77, 0.74, 0.70],
-            ),
+            ([7.4, 10.6, 11.6, 13.2, 14.5, 15.8], 0.53),
+            ([7.4, 10.9, 12.0, 13.8, 15.2, 16.7], 0.65),
+            ([7.6, 11.2, 12.7, 14.4, 16.1, 17.7], 0.84),
+            ([8.0, 12.3, 14.0, 15.9, 17.7, 19.6], 0.83),
         ];
-        let (mut reached, mut changes) = (0.0, 0);
+        let (mut gain, mut changes) = (0.0, 0);
         for seed in 0..50 {
             let mut pace = DraftPace::new(5);
             let mut world = World::new([7.5e-3; 6], [0.5; 5]);
+            world.change = [5e-3, 8e-3];
             world.seed = seed;
-            for (ms, kept) in texts {
+            for (ms, kept) in texts.iter().cycle().take(20) {
                 world.secs = ms.map(|ms| ms / 1000.0);
-                world.kept = kept;
+                world.kept = [*kept; 5];
                 (world.tokens, world.time) = (0.0, 0.0);
                 pace.at_prompt();
-                let mut before = pace.now;
                 while world.tokens < 800.0 {
                     world.write(&mut pace, 1, STEADY);
-                    changes += u32::from(pace.now != before);
-                    before = pace.now;
+                    changes += u32::from(world.since == 0);
                 }
-                let best = (0..=5).map(|n| world.ideal(n)).fold(0.0, f64::max);
-                reached += world.rate() / best;
+                gain += (world.rate() / world.ideal(3)).ln();
             }
         }
-        assert!(reached / 200.0 > 0.97, "{}", reached / 200.0);
-        assert!(changes < 200 * 4, "{changes} changes in 200 answers");
+        let gain = (gain / 1000.0).exp();
+        assert!(gain > 1.01, "{gain}");
+        assert!(changes < 2 * 1000, "{changes} changes in 1000 answers");
     }
 }

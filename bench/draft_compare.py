@@ -14,7 +14,8 @@ Prints the medians: tokens/s with the lowest and the highest run, tokens per
 step, the time of a step, the tokens one drafts, and, where the model reads
 its experts through a cache in VRAM, the distinct experts a step reads, the
 share of them the cache held and the MiB copied from RAM. A draft pays when
-the tokens of a step grow more than its time. Every run is in --out as JSON,
+the tokens of a step grow more than its time. Then the VRAM each server held
+at the end, on an NVIDIA card. Every run is in --out as JSON,
 with the servers' logs; --steps adds every step of every answer, steps.csv.
 """
 
@@ -137,6 +138,20 @@ def measure(base, question, tokens):
     return run
 
 
+def vram(pid):
+    """MiB the process holds on the NVIDIA cards, None where it cannot be told."""
+    query = ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]
+    try:
+        answer = subprocess.run(
+            query, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = [line.split(",") for line in answer.stdout.splitlines()]
+    used = [int(mib) for of, mib in lines if of.strip() == str(pid) and mib.strip().isdigit()]
+    return sum(used) if used else None
+
+
 COLUMNS = {
     "tok_step": ("tok/step", 9, 2),
     "ms_step": ("ms/step", 8, 1),
@@ -195,6 +210,7 @@ def main():
         env["RUST_LOG"] = "info,eullm_engine::draft_steps=trace"
         steps = open(a.out / "steps.csv", "w", encoding="utf-8")
         print(f"entry,kind,run,{STEP}", file=steps)
+    held = {}
     results = {entry: {kind: [] for kind in QUESTIONS} for entry in a.entries}
     try:
         for entry in a.entries:
@@ -230,6 +246,7 @@ def main():
                         results[entry][kind].append(measured)
                         print(f"{kind} {measured['tok_s']:.1f}  ", end="", flush=True)
                     print(flush=True)
+                held[entry] = vram(server.pid)
             finally:
                 server.terminate()
                 server.wait()
@@ -240,6 +257,10 @@ def main():
         steps.close()
         print(f"every step: {a.out / 'steps.csv'}")
     report(results, a.entries)
+    for entry, mib in held.items():
+        if mib is not None:
+            print(f"{entry:10} {mib} MiB of VRAM at the end")
+
 
 if __name__ == "__main__":
     main()
