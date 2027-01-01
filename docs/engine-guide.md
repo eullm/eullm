@@ -1063,14 +1063,16 @@ above) drafts when
 How many tokens ahead is measured while the model writes, up to three with an
 MTP head and five with a DFlash2 draft model: the number that writes the most
 tokens for the time of a whole step, proposing the drafts and checking them.
-How many drafts are kept is a moving average of the last hundred steps or so.
-How long a step takes is compared now and then, for sixteen steps, with the
-length most likely to be better, against the steps right before and after.
-Changing length costs by itself, since the GPU's graph is prepared again: two
-slower steps, 13 ms in all on an RTX 5070 Ti with Qwen4-35B-A3B. That cost is
-measured too, and another length is taken only when it is expected to be 3%
-faster and to earn the change back within 200 steps, so the choice does not
-swing. If none pays the head rests, costs nothing, and is
+How many drafts are kept is a moving average of the last sixty steps or so.
+What a step takes is split in two. What it computes depends on the length: now
+and then sixteen steps are taken with another one and compared with the steps
+beside them, also at the start of some answers, so that no length stays ruled
+out. The experts it copies from RAM, with an expert cache, depend on the text
+and the moment, and are not taken for the cost of a length. Changing length
+costs by itself, since the GPU's graph is prepared again: two slower steps, 13
+ms in all on an RTX 5070 Ti with Qwen4-35B-A3B. That cost is measured too, and
+another length is taken only when it is expected to be 3% faster and to earn
+the change back within 200 steps, so the choice does not swing. If none pays the head rests, costs nothing, and is
 tried again in a later answer. After each answer the log has the number in
 use and the tokens per second expected with none, one, two, ... (`MTP auto: 2
 drafts a step; ...`). With images or audio in the conversation the model writes

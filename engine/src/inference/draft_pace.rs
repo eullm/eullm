@@ -11,24 +11,34 @@
 //! averages.
 //!
 //! The shares come from every step, whatever its length, and weigh the last
-//! hundred or so. They depend on the text far more than on the place of a draft
+//! sixty or so. They depend on the text far more than on the place of a draft
 //! (16,000 steps of Qwen4-35B-A3B with a DFlash2 draft: 0.53 on prose, 0.84 on
 //! maths, at every place), so what the first drafts do tells of the ones not
 //! tried.
 //!
-//! The times come from probes: a few steps taken with another length, and
-//! compared with the steps in use right before and right after them. Only that
-//! ratio is kept. Times of different moments are never compared, because a
-//! step slows down and speeds up as an expert cache fills: three drafts stayed
-//! on prose for that, where two wrote 15% more (Qwen4-35B-A3B on an RTX 5070
-//! Ti, prose after code).
+//! The time of a step is two things. What it computes is the length's: 10.3
+//! ms with two drafts, 11.3 with three, 13.4 with five, on every text
+//! (Qwen4-35B-A3B on an RTX 5070 Ti). The experts it copies from RAM are the
+//! text's and the moment's, and come in bursts: up to half the step. Taken
+//! together, three drafts measured while the expert cache filled looked
+//! slower than four measured after, and were never used again, for 5,000
+//! steps. So the bytes copied are taken out of the time, by what a byte is
+//! seen to cost, and put back for every length alike, a little more for the
+//! longer ones.
+//!
+//! What a length computes comes from probes: a few steps taken with it, and
+//! compared with the steps in use right before and right after. Only that
+//! ratio is kept, with how uncertain it is, and a noisy probe changes it
+//! little. Lengths near each other correct each other. The doubt grows again
+//! with time, and now and then an answer starts with the length least certain:
+//! none stays ruled out.
 //!
 //! Changing length costs by itself: llama.cpp builds the graph of the new
 //! batch size at the first step, and the GPU backend captures it at the
 //! second, 13 ms in all there, as much as a step. Ten changes an answer made
 //! the choice lose 3% to a fixed length. So the cost of a change is measured,
-//! another length must earn it back, and probes are rare: the ratio of two
-//! lengths is the machine's, and changes little.
+//! and another length must earn it back; at a new prompt it is free, the graph
+//! being another there in any case.
 //!
 //! Comparing the speeds of stretches written with each length, the obvious
 //! way, takes hundreds of steps to tell 5% apart: the tokens of a step vary
@@ -42,8 +52,8 @@ pub const AUTO_MAX_DRAFTS: u32 = 3;
 pub const AUTO_MAX_BLOCK_DRAFTS: u32 = 5;
 
 /// What one more step leaves of the ones before it, in the shares of drafts
-/// kept: about the last hundred count.
-const KEPT_DECAY: f64 = 0.99;
+/// kept: about the last sixty count.
+const KEPT_DECAY: f64 = 0.985;
 /// What a new prompt leaves of them: its text may be another.
 const KEPT_AT_PROMPT: f64 = 0.1;
 /// The share of drafts kept that is assumed before any was tried, and how
@@ -60,18 +70,35 @@ const COST_PRIOR: [f64; 3] = [1.0, 1.45, 1.65];
 const PROBE_STEPS: usize = 16;
 /// Steps after a change that are slower for it, and not timed with the others.
 const CHANGE_STEPS: u32 = 2;
-/// The least weight of a new probe in a length's time: a moving average over
-/// the last few.
-const PROBE_WEIGHT: f64 = 0.25;
-/// How far, as a logarithm, the first probe of a length has to be from the
-/// time assumed for it to replace it whole.
-const FAR_OFF: f64 = 0.10;
+/// How far the times assumed may be from this machine's, as standard
+/// deviations of a logarithm: of what the first draft adds, of what each one
+/// more does, and of each length by itself.
+const DOUBT_FIRST: f64 = 0.3;
+const DOUBT_MORE: f64 = 0.1;
+const DOUBT_EACH: f64 = 0.06;
+/// What a length's time may drift from one probe to the next.
+const DRIFT: f64 = 0.02;
+/// The least a probe may be wrong by, and how many times more than its steps
+/// say, which are not independent: experts are copied in bursts.
+const PROBE_ERROR: f64 = 0.02;
+const IN_BURSTS: f64 = 2.0;
+/// A length is known, and can be taken, once its time against the one in use
+/// is less doubtful than this.
+const KNOWN: f64 = 0.10;
+/// Seconds a byte copied from RAM adds to a step, until measured (a PCIe 4.0
+/// x16 card's), and the weight of that, as the square of some bytes.
+const COPY_PRIOR: f64 = 1.0 / 27.0e9;
+const COPY_TRUST: f64 = 4.0e15;
+/// How the experts copied grow with the drafts: as if by these more tokens.
+/// Measured with 2 to 5 drafts, on four kinds of text.
+const COPY_BASE: f64 = 3.0;
+/// Prompts between two lengths timed again at the start of an answer: at
+/// first, and at most (doubled each time).
+const REVIEW_FIRST: u32 = 1;
+const REVIEW_LAST: u32 = 8;
 /// Steps between two probes: at first, and at most (doubled each time).
 const PROBE_FIRST: u32 = 24;
 const PROBE_LAST: u32 = 1536;
-/// How much better than measured a length may still be after one probe, for
-/// the choice of what to probe; less with more of them.
-const DOUBT: f64 = 0.06;
 /// A length has to be expected this much faster than the one in use to
 /// replace it, beyond what the change costs, which it is given this many
 /// steps to earn back, with the way back; and the one in use to have served
@@ -105,10 +132,21 @@ pub struct DraftPace {
     /// Logarithm of the time of a step with each length, of which only the
     /// differences mean something.
     cost: Vec<f64>,
-    /// Probes that measured each length; the ones in use count with them.
-    probed: Vec<u32>,
-    /// Seconds of a step with the length in use, a moving average.
-    secs: Option<f64>,
+    /// How uncertain they are: the covariance of each two. Lengths near each
+    /// other are wrong together, so the probe of one corrects the others.
+    doubt: Vec<Vec<f64>>,
+    /// Of a step with the length in use, as moving averages: the seconds it
+    /// computes, and the bytes of experts it waits for.
+    work: Option<f64>,
+    copied: f64,
+    /// What a byte copied adds to a step, from how the two move together
+    /// between a step and the next: the sums of their products and squares.
+    together: f64,
+    alone: f64,
+    last: Option<(f64, f64)>,
+    /// Prompts until a length is timed again, and the wait after that.
+    until_review: u32,
+    review: u32,
     /// The number in use.
     now: usize,
     phase: Phase,
@@ -149,8 +187,16 @@ impl DraftPace {
         Self {
             kept: vec![(0.0, 0.0); max],
             cost: (0..=max).map(cost).collect(),
-            probed: vec![0; max + 1],
-            secs: None,
+            doubt: (0..=max)
+                .map(|n| (0..=max).map(|m| assumed_doubt(n, m)).collect())
+                .collect(),
+            work: None,
+            copied: 0.0,
+            together: COPY_PRIOR * COPY_TRUST,
+            alone: COPY_TRUST,
+            last: None,
+            until_review: REVIEW_FIRST,
+            review: REVIEW_FIRST,
             now: max.min(start),
             phase: Phase::Steady,
             unsettled: CHANGE_STEPS,
@@ -198,10 +244,11 @@ impl DraftPace {
         if self.phase == Phase::Steady && self.resting.is_none() {
             let rate = |n: usize| self.rate(n).unwrap_or(0.0);
             let best = (0..self.cost.len())
-                .filter(|&n| n == self.now || self.probed[n] > 0)
+                .filter(|&n| self.known(n))
                 .max_by(|&a, &b| rate(a).total_cmp(&rate(b)));
             self.take(best.unwrap_or(self.now));
         }
+        self.review();
         if self.resting != Some(0) {
             return false;
         }
@@ -217,8 +264,16 @@ impl DraftPace {
 
     /// A step was taken: `asked` drafts asked for, `tried` checked, the first
     /// `kept` of them kept, in `secs` seconds. Returns `true` when this step
-    /// put the head to rest.
-    pub fn record(&mut self, asked: usize, tried: usize, kept: usize, secs: f64) -> bool {
+    /// put the head to rest. `copied` is the bytes of experts it waited for,
+    /// 0 where there is no expert cache or nothing counts them.
+    pub fn record(
+        &mut self,
+        asked: usize,
+        tried: usize,
+        kept: usize,
+        secs: f64,
+        copied: f64,
+    ) -> bool {
         if let Some(left) = self.resting.as_mut() {
             *left = left.saturating_sub(1);
             return false;
@@ -234,13 +289,15 @@ impl DraftPace {
         if asked != self.drafts() || !secs.is_finite() || secs <= 0.0 {
             return false;
         }
+        let work = (secs - copied * self.copy_secs()).max(0.1 * secs);
         if self.unsettled > 0 {
             self.unsettled -= 1;
+            self.last = None;
             if self.changed {
                 // Against the time expected of this length.
                 let length = self.drafts();
                 let usual = (self.cost[length] - self.cost[self.now]).exp();
-                self.changing += secs - self.secs.unwrap_or(secs) * usual;
+                self.changing += work - self.work.unwrap_or(work) * usual;
                 if self.unsettled == 0 {
                     self.changed = false;
                     let cost = self.changing.max(0.0);
@@ -249,13 +306,20 @@ impl DraftPace {
             }
             return false;
         }
+        if let Some((secs_before, copied_before)) = self.last.replace((secs, copied)) {
+            let more = copied - copied_before;
+            self.together = 0.999 * self.together + more * (secs - secs_before);
+            self.alone = 0.999 * self.alone + more * more;
+        }
         match self.phase {
             Phase::Steady => {
-                self.secs = Some(self.secs.map_or(secs, |s| s + 0.1 * (secs - s)));
+                self.copied +=
+                    if self.work.is_some() { 0.05 } else { 1.0 } * (copied - self.copied);
+                self.work = Some(self.work.map_or(work, |w| w + 0.1 * (work - w)));
                 if self.before.len() == PROBE_STEPS {
                     self.before.remove(0);
                 }
-                self.before.push(secs);
+                self.before.push(work);
                 self.stayed += 1;
                 self.until_probe = self.until_probe.saturating_sub(1);
                 if self.stayed >= MIN_STAY && self.settle() {
@@ -267,7 +331,7 @@ impl DraftPace {
                 due && self.before.len() == PROBE_STEPS && self.start_probe()
             }
             Phase::Probing(n) => {
-                self.during.push(secs);
+                self.during.push(work);
                 if self.during.len() == PROBE_STEPS {
                     self.phase = Phase::Back(n);
                     self.change();
@@ -275,7 +339,7 @@ impl DraftPace {
                 false
             }
             Phase::Back(n) => {
-                self.after.push(secs);
+                self.after.push(work);
                 self.after.len() == PROBE_STEPS && self.end_probe(n)
             }
         }
@@ -299,8 +363,24 @@ impl DraftPace {
     /// Tokens per second to expect with `n` drafts; `None` before any step
     /// was timed.
     pub fn rate(&self, n: usize) -> Option<f64> {
-        let relative = (self.cost.get(n)? - self.cost[self.now]).exp();
-        Some(self.tokens(n) / (self.secs? * relative))
+        Some(self.tokens(n) / self.step(n)?)
+    }
+
+    /// Seconds to expect of a step with `n` drafts: what it computes, which is
+    /// the length's, and the experts it waits for, which are mostly the
+    /// text's and the moment's.
+    fn step(&self, n: usize) -> Option<f64> {
+        let work = self.work? * (self.cost.get(n)? - self.cost[self.now]).exp();
+        Some(work + self.copied * self.more_copied(n) * self.copy_secs())
+    }
+
+    /// How many times more a step with `n` drafts copies than the one in use.
+    fn more_copied(&self, n: usize) -> f64 {
+        (n as f64 + COPY_BASE) / (self.now as f64 + COPY_BASE)
+    }
+
+    fn copy_secs(&self) -> f64 {
+        (self.together / self.alone).max(0.0)
     }
 
     /// What was chosen and why, for the log: the tokens per second expected
@@ -328,10 +408,35 @@ impl DraftPace {
             return;
         }
         let ratio = (self.cost[n] - self.cost[self.now]).exp();
-        self.secs = self.secs.map(|secs| secs * ratio);
+        self.work = self.work.map(|work| work * ratio);
+        self.copied *= self.more_copied(n);
         self.now = n;
         self.stayed = 0;
         self.before.clear();
+    }
+
+    /// At the start of some answers, time again the length least certain among
+    /// those near the one in use: the graph is a new one there in any case,
+    /// and no length stays ruled out for what was measured once.
+    fn review(&mut self) {
+        if self.phase != Phase::Steady || self.resting.is_some() || self.work.is_none() {
+            return;
+        }
+        self.until_review = self.until_review.saturating_sub(1);
+        if self.until_review > 0 || self.now == 0 {
+            return;
+        }
+        self.until_review = self.review;
+        self.review = (self.review * 2).min(REVIEW_LAST);
+        let least = (1..self.cost.len())
+            .filter(|&n| n != self.now && n.abs_diff(self.now) <= 2)
+            .max_by(|&a, &b| self.unsure(a).total_cmp(&self.unsure(b)));
+        // No drafts at all, until measured once: short answers have no room
+        // for it later.
+        if let Some(n) = self.plain_unknown().then_some(0).or(least) {
+            self.before.clear();
+            self.probe(n);
+        }
     }
 
     /// The next steps are of another length.
@@ -341,21 +446,35 @@ impl DraftPace {
         self.changing = 0.0;
     }
 
-    /// The measured length expected to be faster than the one in use by enough
-    /// to pay for the change; or, of those not measured yet, the one that may
-    /// be.
-    fn faster(&self, measured: bool) -> Option<usize> {
+    /// How uncertain the time of a step with `n` drafts is against the one in
+    /// use: the standard deviation of the logarithm of their ratio.
+    fn unsure(&self, n: usize) -> f64 {
+        let (d, now) = (&self.doubt, self.now);
+        (d[n][n] + d[now][now] - 2.0 * d[n][now]).max(0.0).sqrt()
+    }
+
+    /// Whether a step without drafts was never timed beside the others.
+    fn plain_unknown(&self) -> bool {
+        self.now != 0 && self.unsure(0) > DOUBT_FIRST / 2.0
+    }
+
+    fn known(&self, n: usize) -> bool {
+        self.unsure(n) <= KNOWN
+    }
+
+    /// The length expected to be faster than the one in use by enough to pay
+    /// for the change, among those known or those not.
+    fn faster(&self, known: bool) -> Option<usize> {
         let rate = |n: usize| self.rate(n).unwrap_or(0.0);
-        let secs = self.secs.unwrap_or(f64::INFINITY);
+        let secs = self.step(self.now).unwrap_or(f64::INFINITY);
         let needed = SWITCH_GAIN + 2.0 * self.change_secs / (EARN_BACK * secs);
-        let needed = needed - if measured { 0.0 } else { DOUBT };
         (0..self.cost.len())
-            .filter(|&n| n != self.now && (self.probed[n] > 0) == measured)
+            .filter(|&n| n != self.now && self.known(n) == known)
             .filter(|&n| rate(n) > rate(self.now) * needed)
             .max_by(|&a, &b| rate(a).total_cmp(&rate(b)))
     }
 
-    /// Change length if a measured one is faster. Returns whether it did.
+    /// Change length if one known is faster. Returns whether it did.
     fn settle(&mut self) -> bool {
         let Some(best) = self.faster(true) else {
             return false;
@@ -366,58 +485,65 @@ impl DraftPace {
     }
 
     /// Probe the length that may be the fastest, for all that is known: the
-    /// less it was measured, the more it is given. None if none may be.
+    /// less is known of it, the more it is given. None if none may be.
     /// Returns `true` when that put the head to rest.
     fn start_probe(&mut self) -> bool {
-        let hope = |n: usize| {
-            let doubt = DOUBT / f64::from(self.probed[n].max(1)).sqrt();
-            let unseen = if self.probed[n] == 0 { DOUBT } else { 0.0 };
-            self.rate(n).unwrap_or(0.0) * (1.0 + doubt + unseen)
-        };
-        // Not far past what was measured.
-        let near = |n: usize| n.abs_diff(self.now) <= 2 || self.probed[n] > 0;
+        let hope = |n: usize| self.rate(n).unwrap_or(0.0) * self.unsure(n).exp();
+        // Not far past the one in use.
         let next = (0..self.cost.len())
-            .filter(|&n| n != self.now && near(n))
-            .filter(|&n| hope(n) > self.rate(self.now).unwrap_or(0.0))
+            .filter(|&n| n != self.now && (n.abs_diff(self.now) <= 2 || self.known(n)))
+            .filter(|&n| hope(n) > self.rate(self.now).unwrap_or(0.0) * SWITCH_GAIN)
             .max_by(|&a, &b| hope(a).total_cmp(&hope(b)));
         // No drafts at all are measured first, and in any case: whether to
         // draft matters more than how much.
-        let plain = self.now != 0 && self.probed[0] == 0;
-        let Some(next) = plain.then_some(0).or(next) else {
+        let Some(next) = self.plain_unknown().then_some(0).or(next) else {
             self.until_probe = PROBE_FIRST;
             return self.rest_if_useless();
         };
+        self.probe(next);
+        false
+    }
+
+    fn probe(&mut self, n: usize) {
+        for (m, row) in self.doubt.iter_mut().enumerate() {
+            row[m] += DRIFT * DRIFT;
+        }
         self.during.clear();
         self.after.clear();
-        self.phase = Phase::Probing(next);
+        self.phase = Phase::Probing(n);
         self.change();
-        false
     }
 
     /// The probe of `n` is over: its time against the mean of the steps
     /// before and after it. Returns `true` when it put the head to rest.
     fn end_probe(&mut self, n: usize) -> bool {
-        let around = 0.5 * (typical(&self.before).ln() + typical(&self.after).ln());
-        let measured = typical(&self.during).ln() - around;
-        self.probed[n] = self.probed[n].saturating_add(1);
-        self.probed[self.now] = self.probed[self.now].saturating_add(1);
-        let off = measured - (self.cost[n] - self.cost[self.now]);
-        // The time assumed at the start counts as a probe, one of sixteen
-        // steps being off by a few percent itself, unless it is plainly not
-        // this machine's.
-        let first = self.probed[n] == 1 && off.abs() > FAR_OFF;
-        let weight = if first {
-            1.0
-        } else {
-            (1.0 / f64::from(self.probed[n] + 1)).max(PROBE_WEIGHT)
-        };
-        let off = weight * off;
-        // A length past it that was never measured goes along with it.
+        let mean = |steps: &[f64]| steps.iter().sum::<f64>() / steps.len() as f64;
+        // At the start of an answer there are no steps before it.
+        let sides = [&self.before, &self.after];
+        let sides: Vec<_> = sides
+            .into_iter()
+            .filter(|steps| !steps.is_empty())
+            .collect();
+        let share = 1.0 / sides.len() as f64;
+        let around: f64 = sides.iter().map(|steps| share * mean(steps).ln()).sum();
+        let measured = mean(&self.during).ln() - around;
+        let error = PROBE_ERROR * PROBE_ERROR
+            + IN_BURSTS
+                * (scatter(&self.during)
+                    + sides
+                        .iter()
+                        .map(|s| share * share * scatter(s))
+                        .sum::<f64>());
+        // What the probe says and what was expected are weighed by how
+        // uncertain each is, for every length at once (a Kalman filter).
         let now = self.now;
-        for m in 0..self.cost.len() {
-            let past = (m > n && n > now) || (m < n && n < now && m > 0);
-            if m == n || (past && self.probed[m] == 0) {
-                self.cost[m] += off;
+        let off = measured - (self.cost[n] - self.cost[now]);
+        let with: Vec<f64> = self.doubt.iter().map(|d| d[n] - d[now]).collect();
+        let whole = with[n] - with[now] + error;
+        for (m, row) in self.doubt.iter_mut().enumerate() {
+            self.cost[m] += off * with[m] / whole;
+            for (doubt, other) in row.iter_mut().zip(&with) {
+                *doubt -= with[m] * other / whole;
             }
         }
         self.phase = Phase::Steady;
@@ -449,17 +575,25 @@ impl DraftPace {
     }
 }
 
-/// The time of a step among those timed: their mean without the slowest, held
-/// up perhaps by something else.
-fn typical(steps: &[f64]) -> f64 {
-    let slowest = steps.iter().copied().fold(0.0, f64::max);
-    let others = steps.len().saturating_sub(1).max(1) as f64;
-    let rest = steps.iter().sum::<f64>() - slowest;
-    if steps.len() > 1 {
-        rest / others
-    } else {
-        slowest
+/// How uncertain the assumed times of steps with `n` and with `m` drafts are
+/// together, as a covariance: no drafts at all are what the others are
+/// measured against.
+fn assumed_doubt(n: usize, m: usize) -> f64 {
+    if n == 0 || m == 0 {
+        return 0.0;
     }
+    let more = ((n - 1) * (m - 1)) as f64;
+    let each = if n == m { DOUBT_EACH * DOUBT_EACH } else { 0.0 };
+    DOUBT_FIRST * DOUBT_FIRST + more * DOUBT_MORE * DOUBT_MORE + each
+}
+
+/// How uncertain the mean time of these steps is, as the variance of its
+/// logarithm.
+fn scatter(steps: &[f64]) -> f64 {
+    let count = steps.len() as f64;
+    let mean = steps.iter().sum::<f64>() / count;
+    let spread = steps.iter().map(|s| (s / mean - 1.0).powi(2)).sum::<f64>();
+    spread / (count * count)
 }
 
 #[cfg(test)]
@@ -480,9 +614,20 @@ mod tests {
         change: [f64; 2],
         last: usize,
         since: usize,
+        /// Of the time of a step, the MiB of experts it copies with three
+        /// drafts, and how many times more it copies now.
+        mib: f64,
+        copies: f64,
         /// Tokens written and seconds spent.
         tokens: f64,
         time: f64,
+    }
+
+    const MIB: f64 = 1024.0 * 1024.0;
+
+    /// Copies vary from a third to five thirds of the usual.
+    fn slow_copies(times: f64, random: f64) -> f64 {
+        times * (1.0 + (random - 0.5) * 4.0 / 3.0)
     }
 
     impl World {
@@ -494,6 +639,8 @@ mod tests {
                 change: [0.0; 2],
                 last: usize::MAX,
                 since: 2,
+                mib: 0.0,
+                copies: 1.0,
                 tokens: 0.0,
                 time: 0.0,
             }
@@ -529,7 +676,11 @@ mod tests {
                 self.last = n;
                 let change = self.change.get(self.since).copied().unwrap_or(0.0);
                 let secs = self.secs[n] * slow(step) * jitter + change;
-                pace.record(n, n, kept, secs);
+                // `secs` holds what 47 MiB cost with three drafts.
+                let usual = self.mib * (n as f64 + 3.0) / 6.0;
+                let copied = usual * slow_copies(self.copies, self.random());
+                let secs = secs + (copied - usual) * MIB / 27.0e9;
+                pace.record(n, n, kept, secs, copied * MIB);
                 self.tokens += 1.0 + kept as f64;
                 self.time += secs;
             }
@@ -623,8 +774,10 @@ mod tests {
             pace.at_prompt();
             world.write(&mut pace, 20, STEADY);
         }
-        let probes: u32 = pace.probed.iter().sum();
-        assert!(probes >= 10, "{probes} probes");
+        for n in 1..=3 {
+            assert!(pace.known(n), "{n} drafts: {}", pace.unsure(n));
+        }
+        assert!(!pace.plain_unknown(), "no drafts: {}", pace.unsure(0));
     }
 
     /// Whatever the machine does at the start of an answer, drafting pays
@@ -705,7 +858,7 @@ mod tests {
         world.write(&mut pace, 60, STEADY);
         let before = pace.drafts();
         assert_eq!(before, 2);
-        pace.record(2, 2, 1, 4.0);
+        pace.record(2, 2, 1, 4.0, 0.0);
         assert_eq!(pace.drafts(), before);
     }
 
@@ -756,5 +909,62 @@ mod tests {
         let gain = (gain / 1000.0).exp();
         assert!(gain > 1.01, "{gain}");
         assert!(changes < 2 * 1000, "{changes} changes in 1000 answers");
+    }
+
+    /// Qwen4-35B-A3B with a DFlash2 draft on an RTX 5070 Ti, a cold start:
+    /// while the expert cache fills, steps copy twice as much as usual, and
+    /// more with three drafts than with four because of when each was tried.
+    /// The length computes what it computes, and three drafts are used where
+    /// they are the best. They were not, for 5,000 steps.
+    #[test]
+    fn copies_of_experts_are_not_taken_for_the_time_of_a_length() {
+        for seed in 0..100 {
+            let mut pace = DraftPace::new(5);
+            let mut world = World::new(
+                [7.4e-3, 11.0e-3, 12.0e-3, 13.2e-3, 15.0e-3, 16.5e-3],
+                [0.72; 5],
+            );
+            world.change = [5e-3, 8e-3];
+            world.mib = 47.0;
+            world.seed = seed;
+            for _ in 0..100 {
+                world.copies = if pace.drafts() == 3 { 2.3 } else { 0.8 };
+                world.write(&mut pace, 1, STEADY);
+            }
+            world.copies = 1.0;
+            for _ in 0..4 {
+                pace.at_prompt();
+                world.write(&mut pace, 300, STEADY);
+            }
+            let four = (pace.cost[4] - pace.cost[3]).exp();
+            assert!(
+                four > 1.02,
+                "four drafts compute {four} of three, seed {seed}"
+            );
+        }
+    }
+
+    /// A length taken for much slower than it is comes back: answers start
+    /// with the one least certain now and then.
+    #[test]
+    fn no_length_is_ruled_out_for_good() {
+        for seed in 0..100 {
+            let mut pace = DraftPace::new(5);
+            let mut world = World::new(
+                [7.4e-3, 11.0e-3, 12.4e-3, 13.2e-3, 15.6e-3, 18.0e-3],
+                [0.78; 5],
+            );
+            world.seed = seed;
+            world.write(&mut pace, 1500, STEADY);
+            pace.take(2);
+            pace.cost[3] += 0.25;
+            let mut answers = 0;
+            while pace.now != 3 {
+                pace.at_prompt();
+                world.write(&mut pace, 200, STEADY);
+                answers += 1;
+                assert!(answers < 40, "seed {seed}: {}", pace.summary());
+            }
+        }
     }
 }

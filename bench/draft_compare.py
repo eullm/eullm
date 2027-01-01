@@ -17,11 +17,19 @@ share of them the cache held and the MiB copied from RAM. A draft pays when
 the tokens of a step grow more than its time. Then the VRAM each server held
 at the end, on an NVIDIA card. Every run is in --out as JSON,
 with the servers' logs; --steps adds every step of every answer, steps.csv.
+--shuffle N asks the questions in another order, the same for every entry (N
+picks it): what one answer leaves behind changes how the next one goes.
+
+Each question is asked of every entry, so the entries are also compared
+question by question with the first of them, which tells smaller differences
+than the medians do.
 """
 
 import argparse
 import json
+import math
 import os
+import random
 import statistics
 import subprocess
 import sys
@@ -191,7 +199,31 @@ def report(results, entries):
                 text = f"{statistics.median(values):.{digits}f}" if values else "-"
                 line += f"{text:>{width}}"
             print(line)
+    against(results, entries)
     print(flush=True)
+
+
+def against(results, entries):
+    """Each entry against the first, question by question: the mean of the
+    differences and, of all of them, its standard error."""
+    first = entries[0]
+    for entry in entries[1:]:
+        every = []
+        line = f"\n{entry} against {first}, same questions:"
+        for kind in QUESTIONS:
+            base = {run["question"]: run["tok_s"] for run in results[first][kind]}
+            ratios = [
+                math.log(run["tok_s"] / base[run["question"]])
+                for run in results[entry][kind]
+                if run["question"] in base
+            ]
+            if ratios:
+                line += f" {kind} {100 * statistics.mean(ratios):+.1f}%"
+            every += ratios
+        if len(every) > 1:
+            error = statistics.stdev(every) / math.sqrt(len(every))
+            line += f"; all {100 * statistics.mean(every):+.1f}% +- {100 * error:.1f}"
+        print(line)
 
 
 def main():
@@ -208,6 +240,7 @@ def main():
     parser.add_argument("--runs", type=int, default=5, help="of every question, per entry")
     parser.add_argument("--tokens", type=int, default=800, help="at most, per answer")
     parser.add_argument("--steps", action="store_true", help="write every step to steps.csv")
+    parser.add_argument("--shuffle", type=int, help="another order of the questions")
     parser.add_argument("--port", type=int, default=11511)
     parser.add_argument("--out", type=Path, default=Path.home() / "work" / "draft-compare")
     a = parser.parse_args(args)
@@ -224,6 +257,9 @@ def main():
         print(f"entry,kind,run,{STEP}", file=steps)
     held = {}
     results = {entry: {kind: [] for kind in QUESTIONS} for entry in a.entries}
+    todo = [(run, kind) for run in range(a.runs) for kind in QUESTIONS]
+    if a.shuffle is not None:
+        random.Random(a.shuffle).shuffle(todo)
     try:
         for entry in a.entries:
             flags = ["--mtp", entry.removeprefix("draft:")]
@@ -242,22 +278,25 @@ def main():
             try:
                 wait_ready(base, server, log)
                 measure(base, "Conta da 1 a 50.", 100)
-                for run in range(a.runs):
-                    print(f"{entry:10} run {run + 1} of {a.runs}  ", end="", flush=True)
-                    for kind, questions in QUESTIONS.items():
-                        seen = log.stat().st_size
-                        measured = measure(base, questions[run % len(questions)], a.tokens)
-                        if steps:
-                            time.sleep(0.2)
-                            with open(log, encoding="utf-8", errors="replace") as text:
-                                text.seek(seen)
-                                for line in text:
-                                    if " step," in line:
-                                        step = line.rstrip().split(" step,")[1]
-                                        print(f"{entry},{kind},{run + 1},{step}", file=steps)
-                        results[entry][kind].append(measured)
-                        print(f"{kind} {measured['tok_s']:.1f}  ", end="", flush=True)
-                    print(flush=True)
+                for at, (run, kind) in enumerate(todo):
+                    if at % len(QUESTIONS) == 0:
+                        part = f"{at // len(QUESTIONS) + 1} of {a.runs}"
+                        print(f"{entry:10} run {part}  ", end="", flush=True)
+                    questions = QUESTIONS[kind]
+                    seen = log.stat().st_size
+                    measured = measure(base, questions[run % len(questions)], a.tokens)
+                    measured["question"] = run
+                    if steps:
+                        time.sleep(0.2)
+                        with open(log, encoding="utf-8", errors="replace") as text:
+                            text.seek(seen)
+                            for line in text:
+                                if " step," in line:
+                                    step = line.rstrip().split(" step,")[1]
+                                    print(f"{entry},{kind},{run + 1},{step}", file=steps)
+                    results[entry][kind].append(measured)
+                    last = at % len(QUESTIONS) == len(QUESTIONS) - 1
+                    print(f"{kind} {measured['tok_s']:.1f}  ", end="\n" if last else "", flush=True)
                 held[entry] = vram(server.pid)
             finally:
                 server.terminate()

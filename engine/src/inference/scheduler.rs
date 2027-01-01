@@ -2023,7 +2023,10 @@ fn mtp_step(
             return Emitted::Finished;
         }
     }
-    let counted = mtp.counts.then(|| ctx.moe_cache_counts()).flatten();
+    // The choice of the draft length sets the experts copied apart too.
+    let counted = (mtp.counts || mtp.pace.is_some())
+        .then(|| ctx.moe_cache_counts())
+        .flatten();
     if let Err(e) = ctx.decode(&mut mtp.batch) {
         tracing::error!("Batch decode failed: {e}");
         let _ = seq
@@ -2075,9 +2078,11 @@ fn mtp_step(
     if let Some(before) = counted
         && let Some(after) = ctx.moe_cache_counts()
     {
-        seq.moe_cache
-            .get_or_insert_default()
-            .add_step(before, after);
+        if mtp.counts {
+            seq.moe_cache
+                .get_or_insert_default()
+                .add_step(before, after);
+        }
         read = (after.0 - before.0, after.1 - before.1, after.2 - before.2);
     }
     seq.mtp_drafted += drafts.len() as u32;
@@ -2138,7 +2143,13 @@ fn mtp_step(
     // Timed before the text goes out: that costs the same whatever the drafts.
     if !seq.media
         && let Some(pace) = mtp.pace.as_mut()
-        && pace.record(asked, drafts.len(), kept, started.elapsed().as_secs_f64())
+        && pace.record(
+            asked,
+            drafts.len(),
+            kept,
+            started.elapsed().as_secs_f64(),
+            read.2 as f64,
+        )
     {
         let speed = |n: usize| pace.rate(n).unwrap_or(0.0);
         tracing::info!(
