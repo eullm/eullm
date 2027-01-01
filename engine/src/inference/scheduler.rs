@@ -31,6 +31,7 @@ use llama_cpp_2::token::LlamaToken;
 use tokio::sync::mpsc;
 
 use super::draft_pace::DraftPace;
+use super::draft_sure::DraftSure;
 use super::output::{PieceOutcome, process_piece};
 use super::{AnswerStats, GenerateRequest, InferenceConfig, StopReason, StreamEvent};
 
@@ -1351,6 +1352,9 @@ struct MtpState<'m> {
     n_max: usize,
     /// `--mtp auto`: how many each step asks for. `None` for `n_max` always.
     pace: Option<DraftPace>,
+    /// Instead of both, how many to check by how sure the draft is of them
+    /// (`EULLM_DRAFT_BY_SURE`).
+    by_sure: Option<DraftSure>,
     /// Count what each step reads from the expert cache: a diagnostic, asked
     /// for with `EULLM_MOE_CACHE_COUNTS=1`.
     counts: bool,
@@ -1364,9 +1368,10 @@ impl MtpState<'_> {
         if seq.media {
             return (0, false);
         }
-        match &self.pace {
-            Some(pace) => (pace.drafts(), pace.head_reads()),
-            None => (self.n_max, true),
+        match (&self.by_sure, &self.pace) {
+            (Some(by_sure), _) => (by_sure.most(), true),
+            (None, Some(pace)) => (pace.drafts(), pace.head_reads()),
+            (None, None) => (self.n_max, true),
         }
     }
 }
@@ -1443,12 +1448,24 @@ fn start_mtp<'m>(
     // it is dropped first, and the target context outlives the state.
     let drafter = unsafe { MtpDrafter::new(target, &draft_ctx, draft) }
         .map_err(|e| format!("llama.cpp could not start its MTP drafter: {e}"))?;
+    let by_sure = crate::settings::var("EULLM_DRAFT_BY_SURE").and_then(|lengths| {
+        let by_sure = DraftSure::parse(&lengths, n_max as usize).filter(|_| is_dflash(head));
+        match &by_sure {
+            Some(_) => tracing::info!("MTP: {lengths} drafts a step, by how sure the draft is"),
+            None => tracing::warn!(
+                "EULLM_DRAFT_BY_SURE={lengths} is ignored: it takes two or more lengths up to \
+                 {n_max}, as in 2,5, and a DFlash2 draft model"
+            ),
+        }
+        by_sure
+    });
     Ok(MtpState {
         drafter,
         draft_ctx,
         batch: LlamaBatch::new(n_max as usize + 1, 1),
         n_max: n_max as usize,
-        pace: config.mtp_auto.then(|| DraftPace::new(n_max)),
+        pace: (config.mtp_auto && by_sure.is_none()).then(|| DraftPace::new(n_max)),
+        by_sure,
         counts: crate::settings::var("EULLM_MOE_CACHE_COUNTS").is_some_and(|v| v != "0"),
     })
 }
@@ -1997,6 +2014,12 @@ fn mtp_step(
         .max_tokens
         .saturating_sub(seq.tokens_generated.saturating_add(1)) as usize;
     drafts.truncate(room_ctx.min(room_tokens));
+    let sure = mtp.drafter.sure();
+    if let Some(by_sure) = &mtp.by_sure
+        && sure.len() >= drafts.len()
+    {
+        drafts.truncate(by_sure.choose(&sure[..drafts.len()]));
+    }
     #[cfg(test)]
     if FORCE_WRONG_DRAFTS.load(std::sync::atomic::Ordering::Relaxed) {
         // The vocabulary's last token, a reserved one no answer picks.
@@ -2139,14 +2162,17 @@ fn mtp_step(
         read.0,
         read.1,
         read.2,
-        mtp.drafter
-            .sure()
-            .iter()
-            .take(drafts.len())
+        sure.iter()
             .map(|sure| format!("{sure:.3}"))
             .collect::<Vec<_>>()
             .join("/"),
     );
+
+    if !seq.media
+        && let Some(by_sure) = mtp.by_sure.as_mut()
+    {
+        by_sure.record(&sure, drafts.len(), kept);
+    }
 
     // Timed before the text goes out: that costs the same whatever the drafts.
     if !seq.media

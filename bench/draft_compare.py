@@ -5,7 +5,12 @@
                            [-- MORE SERVE FLAGS...]
 
 Starts `eullm serve` once per entry of --try: N is `--mtp N` with the model's
-own head, draft:N is `--mtp N --mtp-model FILE`. Each answers the same
+own head, draft:N is `--mtp N --mtp-model FILE`. draft:2,5 checks 2 or 5 at
+each step, by how sure the draft is, with the graph of each length kept ready;
+draft:2,5:rebuild the same without keeping them, as it is without the setting:
+the two must write the same answers, and whether they did is printed. The time
+of a step that follows one of another length is the cost of the change.
+Each answers the same
 questions at temperature 0 (prose, code, maths, and a piece of code to write
 again with a small change, where most of the answer is in the prompt), --runs
 different ones of each, after a first one that is not counted.
@@ -26,6 +31,8 @@ than the medians do.
 """
 
 import argparse
+import csv
+import hashlib
 import json
 import math
 import os
@@ -128,6 +135,7 @@ def measure(base, question, tokens):
         {"stream": False, "options": options, "messages": [message]},
     )
     written, drafted = r["eval_count"], r.get("draft_n") or 0
+    answer = r["message"].get("thinking", "") + r["message"]["content"]
     steps = max(written - (r.get("draft_n_accepted") or 0), 1)
     seconds = r["eval_duration"] / 1e9
     run = {
@@ -136,6 +144,7 @@ def measure(base, question, tokens):
         "tok_step": written / steps,
         "ms_step": 1000 * seconds / steps,
         "drafts": drafted / steps,
+        "answer": hashlib.sha256(answer.encode("utf-8")).hexdigest()[:16],
     }
     cache = r.get("moe_cache")
     if cache and cache["steps"]:
@@ -186,13 +195,13 @@ def report(results, entries):
     """The medians, a table for each kind of text."""
     for kind in QUESTIONS:
         titles = "".join(f"{title:>{width}}" for title, width, _ in COLUMNS.values())
-        print(f"\n{kind:10}{'tok/s':>7}{'min-max':>13}{titles}")
+        print(f"\n{kind:18}{'tok/s':>7}{'min-max':>13}{titles}")
         for entry in entries:
             runs = results[entry][kind]
             if not runs:
                 continue
             speeds = [run["tok_s"] for run in runs]
-            line = f"{entry:10}{statistics.median(speeds):7.1f}"
+            line = f"{entry:18}{statistics.median(speeds):7.1f}"
             line += f"{f'{min(speeds):.0f}-{max(speeds):.0f}':>13}"
             for key, (_, width, digits) in COLUMNS.items():
                 values = [run[key] for run in runs if key in run]
@@ -224,6 +233,60 @@ def against(results, entries):
             error = statistics.stdev(every) / math.sqrt(len(every))
             line += f"; all {100 * statistics.mean(every):+.1f}% +- {100 * error:.1f}"
         print(line)
+
+
+def setup(entry, draft):
+    """The flags and the environment an entry adds."""
+    lengths, _, how = entry.removeprefix("draft:").partition(":")
+    flags, env = ["--mtp", lengths], {}
+    if "," in lengths:
+        flags[1] = str(max(int(n) for n in lengths.split(",")))
+        env["EULLM_DRAFT_BY_SURE"] = lengths
+        env["LLAMA_KEEP_GRAPHS"] = "0" if how == "rebuild" else "6"
+    if entry.startswith("draft:"):
+        flags += ["--mtp-model", draft]
+    return flags, env
+
+
+def same_answers(results, entries):
+    """Keeping the graphs must not change a word."""
+    for entry in entries:
+        other = entry + ":rebuild"
+        if other in entries:
+            pairs = [
+                (kind, run["question"] + 1, run["answer"] == again["answer"])
+                for kind in QUESTIONS
+                for run, again in zip(results[entry][kind], results[other][kind])
+            ]
+            wrong = [f"{kind} {question}" for kind, question, same in pairs if not same]
+            print(f"{entry} and {other}: {len(pairs) - len(wrong)} answers of {len(pairs)} equal")
+            if wrong:
+                print(f"  NOT equal: {', '.join(wrong)}")
+
+
+def changes(path, entries):
+    """The median time of a step, and the experts it copied from RAM, by whether
+    the step before was as long."""
+    times = {}
+    before = None
+    with open(path, encoding="utf-8") as rows:
+        for row in csv.DictReader(rows):
+            answer = (row["entry"], row["kind"], row["run"])
+            checked = int(row["checked"])
+            if before and before[0] == answer:
+                key = (row["entry"], checked, checked != before[1])
+                times.setdefault(key, []).append((int(row["us_step"]), int(row["bytes"]) / 2**20))
+            before = (answer, checked)
+    for entry in entries:
+        for length in sorted({n for e, n, _ in times if e == entry}):
+            same, new = (times.get((entry, length, changed), []) for changed in (False, True))
+            if len(same) >= 20 and len(new) >= 20:
+                same, new = ([statistics.median(x) for x in zip(*rows)] for rows in (same, new))
+                print(
+                    f"{entry:18} {length} drafts: {same[0] / 1000:.1f} ms and {same[1]:.0f} MiB "
+                    f"copied after a step of the same length, {new[0] / 1000:.1f} ms and "
+                    f"{new[1]:.0f} MiB after another"
+                )
 
 
 def main():
@@ -262,9 +325,7 @@ def main():
         random.Random(a.shuffle).shuffle(todo)
     try:
         for entry in a.entries:
-            flags = ["--mtp", entry.removeprefix("draft:")]
-            if entry.startswith("draft:"):
-                flags += ["--mtp-model", a.draft]
+            flags, extra = setup(entry, a.draft)
             log = a.out / f"serve-{entry.replace(':', '-')}.log"
             command = [a.binary, "serve", "--default-model", a.model, "--port", str(a.port)]
             with open(log, "w", encoding="utf-8") as out:
@@ -273,7 +334,7 @@ def main():
                     stdin=subprocess.DEVNULL,
                     stdout=out,
                     stderr=out,
-                    env=env,
+                    env={**env, **extra},
                 )
             try:
                 wait_ready(base, server, log)
@@ -293,7 +354,7 @@ def main():
                             for line in text:
                                 if " step," in line:
                                     step = line.rstrip().split(" step,")[1]
-                                    print(f"{entry},{kind},{run + 1},{step}", file=steps)
+                                    print(f'"{entry}",{kind},{run + 1},{step}', file=steps)
                     results[entry][kind].append(measured)
                     last = at % len(QUESTIONS) == len(QUESTIONS) - 1
                     print(f"{kind} {measured['tok_s']:.1f}  ", end="\n" if last else "", flush=True)
@@ -308,9 +369,17 @@ def main():
         steps.close()
         print(f"every step: {a.out / 'steps.csv'}")
     report(results, a.entries)
+    same_answers(results, a.entries)
+    if steps:
+        changes(a.out / "steps.csv", a.entries)
     for entry, text in held.items():
         if text:
             print(f"{entry:10} {text}")
+        # What the kept graphs take, as the engine logs it.
+        log = a.out / f"serve-{entry.replace(':', '-')}.log"
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "kept the graph" in line:
+                print(f"{entry:10} {line[line.index('kept the graph'):]}")
 
 
 if __name__ == "__main__":

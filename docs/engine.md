@@ -397,6 +397,7 @@ has each one with an example; `eullm --help` lists them too.
 | `EULLM_DECISION_POLICY` | (none) | A JSON file of rules for `/v1/systemone`: see [A server-side decision policy](#a-server-side-decision-policy-eullm_decision_policy) |
 | `EULLM_DECISION_TRACES` | (none) | A folder where `/v1/systemone` keeps its decisions as text: see [Decision traces](#decision-traces-eullm_decision_traces) |
 | `EULLM_DOWNLOAD_CONNECTIONS` | `8` | Parallel connections per download, 1 to 16; 1 downloads in a single stream |
+| `EULLM_DRAFT_BY_SURE` | off | Experimental, with a DFlash2 draft model (`--mtp-model`): two or more lengths such as `2,5`. Each step checks as many drafts as pays by how sure the draft is of them, instead of the number `--mtp` gives, which must be at least the longest. Meant to be used with `LLAMA_KEEP_GRAPHS=6`, which keeps the graph of each length ready: without it every change of length costs as much as a step |
 | `EULLM_IMAGE_MAX_TOKENS` | the projector's | Most tokens an image is read as: more reads finer detail, with more memory. Raise it in steps (512, then 1024): very high values can crash some projectors |
 | `EULLM_MOE_CACHE_COUNTS` | off | `1` adds to each answer written with `--mtp` a `moe_cache` object: its steps, the experts they read from the cache in VRAM (`hits`) and copied from RAM (`misses`), each once per layer and step, and the bytes copied. A diagnostic, used by `bench/draft_compare.py` |
 | `EULLM_IMAGE_MIN_TOKENS` | the projector's | Fewest tokens an image is read as |
