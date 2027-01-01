@@ -176,10 +176,14 @@ fn emit(tx: &mpsc::Sender<PullEvent>, ev: PullEvent) {
 /// removes the model directory first: a partial split cannot be loaded, and
 /// half a model that `eullm list` shows as present is worse than no model at
 /// all.
+///
+/// `with_head` fetches the MTP head too, when the repository has it in a file
+/// of its own (`pull_missing_head`).
 pub async fn pull_from_huggingface(
     store: &ModelStore,
     hf: &HfRef,
     id: &str,
+    with_head: bool,
     tx: mpsc::Sender<PullEvent>,
 ) -> Result<String, String> {
     emit(
@@ -327,7 +331,9 @@ pub async fn pull_from_huggingface(
         )
         .map_err(|e| format!("the weights are in place but the manifest write failed: {e}"))?;
 
-    pull_missing_head(store, &model_dir.join(&leaf), &hf.repo, &tx).await;
+    if with_head {
+        pull_missing_head(store, &model_dir.join(&leaf), &hf.repo, &tx).await;
+    }
 
     emit(&tx, PullEvent::Done { id: id.to_string() });
     Ok(id.to_string())

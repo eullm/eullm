@@ -1842,18 +1842,21 @@ pub async fn main() {
 /// to catalog selections; otherwise just call `cmd_pull` synchronously.
 async fn cmd_pull_maybe(store: &ModelStore, model: Option<&str>) {
     if let Some(name) = model {
-        cmd_pull(store, name).await;
+        let id = cmd_pull(store, name).await;
+        pull_missing_mtp_head(store, &id).await;
         return;
     }
     match picker::pick(store).await {
         Some(picker::Picked::Catalog(entry)) => {
-            cmd_pull(store, &entry.id).await;
+            let id = cmd_pull(store, &entry.id).await;
+            pull_missing_mtp_head(store, &id).await;
         }
         Some(picker::Picked::Local(p)) => {
             println!("That model is already local: {}", p.display());
         }
         Some(picker::Picked::Url(url)) => {
-            cmd_pull_url(store, &url).await;
+            let id = cmd_pull_url(store, &url).await;
+            pull_missing_mtp_head(store, &id).await;
         }
         Some(picker::Picked::Quit) => {}
         None => {
@@ -1915,7 +1918,6 @@ async fn cmd_pull_hf(store: &ModelStore, hf: &registry::HfRef) -> String {
     if let Some(gguf) = store.gguf_path(&id) {
         println!("Model '{id}' is already downloaded.");
         println!("  GGUF: {}", gguf.display());
-        pull_missing_mtp_head(store, &id).await;
         println!("\nRun with: eullm run {id}");
         return id;
     }
@@ -1953,7 +1955,7 @@ async fn cmd_pull_hf(store: &ModelStore, hf: &registry::HfRef) -> String {
         }
     });
 
-    let outcome = pull_from_huggingface(store, hf, &id, tx).await;
+    let outcome = pull_from_huggingface(store, hf, &id, false, tx).await;
     let _ = printer.await;
 
     match outcome {
@@ -2132,7 +2134,6 @@ async fn cmd_pull(store: &ModelStore, model: &str) -> String {
             }
         }
 
-        pull_missing_mtp_head(store, &entry.id).await;
         println!("\nRun with: eullm run {model}");
         return entry.id.clone();
     }
@@ -2203,7 +2204,6 @@ async fn cmd_pull(store: &ModelStore, model: &str) -> String {
                 eprintln!("The model is still available as '{from}'.");
                 std::process::exit(1);
             }
-            pull_missing_mtp_head(store, &entry.id).await;
             println!("  Done. Model ready.");
             println!("\nRun with: eullm run {}", entry.id);
             return entry.id.clone();
@@ -2305,7 +2305,6 @@ async fn cmd_pull(store: &ModelStore, model: &str) -> String {
                 Some(&weights),
             ) {
                 Ok(_) => {
-                    pull_missing_mtp_head(store, &entry_clone.id).await;
                     println!("  Done. Model ready.");
                     println!("\nRun with: eullm run {}", short_name);
                 }
@@ -3064,8 +3063,9 @@ async fn fetch_mtp_head(
     }
 }
 
-/// `eullm pull` of a model already here, or of the catalog's: the MTP head
-/// published for it, when it is missing.
+/// `eullm pull`, once the model is here: the MTP head published for it, when
+/// it is missing. Not for the pull `eullm run` makes of a model it does not
+/// find: the launch that follows sees to the head, as `--mtp` asks.
 async fn pull_missing_mtp_head(store: &ModelStore, id: &str) {
     let Some(gguf) = store.gguf_path(id) else {
         return;

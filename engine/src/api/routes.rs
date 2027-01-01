@@ -3721,7 +3721,9 @@ async fn pull_model(State(state): State<S>, Json(body): Json<Value>) -> axum::re
     let (tx, rx) = mpsc::channel::<PullEvent>(256);
     let worker = tokio::spawn(async move {
         let tx_for_error = tx.clone();
-        if let Err(e) = pull_from_huggingface(&state.store, &hf, &id, tx).await {
+        // A server told not to draft has no use for a head.
+        let with_head = state.mtp != crate::mtp::MtpAsk::Fixed(0);
+        if let Err(e) = pull_from_huggingface(&state.store, &hf, &id, with_head, tx).await {
             let _ = tx_for_error.try_send(PullEvent::Failed(e));
         }
     });
