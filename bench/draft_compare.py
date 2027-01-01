@@ -5,17 +5,17 @@
                            [-- MORE SERVE FLAGS...]
 
 Starts `eullm serve` once per entry of --try: N is `--mtp N` with the model's
-own head, draft:N is `--mtp N --mtp-model FILE`. Each answers the same four
+own head, draft:N is `--mtp N --mtp-model FILE`. Each answers the same
 questions at temperature 0 (prose, code, maths, and a piece of code to write
 again with a small change, where most of the answer is in the prompt), --runs
-times each, after a first one that is not counted.
+different ones of each, after a first one that is not counted.
 
 Prints the medians: tokens/s with the lowest and the highest run, tokens per
 step, the time of a step, the tokens one drafts, and, where the model reads
 its experts through a cache in VRAM, the distinct experts a step reads, the
 share of them the cache held and the MiB copied from RAM. A draft pays when
 the tokens of a step grow more than its time. Every run is in --out as JSON,
-with the servers' logs.
+with the servers' logs; --steps adds every step of every answer, steps.csv.
 """
 
 import argparse
@@ -56,14 +56,41 @@ CODE = '''class Queue:
         for priority, value in self.items:
             yield value
 '''
+EDIT = "Riscrivi tutto questo codice {}, senza cambiare altro:\n\n" + CODE
+# A question a run: at temperature 0 the same one has the same answer.
 QUESTIONS = {
-    "prose": "parlami dei frattali",
-    "code": "scrivi in Python una coda con priorità e i suoi test",
-    "maths": "Un treno parte alle 8:40 a 90 km/h, un altro alle 9:10 dalla stessa stazione a "
-    "130 km/h. Quando e dove lo raggiunge? Spiega i passaggi.",
-    "edit": "Riscrivi tutto questo codice aggiungendo solo i tipi ai parametri e ai valori di "
-    "ritorno, senza cambiare altro:\n\n" + CODE,
+    "prose": [
+        "parlami dei frattali",
+        "parlami della storia del caffè in Europa",
+        "spiega a un ragazzo come si formano le montagne",
+        "parlami dei vantaggi e dei limiti dell'energia eolica",
+        "racconta una breve storia ambientata in un faro",
+    ],
+    "code": [
+        "scrivi in Python una coda con priorità e i suoi test",
+        "scrivi in Python una funzione che legge un CSV e stampa le medie per colonna, con i test",
+        "scrivi in Rust una cache LRU con i suoi test",
+        "scrivi in JavaScript una funzione che valida un codice fiscale italiano, con esempi",
+        "scrivi uno script bash che fa il backup di una cartella e tiene gli ultimi 7",
+    ],
+    "maths": [
+        "Un treno parte alle 8:40 a 90 km/h, un altro alle 9:10 dalla stessa stazione a 130 km/h. "
+        "Quando e dove lo raggiunge? Spiega i passaggi.",
+        "Risolvi x^2 - 7x + 10 = 0 con due metodi diversi, passo per passo.",
+        "In quanti modi si possono scegliere 3 persone su 12? E se due non vogliono stare insieme?",
+        "Calcola l'integrale di x*e^x tra 0 e 1, passo per passo.",
+        "Un capitale di 5000 euro rende il 3% annuo composto. Quanto vale dopo 1, 2, 5 e 10 anni?",
+    ],
+    "edit": [
+        EDIT.format("aggiungendo solo i tipi ai parametri e ai valori di ritorno"),
+        EDIT.format("aggiungendo solo una docstring a ogni metodo"),
+        EDIT.format("traducendo in italiano solo i nomi dei metodi"),
+        EDIT.format("aggiungendo solo un metodo is_empty"),
+        EDIT.format("rinominando solo la classe in PriorityQueue e items in entries"),
+    ],
 }
+# The fields of a step in the server's log (`mtp_step` in the scheduler).
+STEP = "asked,checked,kept,us_drafted,us_sent,us_picked,us_step,hits,misses,bytes"
 
 
 def call(url, body=None, timeout=900):
@@ -153,6 +180,7 @@ def main():
     parser.add_argument("--try", dest="entries", nargs="+", default=["0", "2"])
     parser.add_argument("--runs", type=int, default=5, help="of every question, per entry")
     parser.add_argument("--tokens", type=int, default=800, help="at most, per answer")
+    parser.add_argument("--steps", action="store_true", help="write every step to steps.csv")
     parser.add_argument("--port", type=int, default=11511)
     parser.add_argument("--out", type=Path, default=Path.home() / "work" / "draft-compare")
     a = parser.parse_args(args)
@@ -162,6 +190,11 @@ def main():
     base = f"http://127.0.0.1:{a.port}"
     # What a step reads from the expert cache is counted only when asked for.
     env = {**os.environ, "EULLM_MOE_CACHE_COUNTS": "1"}
+    steps = None
+    if a.steps:
+        env["RUST_LOG"] = "info,eullm_engine::draft_steps=trace"
+        steps = open(a.out / "steps.csv", "w", encoding="utf-8")
+        print(f"entry,kind,run,{STEP}", file=steps)
     results = {entry: {kind: [] for kind in QUESTIONS} for entry in a.entries}
     try:
         for entry in a.entries:
@@ -183,8 +216,17 @@ def main():
                 measure(base, "Conta da 1 a 50.", 100)
                 for run in range(a.runs):
                     print(f"{entry:10} run {run + 1} of {a.runs}  ", end="", flush=True)
-                    for kind, question in QUESTIONS.items():
-                        measured = measure(base, question, a.tokens)
+                    for kind, questions in QUESTIONS.items():
+                        seen = log.stat().st_size
+                        measured = measure(base, questions[run % len(questions)], a.tokens)
+                        if steps:
+                            time.sleep(0.2)
+                            with open(log, encoding="utf-8", errors="replace") as text:
+                                text.seek(seen)
+                                for line in text:
+                                    if " step," in line:
+                                        step = line.rstrip().split(" step,")[1]
+                                        print(f"{entry},{kind},{run + 1},{step}", file=steps)
                         results[entry][kind].append(measured)
                         print(f"{kind} {measured['tok_s']:.1f}  ", end="", flush=True)
                     print(flush=True)
@@ -194,6 +236,9 @@ def main():
             (a.out / "runs.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     except KeyboardInterrupt:
         print("\nstopped: the medians of the runs done so far")
+    if steps:
+        steps.close()
+        print(f"every step: {a.out / 'steps.csv'}")
     report(results, a.entries)
 
 if __name__ == "__main__":

@@ -1988,6 +1988,7 @@ fn mtp_step(
             }
         }
     };
+    let drafted_in = started.elapsed();
     // A non-empty draft must be settled with `accept` before the next one.
     let pending = !drafts.is_empty();
     // Drafts past the context or past `max_tokens` could never be kept.
@@ -2031,6 +2032,7 @@ fn mtp_step(
         finish_wiped(ctx, seq.seq_id, idle_slots);
         return Emitted::Finished;
     }
+    let sent_in = started.elapsed();
     if head_reads && let Err(e) = mtp.drafter.process(&mtp.batch) {
         tracing::warn!(
             "Seq {}: the MTP head could not read the step ({e})",
@@ -2068,12 +2070,15 @@ fn mtp_step(
         }
     }
     let kept = drafts_kept(&drafts, &picks).min(picks.len() - 1);
+    let checked_in = started.elapsed();
+    let mut read = (0, 0, 0);
     if let Some(before) = counted
         && let Some(after) = ctx.moe_cache_counts()
     {
         seq.moe_cache
             .get_or_insert_default()
             .add_step(before, after);
+        read = (after.0 - before.0, after.1 - before.1, after.2 - before.2);
     }
     seq.mtp_drafted += drafts.len() as u32;
     seq.mtp_accepted += kept as u32;
@@ -2112,6 +2117,23 @@ fn mtp_step(
             seq.seq_id
         );
     }
+
+    // Every step, for `bench/draft_compare.py --steps`: drafts asked for,
+    // checked and kept; microseconds until the drafts were there, the check
+    // was sent, its picks were read, and the step was over; experts found in
+    // the cache and copied to it, and bytes copied.
+    tracing::trace!(
+        target: "eullm_engine::draft_steps",
+        "step,{asked},{},{kept},{},{},{},{},{},{},{}",
+        drafts.len(),
+        drafted_in.as_micros(),
+        sent_in.as_micros(),
+        checked_in.as_micros(),
+        started.elapsed().as_micros(),
+        read.0,
+        read.1,
+        read.2,
+    );
 
     // Timed before the text goes out: that costs the same whatever the drafts.
     if !seq.media
