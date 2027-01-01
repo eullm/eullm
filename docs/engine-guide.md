@@ -1064,7 +1064,9 @@ How many tokens ahead is measured while the model writes: it tries none, one,
 two and three, keeps the one that writes the most tokens per second, and looks
 again at the others from time to time, since code keeps more drafts than
 prose. If none pays the head rests, costs nothing, and is tried again in a
-later answer. With images or audio in the conversation the model writes
+later answer. After each answer the log has the number in use and the tokens
+per second expected with none, one, two and three (`MTP auto: 2 drafts a
+step; ...`). With images or audio in the conversation the model writes
 without drafts; the next conversation of text alone drafts again.
 
 The head comes from, in this order:

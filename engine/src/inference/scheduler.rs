@@ -2118,6 +2118,7 @@ fn mtp_step(
                 );
             }
             if let Some(pace) = &mtp.pace {
+                tracing::info!("MTP auto: {}", pace.summary());
                 tracing::debug!("MTP: {pace:?}");
             }
             return Emitted::Finished;
