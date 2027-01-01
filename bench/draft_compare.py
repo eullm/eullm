@@ -69,21 +69,20 @@ def call(url, body=None, timeout=900):
 def wait_ready(base, server, log):
     while server.poll() is None:
         try:
-            models = call(base + "/api/ps", timeout=5)["models"]
-            if models:
-                return models[0]["name"]
+            call(base + "/api/version", timeout=5)
+            return
         except OSError:
             pass
         time.sleep(1)
     sys.exit(f"the server stopped while loading: see {log}")
 
 
-def measure(base, name, question, tokens):
+def measure(base, question, tokens):
     options = {"temperature": 0, "num_predict": tokens}
     message = {"role": "user", "content": question}
     r = call(
         base + "/api/chat",
-        {"model": name, "stream": False, "options": options, "messages": [message]},
+        {"stream": False, "options": options, "messages": [message]},
     )
     written, kept = r["eval_count"], r.get("draft_n_accepted") or 0
     steps = max(written - kept, 1)
@@ -110,8 +109,8 @@ def main():
         parser.error("draft:N needs --draft FILE")
     a.out.mkdir(parents=True, exist_ok=True)
     base = f"http://127.0.0.1:{a.port}"
-    print(f"{'':10}" + "".join(f"{kind:>24}" for kind in QUESTIONS))
-    print(f"{'':10}" + f"{'tok/s  tok/step  ms/step':>24}" * len(QUESTIONS), flush=True)
+    print(f"{'':10}" + "".join(f"{kind:>27}" for kind in QUESTIONS))
+    print(f"{'':10}" + f"{'tok/s':>9}{'tok/step':>9}{'ms/step':>9}" * len(QUESTIONS), flush=True)
     for entry in a.entries:
         flags = ["--mtp", entry.removeprefix("draft:")]
         if entry.startswith("draft:"):
@@ -123,12 +122,12 @@ def main():
                 command + flags + more, stdin=subprocess.DEVNULL, stdout=out, stderr=out
             )
         try:
-            name = wait_ready(base, server, log)
-            measure(base, name, "Conta da 1 a 50.", 100)
+            wait_ready(base, server, log)
+            measure(base, "Conta da 1 a 50.", 100)
             print(f"{entry:10}", end="", flush=True)
             for question in QUESTIONS.values():
-                speed, per_step, ms = measure(base, name, question, a.tokens)
-                print(f"{speed:8.1f}{per_step:8.2f}{ms:8.1f}", end="", flush=True)
+                speed, per_step, ms = measure(base, question, a.tokens)
+                print(f"{speed:9.1f}{per_step:9.2f}{ms:9.1f}", end="", flush=True)
             print(flush=True)
         finally:
             server.terminate()
