@@ -43,6 +43,9 @@ const VISIT_STEPS: u32 = 4;
 /// Steps of an answer before a round that is due starts: the first ones read
 /// the experts of a new text.
 const ANSWER_START: u32 = 32;
+/// Steps a round that is due waits at most, where every answer is shorter
+/// than that (tool calls).
+const WAIT_LAST: u32 = 128;
 /// Steps between two rounds of visits: the first interval, doubled at each
 /// round up to the last. The first is short because an expert cache is still
 /// filling when a model starts to write.
@@ -80,6 +83,9 @@ pub struct DraftPace {
     /// Steps until the next round, and the interval after it.
     until_round: u32,
     refresh: u32,
+    /// Steps of the answer under way, and of the wait of a round that is due.
+    answer_steps: u32,
+    waited: u32,
     rounds_without: u32,
     /// Steps left of the head's rest; `None` while it reads along.
     resting: Option<u32>,
@@ -101,6 +107,8 @@ impl DraftPace {
             visit_left: 0,
             until_round: 0,
             refresh: REFRESH_FIRST,
+            answer_steps: 0,
+            waited: 0,
             rounds_without: 0,
             resting: None,
             rest: REST_FIRST,
@@ -124,8 +132,8 @@ impl DraftPace {
     /// the head can start again from what it reads. Returns whether it does.
     pub fn at_prompt(&mut self) -> bool {
         self.unsettled = true;
+        self.answer_steps = 0;
         if self.resting != Some(0) {
-            self.until_round = self.until_round.max(ANSWER_START);
             return false;
         }
         self.resting = None;
@@ -144,13 +152,16 @@ impl DraftPace {
             *left = left.saturating_sub(1);
             return false;
         }
+        self.answer_steps = self.answer_steps.saturating_add(1);
         for (i, seen) in self.kept.iter_mut().enumerate().take(tried.min(kept + 1)) {
             seen.0 = seen.0 * KEPT_DECAY + f64::from(u8::from(kept > i));
             seen.1 = seen.1 * KEPT_DECAY + 1.0;
         }
         if self.visit_left == 0 {
             self.until_round = self.until_round.saturating_sub(1);
-            if self.until_round == 0 {
+            let due = self.until_round == 0;
+            self.waited += u32::from(due);
+            if due && (self.answer_steps > ANSWER_START || self.waited > WAIT_LAST) {
                 self.start_round();
             } else {
                 self.settle();
@@ -231,6 +242,7 @@ impl DraftPace {
         order.sort_by_key(|&n| (n == 0 && now != 0, n.abs_diff(now), n));
         self.round = order.iter().chain(order.iter().rev()).copied().collect();
         self.timed.iter_mut().for_each(Vec::clear);
+        self.waited = 0;
         self.next_visit();
     }
 
@@ -420,6 +432,19 @@ mod tests {
             let prose = write([0.6, 0.45, 0.3], 400);
             assert!(prose == 1 || prose == 2, "{prose} on prose, seed {seed}");
         }
+    }
+
+    /// Answers all shorter than the wait at their start, as tool calls are:
+    /// the lengths are timed again all the same.
+    #[test]
+    fn short_answers_do_not_put_off_the_rounds_for_ever() {
+        let mut world = World::new([7.5e-3, 10.6e-3, 12.9e-3, 15.0e-3], [0.7, 0.6, 0.5]);
+        let mut pace = DraftPace::new(3);
+        for _ in 0..200 {
+            pace.at_prompt();
+            world.write(&mut pace, 20, STEADY);
+        }
+        assert!(pace.rounds >= 5, "{} rounds", pace.rounds);
     }
 
     /// Whatever the machine does at the start of an answer, drafting pays
