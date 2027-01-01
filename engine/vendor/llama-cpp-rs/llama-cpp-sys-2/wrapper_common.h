@@ -61,6 +61,13 @@ int llama_rs_fit_params(
 
 void llama_rs_memory_breakdown_print(const struct llama_context * ctx);
 
+// EuLLM addition: llama_get_moe_cache_counts (patch 0020).
+bool llama_rs_moe_cache_counts(
+    struct llama_context * ctx,
+    uint64_t * hits,
+    uint64_t * misses,
+    uint64_t * bytes);
+
 // EuLLM addition: the device memory a model and its context would take, as
 // llama.cpp would allocate it, measured without allocating or reading the
 // weights (common_fit_measure: no_alloc, load_mode NONE). mparams and

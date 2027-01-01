@@ -1,0 +1,130 @@
+MoE cache: what the small ubatches read, counted for the caller
+
+llama_get_moe_cache_counts gives the experts that the ubatches of up to 8 tokens have read so far,
+each once per layer and ubatch, split into those the cache held and those copied to it, and the bytes
+copied. The cache counts them already, in its lookup within the graph too, but only prints them at
+exit; LLAMA_MOE_CACHE_STATS prints them while it runs, and moves the lookup to the host to time it,
+which changes the speed it measures. EuLLM reads them around each decode step when asked
+(EULLM_MOE_CACHE_COUNTS=1), to see what a longer draft costs. Nothing changes for a caller that does
+not ask.
+
+EuLLM patch on b13876.
+
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 613d772..e6edccd 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -5161,6 +5161,15 @@ size_t llama_context::moe_cache_borrow_size(ggml_backend_dev_t dev) const {
+     return moe_cache ? moe_cache->borrow_size(dev) : 0;
+ }
+ 
++bool llama_context::moe_cache_counts(uint64_t & hits, uint64_t & misses, uint64_t & bytes) {
++    if (!moe_cache) {
++        return false;
++    }
++    synchronize();
++    moe_cache->counts(hits, misses, bytes);
++    return true;
++}
++
+ //
+ // training
+ //
+@@ -6217,6 +6226,10 @@ size_t llama_get_moe_cache_borrow_size(const struct llama_context * ctx, ggml_ba
+     return ctx->moe_cache_borrow_size(dev);
+ }
+ 
++bool llama_get_moe_cache_counts(struct llama_context * ctx, uint64_t * hits, uint64_t * misses, uint64_t * bytes) {
++    return ctx->moe_cache_counts(*hits, *misses, *bytes);
++}
++
+ bool llama_get_compute_shareable(const struct llama_context * ctx) {
+     return ctx->sched_shareable();
+ }
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 28e2f78..c73ac21 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -225,6 +225,8 @@ struct llama_context {
+ 
+     size_t moe_cache_borrow_size(ggml_backend_dev_t dev) const;
+ 
++    bool moe_cache_counts(uint64_t & hits, uint64_t & misses, uint64_t & bytes); // EuLLM
++
+     // whether this context allows sched_shared_parent, as the parent or as the child
+     bool sched_shareable() const;
+ 
+diff --git a/src/llama-ext.h b/src/llama-ext.h
+index 172774b..de824b8 100644
+--- a/src/llama-ext.h
++++ b/src/llama-ext.h
+@@ -174,6 +174,11 @@ LLAMA_API uint32_t llama_model_moe_cache_borrow_n_tokens(const struct llama_mode
+ // for a model that is loaded without allocations: of those that it would keep there
+ LLAMA_API size_t llama_get_moe_cache_borrow_size(const struct llama_context * ctx, ggml_backend_dev_t dev);
+ 
++// EuLLM: the experts that the ubatches of up to 8 tokens have read so far, each counted once per layer and ubatch:
++// in the MoE cache (hits) or not (misses), and the bytes copied to the cache for the misses
++// waits for the device, false if the context has no MoE cache
++LLAMA_API bool llama_get_moe_cache_counts(struct llama_context * ctx, uint64_t * hits, uint64_t * misses, uint64_t * bytes);
++
+ // whether the context and one that is paired with it (llama_context_params::ctx_other) on the same devices use the same compute buffers
+ // e.g. a draft context and its target, false if the MoE cache keeps experts in them
+ LLAMA_API bool llama_get_compute_shareable(const struct llama_context * ctx);
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index eff1ab9..50a22ca 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -2879,6 +2879,28 @@ struct llama_moe_cache::impl {
+         g.dev.dev_newer = false;
+     }
+ 
++    // EuLLM: stats_small with what the device counted since the last download, without moving the state of the cache
++    void counts(uint64_t & hits, uint64_t & misses, uint64_t & bytes) const {
++        const size_t n_cpu = hp.n_cpu.load();
++        hits   = stats_small.hits;
++        misses = stats_small.misses + n_cpu;
++        bytes  = stats_small.bytes;
++        for (const group & g : groups) {
++            if (!g.dev.dev_newer) {
++                continue;
++            }
++            int64_t now[2];
++            ggml_backend_tensor_get(g.dev.clock, now, g.lru.clock.size()*sizeof(int64_t), sizeof(now));
++            size_t expert_bytes = 0;
++            for (const ggml_tensor * t : g.ref) {
++                expert_bytes += t->nb[2];
++            }
++            hits   += now[0] - g.dev.counts[0];
++            misses += now[1] - g.dev.counts[1];
++            bytes  += (now[1] - g.dev.counts[1])*expert_bytes;
++        }
++    }
++
+     // before a graph is computed, the side that looks up the layers of a group in it gets the state of the cache
+     struct input : public llm_graph_input_i {
+         input(impl * cache, int32_t ig, bool in_graph) : cache(cache), ig(ig), in_graph(in_graph) {}
+@@ -4204,6 +4226,10 @@ size_t llama_moe_cache::borrow_size(ggml_backend_dev_t dev) const {
+     return pimpl->borrow_size(dev);
+ }
+ 
++void llama_moe_cache::counts(uint64_t & hits, uint64_t & misses, uint64_t & bytes) const {
++    pimpl->counts(hits, misses, bytes);
++}
++
+ bool llama_moe_cache::borrow_active() const {
+     return pimpl->borrow_active();
+ }
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index e395258..ae9dfe8 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -131,6 +131,9 @@ public:
+     // size of the experts that the compute buffer of a device holds, nullptr for all the devices
+     size_t borrow_size(ggml_backend_dev_t dev) const;
+ 
++    // EuLLM: see llama_get_moe_cache_counts, after the device is done
++    void counts(uint64_t & hits, uint64_t & misses, uint64_t & bytes) const;
++
+     // the banks must be filled again, e.g. a graph without them used the compute buffer
+     void borrow_invalidate();
+ 

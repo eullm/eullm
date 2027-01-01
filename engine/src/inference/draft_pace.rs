@@ -1,63 +1,83 @@
-//! How many tokens the MTP head drafts at each step with `--mtp auto`: the
-//! number that writes the most tokens per second on this machine, with this
-//! model, on this text, none when no number pays.
+//! How many tokens are drafted at each step with `--mtp auto`, by an MTP head
+//! or a DFlash2 draft model: the number that writes the most tokens per
+//! second on this machine, with this model, on this text, none when no number
+//! pays.
 //!
 //! A step with `n` drafts writes `1 + p1 + p1·p2 + …` tokens on average, `pi`
 //! the share of i-th drafts kept among those whose predecessors were, and
-//! takes a time that depends on the machine. Both are measured while writing.
-//! The shares come from every step, whatever its length, so a change of text
-//! (prose to code) shows within a hundred tokens; the times from rounds of
-//! short visits to every length, repeated less and less often.
+//! takes a time that depends on the machine: proposing the drafts, checking
+//! them (on an expert cache, with the experts the longer step reads) and
+//! handing the result back. Both are measured while writing, as moving
+//! averages.
 //!
-//! Only times of the same round are compared. A step takes longer while an
-//! expert cache fills, after a change of text above all, and then less: a
-//! time kept up to date for the length in use, against one of another length
-//! from a slower moment, kept three drafts on prose where two write 15% more
-//! (Qwen4-35B-A3B on an RTX 5070 Ti, prose after code). A round goes through
-//! the lengths and back, so that a machine that speeds up or slows down
-//! meanwhile favours none.
+//! The shares come from every step, whatever its length, and weigh the last
+//! fifty or so. The times come from probes: now and then a few steps are
+//! taken with another length, and compared with the steps in use right before
+//! and right after them. Only that ratio is kept. Times of different moments
+//! are never compared, because a step slows down and speeds up as an expert
+//! cache fills: three drafts stayed on prose for that, where two wrote 15%
+//! more (Qwen4-35B-A3B on an RTX 5070 Ti, prose after code).
+//!
+//! A probe goes to the length most likely to be the better one, mostly a
+//! neighbour of the one in use, so it costs next to nothing. Visiting every
+//! length each time, as before, took a third of an 800-token answer.
 //!
 //! Comparing the speeds of stretches written with each length, the obvious
 //! way, takes hundreds of steps to tell 5% apart: the tokens of a step vary
 //! from one to all of them.
 
-/// The most drafts `--mtp auto` tries. On the GPUs measured a third draft
-/// pays on some models and texts (Q8_0, code) and a fourth on none
-/// (`docs/engine-guide.md`).
+/// The most drafts `--mtp auto` asks an MTP head for, which makes one pass
+/// per draft. On the GPUs measured a third draft pays on some models and
+/// texts (Q8_0, code) and a fourth on none (`docs/engine-guide.md`).
 pub const AUTO_MAX_DRAFTS: u32 = 3;
+/// The same for a DFlash2 draft model, which makes one pass for them all.
+pub const AUTO_MAX_BLOCK_DRAFTS: u32 = 5;
 
-/// What one more observation leaves of the ones before it, in the shares of
-/// drafts kept: about the last hundred count.
-const KEPT_DECAY: f64 = 0.99;
-/// Weight of a new round in the times, from the third on. The second replaces
-/// the first, taken while the model was writing its first tokens.
-const ROUND_WEIGHT: f64 = 0.5;
+/// What one more step leaves of the ones before it, in the shares of drafts
+/// kept: about the last fifty count.
+const KEPT_DECAY: f64 = 0.98;
+/// What a new prompt leaves of them: its text may be another.
+const KEPT_AT_PROMPT: f64 = 0.5;
 /// The share of first drafts kept that is assumed before any was tried.
 const KEPT_PRIOR: f64 = 0.75;
-/// How many observations that assumption is worth. With 2, a few unlucky
-/// drafts in the first tokens could put the head to rest where it pays.
-const PRIOR_WEIGHT: f64 = 8.0;
-/// Timed steps of a visit to a length, two visits in a round; one more before
-/// them is not timed, the one that builds the graph of the new batch size.
-const VISIT_STEPS: u32 = 4;
-/// Steps of an answer before a round that is due starts: the first ones read
-/// the experts of a new text.
-const ANSWER_START: u32 = 32;
-/// Steps a round that is due waits at most, where every answer is shorter
-/// than that (tool calls).
-const WAIT_LAST: u32 = 128;
-/// Steps between two rounds of visits: the first interval, doubled at each
-/// round up to the last. The first is short because an expert cache is still
-/// filling when a model starts to write.
-const REFRESH_FIRST: u32 = 64;
-const REFRESH_LAST: u32 = 1024;
-/// A length has to be this much faster than the one in use to replace it.
-const SWITCH_GAIN: f64 = 1.02;
-/// Rounds in a row without drafts winning before the head is put to rest.
-const ROUNDS_TO_REST: u32 = 2;
+/// How many observations that assumption is worth.
+const PRIOR_WEIGHT: f64 = 6.0;
+/// How much longer a step takes with 0, 1, 2, ... drafts, until measured; a
+/// draft more than these adds the last difference again.
+const COST_PRIOR: [f64; 3] = [1.0, 1.45, 1.65];
+/// Steps timed with the length probed, and with the one in use on each side.
+/// One more at each change is not timed: it builds the graph of the new batch
+/// size.
+const PROBE_STEPS: usize = 6;
+/// The least weight of a new probe in a length's time: a moving average over
+/// the last few.
+const PROBE_WEIGHT: f64 = 0.25;
+/// Steps between two probes: at first, and at most (doubled each time).
+const PROBE_FIRST: u32 = 12;
+const PROBE_LAST: u32 = 192;
+/// How much better than measured a length may still be after one probe, for
+/// the choice of what to probe; less with more of them.
+const DOUBT: f64 = 0.10;
+/// A length has to be expected this much faster than the one in use to
+/// replace it, and the one in use to have served this many steps.
+const SWITCH_GAIN: f64 = 1.05;
+const MIN_STAY: u32 = 16;
+/// Probes in a row without drafts winning before the head is put to rest.
+const PROBES_TO_REST: u32 = 3;
 /// Steps the head rests, the first time and at most (doubled each time).
 const REST_FIRST: u32 = 4096;
 const REST_LAST: u32 = 65_536;
+
+/// Where a probe is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// The length in use, and no probe under way.
+    Steady,
+    /// Taking steps with this length.
+    Probing(usize),
+    /// Back to the length in use, timing it again beside the one probed.
+    Back(usize),
+}
 
 /// The choice of the draft length, step after step, for one loaded model.
 #[derive(Debug)]
@@ -65,28 +85,28 @@ pub struct DraftPace {
     /// Decayed (kept, tried) of the i-th draft, among the steps whose drafts
     /// before it were all kept.
     kept: Vec<(f64, f64)>,
-    /// Seconds a step takes, by the number of drafts asked for: what the
-    /// rounds so far say together, on the speed of the last one.
-    secs: Vec<Option<f64>>,
-    /// The steps timed in the round under way.
-    timed: Vec<Vec<f64>>,
-    /// Rounds finished.
-    rounds: u32,
+    /// Logarithm of the time of a step with each length, of which only the
+    /// differences mean something.
+    cost: Vec<f64>,
+    /// Probes that measured each length; the ones in use count with them.
+    probed: Vec<u32>,
+    /// Seconds of a step with the length in use, a moving average.
+    secs: Option<f64>,
     /// The number in use.
     now: usize,
-    /// The next step is the first with this number, or after a prompt.
+    phase: Phase,
+    /// The next step is the first with this length, or after a prompt.
     unsettled: bool,
-    /// Lengths still to visit in this round, the next one last.
-    round: Vec<usize>,
-    /// Timed steps left of the visit under way.
-    visit_left: u32,
-    /// Steps until the next round, and the interval after it.
-    until_round: u32,
-    refresh: u32,
-    /// Steps of the answer under way, and of the wait of a round that is due.
-    answer_steps: u32,
-    waited: u32,
-    rounds_without: u32,
+    /// The last times of the length in use, up to `PROBE_STEPS`, before a
+    /// probe; of the length probed; and of the one in use after it.
+    before: Vec<f64>,
+    during: Vec<f64>,
+    after: Vec<f64>,
+    /// Steps with the length in use since it was chosen or last probed.
+    stayed: u32,
+    until_probe: u32,
+    interval: u32,
+    probes_without: u32,
     /// Steps left of the head's rest; `None` while it reads along.
     resting: Option<u32>,
     rest: u32,
@@ -96,30 +116,38 @@ impl DraftPace {
     /// Up to `max` drafts, starting from two.
     pub fn new(max: u32) -> Self {
         let max = max as usize;
-        let mut pace = Self {
+        let cost = |n: usize| {
+            let last = COST_PRIOR.len() - 1;
+            let more = n.saturating_sub(last) as f64;
+            (COST_PRIOR[n.min(last)] + more * (COST_PRIOR[last] - COST_PRIOR[last - 1])).ln()
+        };
+        Self {
             kept: vec![(0.0, 0.0); max],
-            secs: vec![None; max + 1],
-            timed: vec![Vec::new(); max + 1],
-            rounds: 0,
+            cost: (0..=max).map(cost).collect(),
+            probed: vec![0; max + 1],
+            secs: None,
             now: max.min(2),
+            phase: Phase::Steady,
             unsettled: true,
-            round: Vec::new(),
-            visit_left: 0,
-            until_round: 0,
-            refresh: REFRESH_FIRST,
-            answer_steps: 0,
-            waited: 0,
-            rounds_without: 0,
+            before: Vec::new(),
+            during: Vec::new(),
+            after: Vec::new(),
+            stayed: 0,
+            until_probe: PROBE_FIRST,
+            interval: PROBE_FIRST,
+            probes_without: 0,
             resting: None,
             rest: REST_FIRST,
-        };
-        pace.start_round();
-        pace
+        }
     }
 
     /// Drafts to ask for at the next step.
     pub fn drafts(&self) -> usize {
-        if self.resting.is_some() { 0 } else { self.now }
+        match (self.resting, self.phase) {
+            (Some(_), _) => 0,
+            (None, Phase::Probing(n)) => n,
+            (None, _) => self.now,
+        }
     }
 
     /// Whether the head reads what the model reads. At rest it does not, and
@@ -131,16 +159,23 @@ impl DraftPace {
     /// A new prompt is about to be read: a rest that is over ends here, where
     /// the head can start again from what it reads. Returns whether it does.
     pub fn at_prompt(&mut self) -> bool {
+        // A probe under way goes on: where every answer is a tool call of a
+        // few steps, none would ever end otherwise.
         self.unsettled = true;
-        self.answer_steps = 0;
+        for (kept, tried) in &mut self.kept {
+            *kept *= KEPT_AT_PROMPT;
+            *tried *= KEPT_AT_PROMPT;
+        }
         if self.resting != Some(0) {
             return false;
         }
         self.resting = None;
-        self.rounds_without = ROUNDS_TO_REST - 1;
-        self.refresh = REFRESH_FIRST;
+        self.phase = Phase::Steady;
+        self.before.clear();
+        self.probes_without = PROBES_TO_REST - 1;
         self.kept.fill((0.0, 0.0));
-        self.start_round();
+        self.interval = PROBE_FIRST;
+        self.until_probe = PROBE_FIRST;
         true
     }
 
@@ -152,39 +187,55 @@ impl DraftPace {
             *left = left.saturating_sub(1);
             return false;
         }
-        self.answer_steps = self.answer_steps.saturating_add(1);
-        for (i, seen) in self.kept.iter_mut().enumerate().take(tried.min(kept + 1)) {
-            seen.0 = seen.0 * KEPT_DECAY + f64::from(u8::from(kept > i));
-            seen.1 = seen.1 * KEPT_DECAY + 1.0;
+        // All of them fade, seen or not: what the fifth draft did on another
+        // text says little of this one.
+        for (i, seen) in self.kept.iter_mut().enumerate() {
+            let counted = tried > i && kept >= i;
+            seen.0 = seen.0 * KEPT_DECAY + f64::from(u8::from(counted && kept > i));
+            seen.1 = seen.1 * KEPT_DECAY + f64::from(u8::from(counted));
         }
-        if self.visit_left == 0 {
-            self.until_round = self.until_round.saturating_sub(1);
-            let due = self.until_round == 0;
-            self.waited += u32::from(due);
-            if due && (self.answer_steps > ANSWER_START || self.waited > WAIT_LAST) {
-                self.start_round();
-            } else {
-                self.settle();
-            }
-            return false;
-        }
-        // Not a step of the length visited: nothing to time.
-        if asked != self.now || !secs.is_finite() || secs <= 0.0 {
+        // Not a step of the length asked for: nothing to time.
+        if asked != self.drafts() || !secs.is_finite() || secs <= 0.0 {
             return false;
         }
         if self.unsettled {
             self.unsettled = false;
             return false;
         }
-        self.timed[asked].push(secs);
-        self.visit_left -= 1;
-        self.visit_left == 0 && self.next_visit()
+        match self.phase {
+            Phase::Steady => {
+                self.secs = Some(self.secs.map_or(secs, |s| s + 0.1 * (secs - s)));
+                if self.before.len() == PROBE_STEPS {
+                    self.before.remove(0);
+                }
+                self.before.push(secs);
+                self.stayed += 1;
+                self.until_probe = self.until_probe.saturating_sub(1);
+                if self.stayed >= MIN_STAY && self.settle() {
+                    return false;
+                }
+                if self.until_probe == 0 && self.before.len() == PROBE_STEPS {
+                    self.start_probe();
+                }
+                false
+            }
+            Phase::Probing(n) => {
+                self.during.push(secs);
+                if self.during.len() == PROBE_STEPS {
+                    self.phase = Phase::Back(n);
+                    self.unsettled = true;
+                }
+                false
+            }
+            Phase::Back(n) => {
+                self.after.push(secs);
+                self.after.len() == PROBE_STEPS && self.end_probe(n)
+            }
+        }
     }
 
-    /// Tokens per second to expect with `n` drafts; `None` before that length
-    /// was timed.
-    pub fn rate(&self, n: usize) -> Option<f64> {
-        let secs = (*self.secs.get(n)?)?;
+    /// Tokens a step with `n` drafts writes on average.
+    fn tokens(&self, n: usize) -> f64 {
         let (mut tokens, mut all_kept, mut before) = (1.0, 1.0, KEPT_PRIOR);
         for &(kept, tried) in &self.kept[..n] {
             // Little seen, a draft is taken to be kept as the one before it.
@@ -193,13 +244,20 @@ impl DraftPace {
             tokens += all_kept;
             before = share;
         }
-        Some(tokens / secs)
+        tokens
+    }
+
+    /// Tokens per second to expect with `n` drafts; `None` before any step
+    /// was timed.
+    pub fn rate(&self, n: usize) -> Option<f64> {
+        let relative = (self.cost.get(n)? - self.cost[self.now]).exp();
+        Some(self.tokens(n) / (self.secs? * relative))
     }
 
     /// What was chosen and why, for the log: the tokens per second expected
     /// with no draft, one, two, ...
     pub fn summary(&self) -> String {
-        let speeds: Vec<String> = (0..self.secs.len())
+        let speeds: Vec<String> = (0..self.cost.len())
             .map(|n| self.rate(n).map_or("-".into(), |r| format!("{r:.1}")))
             .collect();
         let state = if self.head_reads() {
@@ -213,79 +271,85 @@ impl DraftPace {
         )
     }
 
-    fn best(&self) -> usize {
+    /// Change length if another is expected to be faster by enough, among
+    /// those measured. Returns whether it did.
+    fn settle(&mut self) -> bool {
         let rate = |n: usize| self.rate(n).unwrap_or(0.0);
-        (0..self.secs.len()).fold(self.now, |best, n| {
-            let needed = if best == self.now { SWITCH_GAIN } else { 1.0 };
-            if rate(n) > rate(best) * needed {
-                n
-            } else {
-                best
-            }
-        })
-    }
-
-    fn use_length(&mut self, n: usize) {
-        self.unsettled |= n != self.now;
-        self.now = n;
-    }
-
-    fn settle(&mut self) {
-        self.use_length(self.best());
-    }
-
-    /// Visit every length again, the one in use first: from there one draft
-    /// fewer, one more, and none; then back.
-    fn start_round(&mut self) {
-        let mut order: Vec<usize> = (0..self.secs.len()).collect();
-        let now = self.now;
-        order.sort_by_key(|&n| (n == 0 && now != 0, n.abs_diff(now), n));
-        self.round = order.iter().chain(order.iter().rev()).copied().collect();
-        self.timed.iter_mut().for_each(Vec::clear);
-        self.waited = 0;
-        self.next_visit();
-    }
-
-    /// The times of a finished round, into those of the rounds before: these
-    /// are first brought to the speed of this one, so that what is averaged
-    /// is how the lengths compare.
-    fn read_round(&mut self) {
-        let round: Vec<f64> = self.timed.iter().map(|steps| typical(steps)).collect();
-        let before: Option<Vec<f64>> = self.secs.iter().copied().collect();
-        self.secs = match before {
-            Some(before) if self.rounds >= 2 => {
-                let speed = round.iter().sum::<f64>() / before.iter().sum::<f64>();
-                let mixed = before.iter().zip(&round);
-                mixed
-                    .map(|(old, new)| Some(old * speed + ROUND_WEIGHT * (new - old * speed)))
-                    .collect()
-            }
-            _ => round.into_iter().map(Some).collect(),
-        };
-        self.rounds += 1;
-    }
-
-    /// The next length of the round, or the end of it. Returns `true` when
-    /// the round ended with the head put to rest.
-    fn next_visit(&mut self) -> bool {
-        if let Some(n) = self.round.pop() {
-            self.use_length(n);
-            self.visit_left = VISIT_STEPS;
+        let best = (0..self.cost.len())
+            .filter(|&n| n != self.now && self.probed[n] > 0)
+            .max_by(|&a, &b| rate(a).total_cmp(&rate(b)));
+        let Some(best) = best.filter(|&n| rate(n) > rate(self.now) * SWITCH_GAIN) else {
             return false;
+        };
+        self.secs = self
+            .secs
+            .map(|s| s * (self.cost[best] - self.cost[self.now]).exp());
+        self.now = best;
+        self.unsettled = true;
+        self.stayed = 0;
+        self.before.clear();
+        // Its neighbours are others now.
+        self.interval = PROBE_FIRST;
+        self.until_probe = self.until_probe.min(PROBE_FIRST);
+        true
+    }
+
+    /// Probe the length that may be the fastest, for all that is known: the
+    /// less it was measured, the more it is given.
+    fn start_probe(&mut self) {
+        let hope = |n: usize| {
+            let doubt = DOUBT / f64::from(self.probed[n].max(1)).sqrt();
+            let unseen = if self.probed[n] == 0 { DOUBT } else { 0.0 };
+            self.rate(n).unwrap_or(0.0) * (1.0 + doubt + unseen)
+        };
+        // One step at a time past what was measured, and no drafts at all.
+        let near = |n: usize| n.abs_diff(self.now) <= 1 || n == 0 || self.probed[n] > 0;
+        let next = (0..self.cost.len())
+            .filter(|&n| n != self.now && near(n))
+            .max_by(|&a, &b| hope(a).total_cmp(&hope(b)));
+        // No drafts at all are measured once in any case.
+        let plain = self.now != 0 && self.probed[0] == 0 && self.probed[self.now] > 1;
+        let Some(next) = (if plain { Some(0) } else { next }) else {
+            return;
+        };
+        self.during.clear();
+        self.after.clear();
+        self.phase = Phase::Probing(next);
+        self.unsettled = true;
+    }
+
+    /// The probe of `n` is over: its time against the mean of the steps
+    /// before and after it. Returns `true` when it put the head to rest.
+    fn end_probe(&mut self, n: usize) -> bool {
+        let around = 0.5 * (typical(&self.before).ln() + typical(&self.after).ln());
+        let measured = typical(&self.during).ln() - around;
+        self.probed[n] = self.probed[n].saturating_add(1);
+        self.probed[self.now] = self.probed[self.now].saturating_add(1);
+        let weight = (1.0 / f64::from(self.probed[n])).max(PROBE_WEIGHT);
+        let off = weight * (measured - (self.cost[n] - self.cost[self.now]));
+        // A length past it that was never measured goes along with it.
+        let now = self.now;
+        for m in 0..self.cost.len() {
+            let past = (m > n && n > now) || (m < n && n < now && m > 0);
+            if m == n || (past && self.probed[m] == 0) {
+                self.cost[m] += off;
+            }
         }
-        self.read_round();
+        self.phase = Phase::Steady;
+        std::mem::swap(&mut self.before, &mut self.after);
+        self.stayed = self.stayed.max(MIN_STAY);
+        self.until_probe = self.interval;
+        self.interval = (self.interval * 2).min(PROBE_LAST);
         self.settle();
-        self.until_round = self.refresh;
-        self.refresh = (self.refresh * 2).min(REFRESH_LAST);
-        self.rounds_without = if self.now == 0 {
-            self.rounds_without + 1
+        self.probes_without = if self.now == 0 {
+            self.probes_without + 1
         } else {
             0
         };
         if self.now != 0 {
             self.rest = REST_FIRST;
         }
-        if self.rounds_without < ROUNDS_TO_REST {
+        if self.probes_without < PROBES_TO_REST {
             return false;
         }
         self.resting = Some(self.rest);
@@ -311,11 +375,14 @@ fn typical(steps: &[f64]) -> f64 {
 mod tests {
     use super::*;
 
+    /// The most drafts a `World` knows the cost of.
+    const MOST: usize = 5;
+
     /// A machine and a text: seconds of a step by drafts, and how often each
     /// draft is kept once those before it were.
     struct World {
-        secs: [f64; 4],
-        kept: [f64; 3],
+        secs: [f64; MOST + 1],
+        kept: [f64; MOST],
         seed: u64,
         /// Tokens written and seconds spent.
         tokens: f64,
@@ -323,7 +390,7 @@ mod tests {
     }
 
     impl World {
-        fn new(secs: [f64; 4], kept: [f64; 3]) -> Self {
+        fn new(secs: [f64; MOST + 1], kept: [f64; MOST]) -> Self {
             Self {
                 secs,
                 kept,
@@ -349,8 +416,8 @@ mod tests {
             pace: &mut DraftPace,
             steps: u32,
             slow: impl Fn(u32) -> f64,
-        ) -> [u32; 4] {
-            let mut used = [0; 4];
+        ) -> [u32; MOST + 1] {
+            let mut used = [0; MOST + 1];
             for step in 0..steps {
                 let n = pace.drafts();
                 used[n] += 1;
@@ -387,7 +454,10 @@ mod tests {
     /// the best of them once the visits are paid.
     #[test]
     fn it_settles_on_the_length_that_writes_fastest() {
-        let mut world = World::new([9.1e-3, 12.5e-3, 14.0e-3, 19.0e-3], [0.8, 0.75, 0.7]);
+        let mut world = World::new(
+            [9.1e-3, 12.5e-3, 14.0e-3, 19.0e-3, 23.0e-3, 27.0e-3],
+            [0.8, 0.75, 0.7, 0.7, 0.7],
+        );
         let mut pace = DraftPace::new(3);
         assert_eq!(pace.drafts(), 2);
         let used = world.write(&mut pace, 3000, STEADY);
@@ -398,39 +468,43 @@ mod tests {
     /// Text changes under it: three drafts on code, one on hard prose.
     #[test]
     fn it_follows_the_text() {
-        let mut world = World::new([9.0e-3, 11.0e-3, 13.0e-3, 14.5e-3], [0.95, 0.93, 0.92]);
+        let mut world = World::new(
+            [9.0e-3, 11.0e-3, 13.0e-3, 14.5e-3, 18.5e-3, 22.5e-3],
+            [0.95, 0.93, 0.92, 0.92, 0.92],
+        );
         let mut pace = DraftPace::new(3);
         world.write(&mut pace, 600, STEADY);
         assert_eq!(pace.drafts(), 3);
-        world.kept = [0.55, 0.25, 0.2];
+        world.kept = [0.55, 0.25, 0.2, 0.2, 0.2];
         world.write(&mut pace, 600, STEADY);
         assert_eq!(pace.drafts(), 1);
-        world.kept = [0.95, 0.93, 0.92];
+        world.kept = [0.95, 0.93, 0.92, 0.92, 0.92];
         world.write(&mut pace, 600, STEADY);
         assert_eq!(pace.drafts(), 3);
     }
 
-    /// Prose after code, where every round of visits fell in a slow moment (an
-    /// expert cache reading the new text's experts) and the steps after it
-    /// were faster: the length in use must not look fast for that. Three
-    /// drafts stayed on prose, 135 tokens/s where 156 were possible.
+    /// Prose after code, each text slow at its start while the expert cache
+    /// reads its experts, and then faster: the length in use must not look
+    /// fast for that. Three drafts stayed on prose, 135 tokens/s where 156
+    /// were possible.
     #[test]
     fn times_of_different_moments_are_not_compared() {
         for seed in 0..50 {
-            let mut world = World::new([7.5e-3, 10.6e-3, 12.9e-3, 15.0e-3], [0.95, 0.93, 0.92]);
+            let secs = [7.5e-3, 10.6e-3, 12.9e-3, 15.0e-3, 19.0e-3, 23.0e-3];
+            let mut world = World::new(secs, [0.95, 0.93, 0.92, 0.4, 0.4]);
             world.seed = seed;
             let mut pace = DraftPace::new(3);
-            let mut write = |kept: [f64; 3], steps: u32| {
-                world.kept = kept;
-                for _ in 0..steps {
-                    let slow = if pace.visit_left > 0 { 1.5 } else { 1.0 };
-                    world.write(&mut pace, 1, |_| slow);
-                }
-                pace.drafts()
-            };
-            assert_eq!(write([0.95, 0.93, 0.92], 500), 3, "code, seed {seed}");
-            let prose = write([0.6, 0.45, 0.3], 400);
-            assert!(prose == 1 || prose == 2, "{prose} on prose, seed {seed}");
+            let slow = |step: u32| if step < 150 { 1.5 } else { 1.0 };
+            world.write(&mut pace, 500, slow);
+            assert_eq!(pace.now, 3, "code, seed {seed}");
+            pace.at_prompt();
+            world.kept = [0.6, 0.45, 0.3, 0.3, 0.3];
+            world.write(&mut pace, 400, slow);
+            assert!(
+                pace.now == 1 || pace.now == 2,
+                "{} on prose, seed {seed}",
+                pace.now
+            );
         }
     }
 
@@ -438,13 +512,17 @@ mod tests {
     /// the lengths are timed again all the same.
     #[test]
     fn short_answers_do_not_put_off_the_rounds_for_ever() {
-        let mut world = World::new([7.5e-3, 10.6e-3, 12.9e-3, 15.0e-3], [0.7, 0.6, 0.5]);
+        let mut world = World::new(
+            [7.5e-3, 10.6e-3, 12.9e-3, 15.0e-3, 19.0e-3, 23.0e-3],
+            [0.7, 0.6, 0.5, 0.5, 0.5],
+        );
         let mut pace = DraftPace::new(3);
         for _ in 0..200 {
             pace.at_prompt();
             world.write(&mut pace, 20, STEADY);
         }
-        assert!(pace.rounds >= 5, "{} rounds", pace.rounds);
+        let probes: u32 = pace.probed.iter().sum();
+        assert!(probes >= 10, "{probes} probes");
     }
 
     /// Whatever the machine does at the start of an answer, drafting pays
@@ -452,7 +530,10 @@ mod tests {
     #[test]
     fn slow_starts_do_not_put_a_head_that_pays_to_rest() {
         for seed in 0..200 {
-            let mut world = World::new([7.5e-3, 10.6e-3, 12.9e-3, 15.0e-3], [0.63, 0.56, 0.45]);
+            let mut world = World::new(
+                [7.5e-3, 10.6e-3, 12.9e-3, 15.0e-3, 19.0e-3, 23.0e-3],
+                [0.63, 0.56, 0.45, 0.45, 0.45],
+            );
             world.seed = seed;
             let mut pace = DraftPace::new(3);
             for _ in 0..4 {
@@ -468,7 +549,10 @@ mod tests {
     /// only at a prompt once the rest is over, for a round.
     #[test]
     fn it_stops_where_drafting_does_not_pay() {
-        let mut world = World::new([50e-3, 85e-3, 118e-3, 150e-3], [0.5, 0.45, 0.4]);
+        let mut world = World::new(
+            [50e-3, 85e-3, 118e-3, 150e-3, 154.0e-3, 158.0e-3],
+            [0.5, 0.45, 0.4, 0.4, 0.4],
+        );
         let mut pace = DraftPace::new(3);
         world.write(&mut pace, 200, STEADY);
         assert!(!pace.head_reads());
@@ -490,14 +574,17 @@ mod tests {
     #[test]
     fn a_machine_that_warms_up_does_not_turn_drafting_off() {
         for seed in 0..50 {
-            let mut world = World::new([7.5e-3, 9.5e-3, 11.0e-3, 14.0e-3], [0.8, 0.7, 0.65]);
+            let mut world = World::new(
+                [7.5e-3, 9.5e-3, 11.0e-3, 14.0e-3, 18.0e-3, 22.0e-3],
+                [0.8, 0.7, 0.65, 0.65, 0.65],
+            );
             world.seed = seed;
             let mut pace = DraftPace::new(3);
             let warming = |step: u32| 1.0 + 3.0 * (-f64::from(step) / 25.0).exp();
             world.write(&mut pace, 300, warming);
             assert!(pace.head_reads(), "seed {seed}");
             // The choice, not a length being visited at that step.
-            while pace.visit_left > 0 {
+            while pace.phase != Phase::Steady {
                 world.write(&mut pace, 1, STEADY);
             }
             assert_eq!(pace.drafts(), 2, "seed {seed}");
@@ -508,7 +595,10 @@ mod tests {
     /// change the choice.
     #[test]
     fn a_single_slow_step_changes_nothing() {
-        let mut world = World::new([9.1e-3, 12.5e-3, 14.0e-3, 19.0e-3], [0.85, 0.8, 0.7]);
+        let mut world = World::new(
+            [9.1e-3, 12.5e-3, 14.0e-3, 19.0e-3, 23.0e-3, 27.0e-3],
+            [0.85, 0.8, 0.7, 0.7, 0.7],
+        );
         let mut pace = DraftPace::new(3);
         world.write(&mut pace, 60, STEADY);
         let before = pace.drafts();
@@ -520,10 +610,60 @@ mod tests {
     /// With one draft at most there is nothing past it to visit.
     #[test]
     fn a_lower_maximum_is_respected() {
-        let mut world = World::new([9.0e-3, 9.1e-3, 9.2e-3, 9.3e-3], [0.9, 0.9, 0.9]);
+        let mut world = World::new(
+            [9.0e-3, 9.1e-3, 9.2e-3, 9.3e-3, 13.3e-3, 17.3e-3],
+            [0.9, 0.9, 0.9, 0.9, 0.9],
+        );
         let mut pace = DraftPace::new(1);
         let used = world.write(&mut pace, 500, STEADY);
         assert_eq!((used[2], used[3]), (0, 0));
         assert!(used[1] > 440, "{used:?}");
+    }
+
+    /// A DFlash2 draft on Qwen4-35B-A3B and an RTX 5070 Ti, four texts in
+    /// turn: each is written about as fast as with the best fixed length for
+    /// it, which is not the same for all, and the length changes seldom.
+    #[test]
+    fn four_texts_are_each_written_near_their_best_length() {
+        let texts = [
+            (
+                [7.5, 11.2, 12.2, 13.3, 15.2, 16.8],
+                [0.66, 0.60, 0.55, 0.55, 0.50],
+            ),
+            (
+                [7.5, 11.2, 12.2, 13.5, 14.7, 16.8],
+                [0.75, 0.70, 0.66, 0.60, 0.55],
+            ),
+            (
+                [7.5, 11.3, 12.5, 14.0, 15.6, 17.6],
+                [0.86, 0.84, 0.82, 0.78, 0.75],
+            ),
+            (
+                [8.2, 12.8, 14.4, 15.6, 16.3, 18.8],
+                [0.84, 0.80, 0.77, 0.74, 0.70],
+            ),
+        ];
+        let (mut reached, mut changes) = (0.0, 0);
+        for seed in 0..50 {
+            let mut pace = DraftPace::new(5);
+            let mut world = World::new([7.5e-3; 6], [0.5; 5]);
+            world.seed = seed;
+            for (ms, kept) in texts {
+                world.secs = ms.map(|ms| ms / 1000.0);
+                world.kept = kept;
+                (world.tokens, world.time) = (0.0, 0.0);
+                pace.at_prompt();
+                let mut before = pace.now;
+                while world.tokens < 800.0 {
+                    world.write(&mut pace, 1, STEADY);
+                    changes += u32::from(pace.now != before);
+                    before = pace.now;
+                }
+                let best = (0..=5).map(|n| world.ideal(n)).fold(0.0, f64::max);
+                reached += world.rate() / best;
+            }
+        }
+        assert!(reached / 200.0 > 0.97, "{}", reached / 200.0);
+        assert!(changes < 200 * 4, "{changes} changes in 200 answers");
     }
 }

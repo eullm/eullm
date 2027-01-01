@@ -5298,6 +5298,14 @@ fn with_drafts(mut answer: Value, stats: &AnswerStats) -> Value {
         answer["draft_n"] = json!(stats.draft_n);
         answer["draft_n_accepted"] = json!(stats.draft_n_accepted);
     }
+    if let Some(used) = &stats.moe_cache {
+        answer["moe_cache"] = json!({
+            "steps": used.steps,
+            "hits": used.hits,
+            "misses": used.misses,
+            "bytes": used.bytes,
+        });
+    }
     answer
 }
 
@@ -5848,6 +5856,12 @@ mod tests {
             eval_time: Duration::from_millis(1500),
             draft_n: 40,
             draft_n_accepted: 30,
+            moe_cache: Some(crate::inference::MoeCacheUse {
+                steps: 10,
+                hits: 900,
+                misses: 100,
+                bytes: 5000,
+            }),
         };
         let done = |format, stats: &AnswerStats| {
             format_done_event(
@@ -5870,8 +5884,9 @@ mod tests {
             (chat["draft_n"].as_u64(), chat["draft_n_accepted"].as_u64()),
             (Some(40), Some(30))
         );
+        assert_eq!(chat["moe_cache"]["misses"], 100);
         let plain = done(StreamFormat::OllamaGenerate, &AnswerStats::default());
-        assert!(plain.get("draft_n").is_none());
+        assert!(plain.get("draft_n").is_none() && plain.get("moe_cache").is_none());
         let openai = done(StreamFormat::OpenAI, &stats);
         assert_eq!(openai["timings"]["prompt_ms"], 250.0);
         assert_eq!(openai["timings"]["predicted_n"], 100);

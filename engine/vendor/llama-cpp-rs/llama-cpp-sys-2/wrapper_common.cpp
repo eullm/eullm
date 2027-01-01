@@ -17,6 +17,7 @@
 #include "llama.cpp/common/log.h"
 #include "llama.cpp/common/speculative.h"
 #include "llama.cpp/include/llama.h"
+#include "llama.cpp/src/llama-ext.h"
 #include "wrapper_utils.h"
 
 // EuLLM: the output parser of a rendered chat prompt (llama_rs_chat_parser in
@@ -413,6 +414,14 @@ extern "C" void llama_rs_memory_breakdown_print(const struct llama_context * ctx
     common_log_set_verbosity_thold(LOG_LEVEL_TRACE);
     common_memory_breakdown_print(ctx);
     common_log_set_verbosity_thold(prev_thold);
+}
+
+extern "C" bool llama_rs_moe_cache_counts(
+    struct llama_context * ctx,
+    uint64_t * hits,
+    uint64_t * misses,
+    uint64_t * bytes) {
+    return llama_get_moe_cache_counts(ctx, hits, misses, bytes);
 }
 
 struct llama_rs_mtp_speculative {

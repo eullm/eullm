@@ -1633,6 +1633,30 @@ pub struct AnswerStats {
     pub eval_time: std::time::Duration,
     pub draft_n: u32,
     pub draft_n_accepted: u32,
+    /// Measured only with `EULLM_MOE_CACHE_COUNTS=1`.
+    pub moe_cache: Option<MoeCacheUse>,
+}
+
+/// What the steps of an answer written with `--mtp` read from the expert
+/// cache, each expert counted once per layer and step.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MoeCacheUse {
+    pub steps: u32,
+    /// Experts the cache held, and the ones copied from RAM.
+    pub hits: u64,
+    pub misses: u64,
+    /// Bytes copied from RAM to VRAM.
+    pub bytes: u64,
+}
+
+impl MoeCacheUse {
+    /// Add a step, from the cache's counts before and after it.
+    pub fn add_step(&mut self, before: (u64, u64, u64), after: (u64, u64, u64)) {
+        self.steps += 1;
+        self.hits += after.0.saturating_sub(before.0);
+        self.misses += after.1.saturating_sub(before.1);
+        self.bytes += after.2.saturating_sub(before.2);
+    }
 }
 
 /// Why generation stopped.

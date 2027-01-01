@@ -1060,13 +1060,17 @@ above) drafts when
   third of an expert cache's room. Where it does not fit, one line says so and
   the model runs as it did without drafts.
 
-How many tokens ahead is measured while the model writes: it tries none, one,
-two and three, keeps the one that writes the most tokens per second, and looks
-again at the others from time to time, since code keeps more drafts than
-prose. If none pays the head rests, costs nothing, and is tried again in a
-later answer. After each answer the log has the number in use and the tokens
-per second expected with none, one, two and three (`MTP auto: 2 drafts a
-step; ...`). With images or audio in the conversation the model writes
+How many tokens ahead is measured while the model writes, up to three with an
+MTP head and five with a DFlash2 draft model: the number that writes the most
+tokens for the time of a whole step, proposing the drafts and checking them.
+How many drafts are kept is a moving average of the last fifty steps or so.
+How long a step takes is compared now and then, for six steps, with the
+length most likely to be better, against the steps right before and after.
+Another length is taken only when it is expected to be 5% faster, so the
+choice does not swing. If none pays the head rests, costs nothing, and is
+tried again in a later answer. After each answer the log has the number in
+use and the tokens per second expected with none, one, two, ... (`MTP auto: 2
+drafts a step; ...`). With images or audio in the conversation the model writes
 without drafts; the next conversation of text alone drafts again.
 
 The head comes from, in this order:
@@ -1192,8 +1196,10 @@ gain is a fraction of a dense model's.
 **A DFlash2 draft model (experimental).** `--mtp-model` also takes a GGUF of
 architecture `dflash`, made for the model it drafts for. It proposes the whole
 block in one pass (up to 7 tokens with a block of 8) where a head makes one
-pass per token, so longer drafts cost only the check: try `--mtp 3`, `5` and
-`7`. It is used only when named. For Qwen4-35B-A3B the file must say
+pass per token, so longer drafts cost only the check: `--mtp auto` tries up to
+5, and `--mtp N` up to 7. It is used only when named. `bench/draft_compare.py`
+compares the settings on four kinds of text, with the median of five runs and
+what each reads from the expert cache. For Qwen4-35B-A3B the file must say
 `dflash.target_feature_tap = attn_input`: llama.cpp reads that key since 16
 December 2026, and a file converted earlier loads without a warning and has
 few drafts kept.

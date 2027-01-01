@@ -172,6 +172,8 @@ struct ActiveSequence {
     /// model kept (see `mtp_step`); both 0 without `--mtp`.
     mtp_drafted: u32,
     mtp_accepted: u32,
+    /// What its steps read from the expert cache (`EULLM_MOE_CACHE_COUNTS`).
+    moe_cache: Option<super::MoeCacheUse>,
     /// How long reading the prompt took, from `start`; the answer's own time
     /// is what follows it. Set when the prefill succeeds.
     prompt_time: std::time::Duration,
@@ -1349,6 +1351,9 @@ struct MtpState<'m> {
     n_max: usize,
     /// `--mtp auto`: how many each step asks for. `None` for `n_max` always.
     pace: Option<DraftPace>,
+    /// Count what each step reads from the expert cache: a diagnostic, asked
+    /// for with `EULLM_MOE_CACHE_COUNTS=1`.
+    counts: bool,
 }
 
 impl MtpState<'_> {
@@ -1444,6 +1449,7 @@ fn start_mtp<'m>(
         batch: LlamaBatch::new(n_max as usize + 1, 1),
         n_max: n_max as usize,
         pace: config.mtp_auto.then(|| DraftPace::new(n_max)),
+        counts: crate::settings::var("EULLM_MOE_CACHE_COUNTS").is_some_and(|v| v != "0"),
     })
 }
 
@@ -1670,6 +1676,7 @@ fn admit_media(
         raw_generated_pieces: Vec::new(),
         mtp_drafted: 0,
         mtp_accepted: 0,
+        moe_cache: None,
         prompt_time: start.elapsed(),
         media: true,
     };
@@ -2015,6 +2022,7 @@ fn mtp_step(
             return Emitted::Finished;
         }
     }
+    let counted = mtp.counts.then(|| ctx.moe_cache_counts()).flatten();
     if let Err(e) = ctx.decode(&mut mtp.batch) {
         tracing::error!("Batch decode failed: {e}");
         let _ = seq
@@ -2060,6 +2068,13 @@ fn mtp_step(
         }
     }
     let kept = drafts_kept(&drafts, &picks).min(picks.len() - 1);
+    if let Some(before) = counted
+        && let Some(after) = ctx.moe_cache_counts()
+    {
+        seq.moe_cache
+            .get_or_insert_default()
+            .add_step(before, after);
+    }
     seq.mtp_drafted += drafts.len() as u32;
     seq.mtp_accepted += kept as u32;
 
@@ -2958,6 +2973,7 @@ fn run_scheduler_loop(
                         raw_generated_pieces: Vec::new(),
                         mtp_drafted: 0,
                         mtp_accepted: 0,
+                        moe_cache: None,
                         prompt_time: std::time::Duration::ZERO,
                         media: false,
                     };
@@ -4219,6 +4235,7 @@ fn send_done(seq: &ActiveSequence, stop_reason: StopReason) {
             eval_time: elapsed.saturating_sub(seq.prompt_time),
             draft_n: seq.mtp_drafted,
             draft_n_accepted: seq.mtp_accepted,
+            moe_cache: seq.moe_cache,
         },
     });
 }

@@ -398,6 +398,7 @@ has each one with an example; `eullm --help` lists them too.
 | `EULLM_DECISION_TRACES` | (none) | A folder where `/v1/systemone` keeps its decisions as text: see [Decision traces](#decision-traces-eullm_decision_traces) |
 | `EULLM_DOWNLOAD_CONNECTIONS` | `8` | Parallel connections per download, 1 to 16; 1 downloads in a single stream |
 | `EULLM_IMAGE_MAX_TOKENS` | the projector's | Most tokens an image is read as: more reads finer detail, with more memory. Raise it in steps (512, then 1024): very high values can crash some projectors |
+| `EULLM_MOE_CACHE_COUNTS` | off | `1` adds to each answer written with `--mtp` a `moe_cache` object: its steps, the experts they read from the cache in VRAM (`hits`) and copied from RAM (`misses`), each once per layer and step, and the bytes copied. A diagnostic, used by `bench/draft_compare.py` |
 | `EULLM_IMAGE_MIN_TOKENS` | the projector's | Fewest tokens an image is read as |
 | `EULLM_NO_PRO_HINTS` | off in released binaries and Docker images, on in a build from source | `1`: the chat's administrator menu does not list the EuLLM Pro pages, and no line points to it, for whoever redistributes the engine. `0`: they are shown in a build from source too. See [EuLLM and EuLLM Pro](#eullm-and-eullm-pro) |
 | `HF_TOKEN` | (none) | A Hugging Face access token, for gated and private repositories. Sent to `https://huggingface.co` only |
