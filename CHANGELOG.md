@@ -17,8 +17,12 @@ something changed, less so for understanding what it means.
 
 ### Added
 - **Export an answer as a document.** Under each answer in the chat, *Export* saves it as Word (`.docx`), LibreOffice (`.odt`), PDF or Markdown, word for word and at once. Asking the model for "the same in a Word file" has it write the text again, which takes as long as the answer did and changes words on the way.
+- **Models with an MTP head write faster by themselves.** `--mtp` is now `auto`: Qwen3.5, 3.6, 3.8 and Qwen4 draft with their head without being asked, on a GPU and with one request at a time, when the head fits beside the model without taking layers from it. How many tokens ahead is measured while the model writes, and where drafts do not pay it stops. Until now it took `--mtp 2`, which on an RTX 5070 Ti brought Qwen4-35B-A3B from about 130 to 156 tokens/s. `--mtp 0` turns it off; `--mtp N` always drafts N, as before.
+- **A head published in a file of its own is downloaded by itself**, once: by `eullm pull` with the model, and by `eullm run` when it is missing, also for a model file started from any folder. Only when it fits; the size is shown, and offline the model starts without it. `eullm serve` and the chat's menu use the heads already on the disk.
 
 ### Changed
+- **A model that reads images drafts too**, in conversations of text alone. Until now a model loaded with its projector never did.
+- **llama.cpp moves to b13876** (31 December). On NVIDIA cards it has faster kernels for reading prompts with MoE models, Qwen4 among them; on Vulkan a faster one for hybrid models such as Qwen3.5, and the fix of a rare crash with several threads. New models: GLM-5.4 (text) and Microsoft's BitNet b1.58 2B4T.
 - **Tables in Word, LibreOffice and PDF files are laid out by what they hold.** Each column is as wide as its text needs, where all had the same width and an ID took as much room as a paragraph, and a report full of tables takes fewer pages. The header is repeated on every page a table goes on to, and a row is no longer broken across two pages unless it is very long. Bold, italic and code inside a cell are kept.
 
 ### Fixed

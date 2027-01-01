@@ -221,10 +221,10 @@ index 57379b6fb..522d64dd4 100644
      GGML_ASSERT(sched);
      return sched->n_splits;
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8c849f30e..b0add795c 100644
+index 1d96e8223..613d7725b 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -907,6 +907,10 @@ void llama_context::sched_new(const sched_params & params) {
+@@ -1076,6 +1076,10 @@ void llama_context::sched_new(const sched_params & params) {
      if (cparams.moe_prefetch_slots > 0) {
          // EuLLM: from 512 tokens a micro-batch uses nearly every expert of a layer
          ggml_backend_sched_set_moe_prefetch(sched.get(), (int) cparams.moe_prefetch_slots, 512);
@@ -236,10 +236,10 @@ index 8c849f30e..b0add795c 100644
  
      if (parent != nullptr) {
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index aa5e0498d..dc6b09e31 100644
+index b0e712e11..6194d031b 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -2702,6 +2702,39 @@ struct llama_moe_cache::impl {
+@@ -3070,6 +3070,39 @@ struct llama_moe_cache::impl {
          return n;
      }
  
@@ -279,7 +279,7 @@ index aa5e0498d..dc6b09e31 100644
      bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
          const auto it = layer_of.find(src);
          if (it == layer_of.end()) {
-@@ -3641,3 +3674,7 @@ size_t llama_get_memory_available() {
+@@ -4087,3 +4120,7 @@ size_t llama_model_moe_cache_host_experts_size(const llama_model * model) {
  uint32_t llama_model_moe_cache_borrow_n_tokens(const llama_model * model, ggml_backend_dev_t dev) {
      return llama_moe_cache::borrow_n_tokens(*model, dev);
  }
@@ -288,12 +288,12 @@ index aa5e0498d..dc6b09e31 100644
 +    return static_cast<llama_moe_cache *>(user_data)->pimpl->lookup(backend, src, bank, slot_of);
 +}
 diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
-index 744245dd9..da523fe7b 100644
+index ad2ac38db..e39525851 100644
 --- a/src/llama-moe-cache.h
 +++ b/src/llama-moe-cache.h
-@@ -134,6 +134,10 @@ public:
- 
+@@ -140,6 +140,10 @@ public:
      llama_test_moe_cache_borrow_info borrow_info(ggml_backend_dev_t dev) const;
+     llama_test_moe_cache_host_info host_info() const;
  
 +    // EuLLM: where the experts of a host expert tensor sit in the cache of the device of backend, for the prefetch
 +    // of a long prompt to copy them from there (ggml-backend-prefetch.h)

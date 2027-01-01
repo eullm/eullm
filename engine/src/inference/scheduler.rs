@@ -30,6 +30,7 @@ use llama_cpp_2::speculative::{MtpDrafter, MtpSpeculativeParams};
 use llama_cpp_2::token::LlamaToken;
 use tokio::sync::mpsc;
 
+use super::draft_pace::DraftPace;
 use super::output::{PieceOutcome, process_piece};
 use super::{AnswerStats, GenerateRequest, InferenceConfig, StopReason, StreamEvent};
 
@@ -1344,6 +1345,25 @@ struct MtpState<'m> {
     draft_ctx: LlamaContext<'m>,
     /// The last token and up to `n_max` drafts, every one with logits.
     batch: LlamaBatch<'static>,
+    /// The most drafts a step asks for (`InferenceConfig::mtp`).
+    n_max: usize,
+    /// `--mtp auto`: how many each step asks for. `None` for `n_max` always.
+    pace: Option<DraftPace>,
+}
+
+impl MtpState<'_> {
+    /// How many drafts the next step of `seq` asks for, and whether the head
+    /// reads the step. It drafts nothing after an image: `admit_media` read
+    /// the prompt, and the head did not.
+    fn next_step(&self, seq: &ActiveSequence) -> (usize, bool) {
+        if seq.media {
+            return (0, false);
+        }
+        match &self.pace {
+            Some(pace) => (pace.drafts(), pace.head_reads()),
+            None => (self.n_max, true),
+        }
+    }
 }
 
 /// The MTP head's context on `head`, beside the `target` context.
@@ -1400,6 +1420,8 @@ fn start_mtp<'m>(
         drafter,
         draft_ctx,
         batch: LlamaBatch::new(n_max as usize + 1, 1),
+        n_max: n_max as usize,
+        pace: config.mtp_auto.then(|| DraftPace::new(n_max)),
     })
 }
 
@@ -1898,7 +1920,8 @@ pub(crate) static FORCE_WRONG_DRAFTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// One step of speculative decoding for the single active sequence: the
-/// MTP head drafts up to `n_max` tokens after `seq.last_token`, one decode
+/// MTP head drafts tokens after `seq.last_token`, as many as
+/// [`MtpState::next_step`] says and possibly none, one decode
 /// reads that token and every draft, and the sequence's own sampler picks a
 /// token at each position in turn, stopping at the first that differs from
 /// the draft there. Every pick is what a plain step would have picked at
@@ -1919,15 +1942,21 @@ fn mtp_step(
         return Emitted::Continue;
     };
     let pos0 = seq.n_past;
+    let started = std::time::Instant::now();
+    let (asked, head_reads) = mtp.next_step(seq);
 
-    let mut drafts = match mtp.drafter.draft(pos0, last, &resident_tokens(seq)) {
-        Ok(drafts) => drafts,
-        Err(e) => {
-            tracing::warn!(
-                "Seq {}: the MTP head could not draft ({e}) — this step decodes one token",
-                seq.seq_id
-            );
-            Vec::new()
+    let mut drafts = if asked == 0 {
+        Vec::new()
+    } else {
+        match mtp.drafter.draft(pos0, last, &resident_tokens(seq), asked) {
+            Ok(drafts) => drafts,
+            Err(e) => {
+                tracing::warn!(
+                    "Seq {}: the MTP head could not draft ({e}) — this step decodes one token",
+                    seq.seq_id
+                );
+                Vec::new()
+            }
         }
     };
     // A non-empty draft must be settled with `accept` before the next one.
@@ -1947,9 +1976,11 @@ fn mtp_step(
     // Drafting decoded `last` and the drafts into the draft context; the
     // verify decode below hands it those positions again, read by the
     // target. llama-server drops them first, as here.
-    let _ = mtp
-        .draft_ctx
-        .clear_kv_cache_seq(Some(seq.seq_id as u32), Some(pos0 as u32), None);
+    if asked > 0 {
+        let _ = mtp
+            .draft_ctx
+            .clear_kv_cache_seq(Some(seq.seq_id as u32), Some(pos0 as u32), None);
+    }
 
     mtp.batch.clear();
     for (j, &token) in std::iter::once(&last).chain(drafts.iter()).enumerate() {
@@ -1970,7 +2001,7 @@ fn mtp_step(
         finish_wiped(ctx, seq.seq_id, idle_slots);
         return Emitted::Finished;
     }
-    if let Err(e) = mtp.drafter.process(&mtp.batch) {
+    if head_reads && let Err(e) = mtp.drafter.process(&mtp.batch) {
         tracing::warn!(
             "Seq {}: the MTP head could not read the step ({e})",
             seq.seq_id
@@ -2015,9 +2046,11 @@ fn mtp_step(
     // the recurrent rollback window of a hybrid model was sized for. The
     // draft context read every position of the step, and drops them too.
     let resident = (pos0 + 1 + kept as i32) as u32;
-    let _ = mtp
-        .draft_ctx
-        .clear_kv_cache_seq(Some(seq.seq_id as u32), Some(resident), None);
+    if head_reads && kept < drafts.len() {
+        let _ = mtp
+            .draft_ctx
+            .clear_kv_cache_seq(Some(seq.seq_id as u32), Some(resident), None);
+    }
     if kept < drafts.len()
         && !matches!(
             ctx.clear_kv_cache_seq(Some(seq.seq_id as u32), Some(resident), None),
@@ -2040,6 +2073,23 @@ fn mtp_step(
         tracing::warn!(
             "Seq {}: the MTP head could not settle its draft ({e})",
             seq.seq_id
+        );
+    }
+
+    // Timed before the text goes out: that costs the same whatever the drafts.
+    if !seq.media
+        && let Some(pace) = mtp.pace.as_mut()
+        && pace.record(asked, drafts.len(), kept, started.elapsed().as_secs_f64())
+    {
+        let speed = |n: usize| pace.rate(n).unwrap_or(0.0);
+        tracing::info!(
+            "MTP: drafting does not pay here ({:.1} tokens/s without drafts; {} with one, two, \
+             ...): the head rests, and is tried again in a later answer",
+            speed(0),
+            (1..=mtp.n_max)
+                .map(|n| format!("{:.1}", speed(n)))
+                .collect::<Vec<_>>()
+                .join(", "),
         );
     }
 
@@ -2066,6 +2116,9 @@ fn mtp_step(
                     seq.mtp_accepted,
                     100.0 * f64::from(seq.mtp_accepted) / f64::from(seq.mtp_drafted),
                 );
+            }
+            if let Some(pace) = &mtp.pace {
+                tracing::debug!("MTP: {pace:?}");
             }
             return Emitted::Finished;
         }
@@ -2216,7 +2269,7 @@ fn run_scheduler_loop(
             }
         }
         (false, Some(_)) => {
-            tracing::warn!("--mtp-model has no effect without --mtp");
+            tracing::warn!("--mtp-model has no effect with --mtp 0");
             None
         }
         _ => None,
@@ -2290,21 +2343,16 @@ fn run_scheduler_loop(
     // with logits, and may take back up to `mtp_draft` positions: the
     // recurrent rollback window of a hybrid model is raised to that, as
     // llama-server does (`need_n_rs_seq`).
-    let (mut mtp_draft, mtp_off) = mtp_drafts(
-        config.mtp,
-        sched_config.max_batch_size,
-        mtp_layers,
-    );
+    let (mtp_draft, mtp_off) = mtp_drafts(config.mtp, sched_config.max_batch_size, mtp_layers);
     if let Some(reason) = mtp_off {
         tracing::warn!("{reason}");
     }
     // An image read into the sequence is not read by the MTP head, whose
-    // drafts would then guess from a prompt it never saw: a model loaded
-    // with its projector does not draft (`models::store::choose_projector`
-    // leaves a projector found for it on disk when --mtp asks for drafts).
+    // drafts would then guess from a prompt it never saw: with a projector
+    // the head drafts for the prompts without media only
+    // (`MtpState::next_step`).
     if mtp_draft > 0 && reads_media {
-        tracing::warn!("--mtp: a model loaded with its projector does not draft");
-        mtp_draft = 0;
+        tracing::info!("MTP: a conversation with images or audio is written without drafts");
     }
     // An image is decoded whole, in one micro-batch: with a projector, the
     // context's is at least what the sequential engine sizes one by
@@ -2355,7 +2403,14 @@ fn run_scheduler_loop(
     }
     if mtp_draft > 0 {
         config.rs_seq = config.rs_seq.max(mtp_draft);
-        tracing::info!("MTP: the model's MTP head drafts up to {mtp_draft} tokens per step");
+        tracing::info!(
+            "MTP: the model's MTP head drafts up to {mtp_draft} tokens per step{}",
+            if config.mtp_auto {
+                ", as many as write fastest, measured while writing"
+            } else {
+                ""
+            }
+        );
         if super::few_row_mmq_off_for_mtp() {
             tracing::info!(
                 "MTP: CUDA's few-row kernel off, so drafts are checked with one token's numbers \
@@ -2988,6 +3043,25 @@ fn run_scheduler_loop(
                         continue;
                     }
 
+                    // The head reads this prompt, unless `--mtp auto` has it
+                    // at rest. After a rest it holds nothing of what the slot
+                    // does, and starts from what is read now.
+                    let mut head = mtp_state.as_mut();
+                    if let Some(mtp) = head.as_deref_mut()
+                        && let Some(pace) = mtp.pace.as_mut()
+                    {
+                        if pace.at_prompt() {
+                            let _ = mtp.draft_ctx.clear_kv_cache_seq(
+                                Some(seq.seq_id as u32),
+                                None,
+                                None,
+                            );
+                        }
+                        if !pace.head_reads() {
+                            head = None;
+                        }
+                    }
+
                     let mut effective_reuse_len = reuse_len;
                     let mut prefill_result = prefill_sequence(
                         &mut ctx,
@@ -2998,7 +3072,7 @@ fn run_scheduler_loop(
                         &tokens,
                         effective_reuse_len,
                         window_check,
-                        mtp_state.as_mut(),
+                        head.as_deref_mut(),
                         keep_states.then_some(&mut *slot_states),
                     );
                     if prefill_result.is_err()
@@ -3022,7 +3096,7 @@ fn run_scheduler_loop(
                             &tokens,
                             effective_reuse_len,
                             window_check,
-                            mtp_state.as_mut(),
+                            head.as_deref_mut(),
                             Some(&mut *slot_states),
                         );
                     }
@@ -3040,7 +3114,7 @@ fn run_scheduler_loop(
                             &tokens,
                             effective_reuse_len,
                             window_check,
-                            mtp_state.as_mut(),
+                            head,
                             keep_states.then_some(&mut *slot_states),
                         );
                     }

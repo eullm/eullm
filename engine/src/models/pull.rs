@@ -176,10 +176,14 @@ fn emit(tx: &mpsc::Sender<PullEvent>, ev: PullEvent) {
 /// removes the model directory first: a partial split cannot be loaded, and
 /// half a model that `eullm list` shows as present is worse than no model at
 /// all.
+///
+/// `with_head` fetches the MTP head too, when the repository has it in a file
+/// of its own (`pull_missing_head`).
 pub async fn pull_from_huggingface(
     store: &ModelStore,
     hf: &HfRef,
     id: &str,
+    with_head: bool,
     tx: mpsc::Sender<PullEvent>,
 ) -> Result<String, String> {
     emit(
@@ -327,8 +331,43 @@ pub async fn pull_from_huggingface(
         )
         .map_err(|e| format!("the weights are in place but the manifest write failed: {e}"))?;
 
+    if with_head {
+        pull_missing_head(store, &model_dir.join(&leaf), &hf.repo, &tx).await;
+    }
+
     emit(&tx, PullEvent::Done { id: id.to_string() });
     Ok(id.to_string())
+}
+
+/// The MTP head of a model whose repository keeps it in a file of its own,
+/// for `--mtp auto` to draft with. The model is whole without it: whatever
+/// goes wrong is said, and the pull has still succeeded.
+async fn pull_missing_head(
+    store: &ModelStore,
+    gguf: &Path,
+    repo: &str,
+    tx: &mpsc::Sender<PullEvent>,
+) {
+    let (root, _) = store.root_with_source();
+    let Some((head, info)) = crate::mtp::published_for_pull(gguf, Some(repo), root).await else {
+        return;
+    };
+    let name = head.file_name().to_string();
+    emit(
+        tx,
+        PullEvent::Status(format!(
+            "pulling {name}, the MTP head this model writes faster with"
+        )),
+    );
+    let progress = file_progress(tx, &name);
+    if let Err(e) = crate::mtp::download(&head, &info, root, Some(progress)).await {
+        emit(
+            tx,
+            PullEvent::Status(format!(
+                "MTP head not downloaded ({e}); the model works without it"
+            )),
+        );
+    }
 }
 
 /// A progress callback that forwards into the event channel.

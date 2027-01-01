@@ -700,6 +700,9 @@ pub struct MoeLayout {
     /// The per-layer input embedding ([`is_host_only_tensor_name`]), a table
     /// no GPU holds: in none of the figures above. `0` for most models.
     pub host_table_bytes: u64,
+    /// The file has the tensors of an MTP head (`blk.N.nextn.*`). A header
+    /// can declare the head's layers where the conversion left them out.
+    pub has_mtp_head: bool,
 }
 
 impl MoeLayout {
@@ -828,6 +831,7 @@ pub fn parse_gguf_moe_layout(data: &[u8], file_size: u64, n_layers: u32) -> Opti
             expert_bytes_per_layer: vec![0u64; n_layers as usize],
             largest_expert_tensor_bytes: 0,
             host_table_bytes: 0,
+            has_mtp_head: false,
         });
     }
 
@@ -870,6 +874,9 @@ pub fn parse_gguf_moe_layout(data: &[u8], file_size: u64, n_layers: u32) -> Opti
         expert_bytes_per_layer,
         largest_expert_tensor_bytes,
         host_table_bytes,
+        has_mtp_head: tensors
+            .iter()
+            .any(|(name, _)| name.contains(".nextn.eh_proj")),
     })
 }
 
@@ -969,6 +976,7 @@ pub fn read_model_moe_layout(path: &Path, n_layers: u32) -> Option<MoeLayout> {
             Some(mut t) => {
                 t.non_expert_bytes += layout.non_expert_bytes;
                 t.host_table_bytes += layout.host_table_bytes;
+                t.has_mtp_head |= layout.has_mtp_head;
                 for (sum, part_bytes) in t
                     .non_expert_bytes_per_layer
                     .iter_mut()
@@ -7439,6 +7447,7 @@ mod balanced_split_tests {
             expert_bytes_per_layer: vec![3 * GB; 40],
             largest_expert_tensor_bytes: GB,
             host_table_bytes: 0,
+            has_mtp_head: false,
         }
     }
 

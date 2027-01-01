@@ -290,8 +290,10 @@ impl MtpDrafter {
         status_to_result(status)
     }
 
-    /// Draft up to `n_max` tokens to follow `id_last`, which goes at
-    /// position `n_past`; `history` is every token before it.
+    /// Draft up to `limit` tokens (and never more than the `n_max` the
+    /// drafter was made with) to follow `id_last`, which goes at position
+    /// `n_past`; `history` is every token before it. The head runs once per
+    /// token asked for, so a lower `limit` costs less.
     ///
     /// # Errors
     ///
@@ -302,12 +304,17 @@ impl MtpDrafter {
         n_past: i32,
         id_last: LlamaToken,
         history: &[LlamaToken],
+        limit: usize,
     ) -> Result<Vec<LlamaToken>, MtpSpeculativeError> {
         if n_past < 0 {
             return Err(MtpSpeculativeError::InvalidParams);
         }
+        let limit = limit.min(self.n_max);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let history = tokens_to_raw(history);
-        let mut raw_out = vec![0; self.n_max];
+        let mut raw_out = vec![0; limit];
         let mut out_len = 0_usize;
         let status = unsafe {
             llama_cpp_sys_2::llama_rs_mtp_speculative_draft(

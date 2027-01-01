@@ -96,7 +96,7 @@ that do not fit in VRAM.
 | Option | What it does |
 |---|---|
 | `--web` | When a message contains a link, the page is fetched and given to the model |
-| `--mtp 2` | Faster writing with models that ship an MTP head (unsloth's `*-MTP-GGUF` Qwen3.5/3.6), one request at a time |
+| `--mtp 0` | No drafts from the model's MTP head. They are on by themselves where they make writing faster (Qwen3.5, 3.6, 3.8 and Qwen4 on a GPU, one request at a time) |
 | `--embedding-model NAME` | Also load an embedding model, for RAG (`/v1/embeddings`) |
 | `--default-model NAME` | The model that answers requests that name none (`serve`) |
 | `--daemon` | Run in the background; the log goes to `~/.eullm/logs/eullm.log`, the PID to `/tmp/eullm.pid` |

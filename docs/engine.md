@@ -132,9 +132,9 @@ eullm run ./model.gguf --cli --no-ui       # The terminal chat only
 | `--ctx-checkpoints` | `0` | Prompt-prefix state snapshots for hybrid/recurrent models |
 | `--checkpoint-min-step` | `8192` | Minimum new tokens between checkpoints |
 | `--rs-seq` | `0` | Recurrent-state rollback window — leave off unless you know why |
-| `--mtp` | `0` | Speculative decoding with the model's own MTP head: up to N drafted tokens checked per decode (2 measured best on a GPU). Needs a GGUF that carries the MTP layers and `--batch-size 1`. A model whose projector was found with it (a vision repo's `mmproj-*.gguf`, which a pull fetches) loads without it, text only, so that the head can draft; one passed with `--mmproj` stays, and then `--mtp` drafts nothing for that model. The log says which; see the guide |
-| `--mtp-p-min` | `0` | With `--mtp`: stop drafting once the MTP head is less sure than P (0-1) of its next draft, so the draft length follows the text |
-| `--mtp-model` | (unset) | With `--mtp`: a GGUF holding the MTP head alone, for a model whose GGUF has none (Qwen3.8-Flash-Next's). It is loaded onto the GPU whole, on the first alone where an expert cache puts the model there, and sizing keeps its VRAM out of the layers and the expert cache |
+| `--mtp` | `auto` | Speculative decoding with the model's own MTP head: `auto`, `off` or the number of tokens to draft ahead (up to 8). `auto` drafts for the models whose head was measured to pay (Qwen3.5, 3.6, 3.8 and Qwen4), on a GPU, with `--batch-size 1` and `--fit`, when the head has room beside the model, and measures while writing how many tokens ahead are fastest, or none. The head is the one in the model's GGUF or a file published beside it: `eullm pull` and `eullm run` download a missing one, `eullm serve` uses those already on the disk. A number always drafts that many, for any model with a head; a projector found with the model then stays out, as before. See the guide |
+| `--mtp-p-min` | `0` | When drafting: stop drafting once the MTP head is less sure than P (0-1) of its next draft, so the draft length follows the text |
+| `--mtp-model` | (unset) | A GGUF holding the MTP head alone, for a model whose GGUF has none (Qwen3.8-Flash-Next's), in place of the one `--mtp auto` finds or downloads. It is loaded onto the GPU whole, on the first alone where an expert cache puts the model there, and sizing keeps its VRAM out of the layers and the expert cache |
 | `--rust-debug` | false | Per-token NaN/Inf scan of the logits (diagnostics) |
 | `--daemon` | false | Run as a background daemon |
 | `--pidfile` | `/tmp/eullm.pid` | PID file path (with `--daemon`) |
@@ -1715,8 +1715,8 @@ curl -X POST http://localhost:11434/api/generate \
 The durations are Ollama's, in nanoseconds: `prompt_eval_duration` is the time
 spent reading the prompt (images included), `eval_duration` the time spent
 writing the answer, and `total_duration` the whole request, including
-`load_duration` when the request had to load its model. With `--mtp`, the
-answer also says how many drafts the MTP head proposed and the model kept,
+`load_duration` when the request had to load its model. When the model
+wrote with its MTP head (`--mtp`), the answer also says how many drafts the MTP head proposed and the model kept,
 under llama-server's names: `"draft_n"` and `"draft_n_accepted"`. On
 `/v1/chat/completions` the same figures come in llama-server's `timings`
 object (`prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, and the two
@@ -2019,7 +2019,7 @@ curl "http://localhost:11434/api/monitor?since=1793280000000"
   `done` or `failed`; `ended` is the stop reason (`stop`, `length`) or the
   error. A running request's `decode_tps` is its speed so far; a finished
   one's are the engine's own figures, as in the audit trail. `drafts` is
-  `[proposed, kept]` with `--mtp`.
+  `[proposed, kept]` when the MTP head drafted.
 - `system` is sampled from the moment the server starts, whether anyone
   reads it or not, so the Monitor shows what happened while its page was
   closed too. `disk_read_bps` is what the engine process read from disk in
@@ -2540,7 +2540,7 @@ Every inference request is logged to a persistent JSONL file at `~/.eullm/audit/
 | `decision` | Object, `systemone` only | `state_sha256`, `readout`, `mode`, `calibration`, `temperature`, `confidence_method` (`normalized_max_probability`; absent, and `normalized_entropy`, on lines written up to 0.7.20), `client_disconnected` (only when true: the answers were computed after the client had gone, and never sent), `policy_removed` (only when the [decision policy](#a-server-side-decision-policy-eullm_decision_policy) removed options: per question, the options the model never read), and per answer: `id`, `type`, `labels`, `logprobs` or `scores`, `raw_probabilities`, `probabilities`, `coverage`, `answer`, `confidence` |
 | `routing` | Object, `route` only | How [`"model": "auto"`](#model-auto-the-decision-model-chooses-the-model) routed one request: `requested`, `model` (chosen), `reason`, `fallback`, `candidates` (offered, in order), `excluded` (with `why`), `decision_model`, `decision_ms`, `dry_run` (only for `POST /api/route`), `error`. The line's `id` is the route's id; its `model` is the decision model, and its `decision` the decision record as above |
 | `route` | Object, routed answers only | `id` (the `route` line's), `requested` (`auto`), and `fallback` (`load_failed: …`, only when the chosen model did not load) |
-| `draft_n`, `draft_n_accepted` | u32, `--mtp` only | The MTP drafts the model proposed for this answer, and the ones it kept. Absent when it drafted none |
+| `draft_n`, `draft_n_accepted` | u32 | The MTP drafts the model proposed for this answer, and the ones it kept. Absent when it drafted none |
 
 **Example audit entry:**
 

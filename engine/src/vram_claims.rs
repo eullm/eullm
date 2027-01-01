@@ -50,16 +50,16 @@ pub enum MtpHead<'a> {
     None,
     /// The one in the model's own GGUF, when it has one.
     BuiltIn,
-    /// `--mtp-model`: a GGUF of its own.
+    /// A GGUF of its own (`--mtp-model`, or one `--mtp auto` found).
     File(&'a Path),
 }
 
 impl<'a> MtpHead<'a> {
-    /// The head of a load with `--mtp mtp` and `--mtp-model file`. It drafts
-    /// only on the scheduler's one slot, and never for a model loaded with
-    /// its projector.
-    pub fn of(mtp: u32, file: Option<&'a Path>, batch_size: usize, projector: bool) -> Self {
-        if mtp == 0 || batch_size != 1 || projector {
+    /// The head of a load that drafts up to `mtp` tokens a step, with the
+    /// head in `file` if it has one of its own. It drafts only on the
+    /// scheduler's one slot.
+    pub fn of(mtp: u32, file: Option<&'a Path>, batch_size: usize) -> Self {
+        if mtp == 0 || batch_size != 1 {
             return Self::None;
         }
         file.map_or(Self::BuiltIn, Self::File)
@@ -124,11 +124,10 @@ mod tests {
     #[test]
     fn a_head_is_counted_only_where_it_drafts() {
         let file = Path::new("head.gguf");
-        assert_eq!(MtpHead::of(2, None, 1, false), MtpHead::BuiltIn);
-        assert_eq!(MtpHead::of(2, Some(file), 1, false), MtpHead::File(file));
-        assert_eq!(MtpHead::of(0, Some(file), 1, false), MtpHead::None);
-        assert_eq!(MtpHead::of(2, Some(file), 4, false), MtpHead::None);
-        assert_eq!(MtpHead::of(2, None, 1, true), MtpHead::None);
+        assert_eq!(MtpHead::of(2, None, 1), MtpHead::BuiltIn);
+        assert_eq!(MtpHead::of(2, Some(file), 1), MtpHead::File(file));
+        assert_eq!(MtpHead::of(0, Some(file), 1), MtpHead::None);
+        assert_eq!(MtpHead::of(2, Some(file), 4), MtpHead::None);
         assert_eq!(MtpHead::None.reserve_bytes(None, 4096, 2.0, 2.0, 512), 0);
     }
 

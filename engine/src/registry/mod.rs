@@ -670,6 +670,24 @@ fn select_gguf(ggufs: &[String], requested_quant: Option<&str>) -> Result<Vec<St
     // about the choice. It is downloaded separately, alongside whatever
     // model is picked.
     let ggufs: Vec<String> = ggufs.iter().filter(|f| !is_mmproj(f)).cloned().collect();
+    // The same for the draft heads some repos keep under `MTP/`: `:Q8_0`
+    // matched the model and its heads, and was refused as ambiguous. A quant
+    // that names them (`:mtp-...`) still gets one.
+    let asks_for_a_head = requested_quant.is_some_and(|q| {
+        ["mtp", "dflash"]
+            .iter()
+            .any(|h| q.to_lowercase().contains(h))
+    });
+    let models: Vec<String> = ggufs
+        .iter()
+        .filter(|f| !crate::mtp::is_head_file(f))
+        .cloned()
+        .collect();
+    let ggufs = if asks_for_a_head || models.is_empty() {
+        ggufs
+    } else {
+        models
+    };
     let ggufs = &ggufs[..];
     if ggufs.is_empty() {
         return Err(
@@ -1699,13 +1717,71 @@ pub struct RepoContents {
 pub async fn list_hf_repo_contents(
     repo: &str,
 ) -> Result<RepoContents, Box<dyn std::error::Error + Send + Sync>> {
-    let url = format!("https://huggingface.co/api/models/{repo}/tree/main?recursive=1");
+    let url = hf_tree_url(repo);
     let body = fetch_hf_json(&url, Duration::from_secs(20), |status| {
         format!("HuggingFace API returned HTTP {status} for {repo}")
     })
     .await?;
-    let entries = body.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let sizes = gguf_sizes_in_tree(&body, repo);
 
+    let (mmproj, mmproj_bytes) = sizes
+        .iter()
+        .find(|(p, _)| is_mmproj(p))
+        .map(|(p, s)| (Some(p.clone()), *s))
+        .unwrap_or((None, 0));
+
+    // Draft heads are no quantization of the model: they come with it
+    // (`mtp::published`).
+    let weights: Vec<String> = sizes
+        .iter()
+        .filter(|(p, _)| !is_mmproj(p) && !crate::mtp::is_head_file(p))
+        .map(|(p, _)| p.clone())
+        .collect();
+    let byte_of = |p: &str| {
+        sizes
+            .iter()
+            .find(|(q, _)| q == p)
+            .map(|(_, s)| *s)
+            .unwrap_or(0)
+    };
+
+    Ok(RepoContents {
+        quants: group_quantizations(&weights, byte_of),
+        mmproj,
+        mmproj_bytes,
+    })
+}
+
+fn hf_tree_url(repo: &str) -> String {
+    format!("https://huggingface.co/api/models/{repo}/tree/main?recursive=1")
+}
+
+/// The `.gguf` files of a repository with their sizes, `None` when the Hub
+/// shows no such repository. For a repository worked out from a file's name,
+/// where its absence is an answer and not a failure.
+pub async fn hf_gguf_files(
+    repo: &str,
+) -> Result<Option<Vec<(String, u64)>>, Box<dyn std::error::Error + Send + Sync>> {
+    let url = hf_tree_url(repo);
+    let client = RegistryClient::new(
+        reqwest::Client::builder()
+            .user_agent(concat!("eullm/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(10))
+            .build()?,
+    );
+    let response = client.get(&url)?.send().await?;
+    match response.status().as_u16() {
+        // The Hub answers 401 for a name that does not exist, as for a
+        // private one.
+        401 | 403 | 404 => Ok(None),
+        200 => Ok(Some(gguf_sizes_in_tree(&response.json().await?, repo))),
+        status => Err(format!("HuggingFace API returned HTTP {status} for {repo}").into()),
+    }
+}
+
+/// The `.gguf` files of a Hub tree listing, with their sizes.
+fn gguf_sizes_in_tree(body: &serde_json::Value, repo: &str) -> Vec<(String, u64)> {
+    let entries = body.as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut sizes: Vec<(String, u64)> = Vec::new();
     for e in entries {
         let Some(path) = e.get("path").and_then(|p| p.as_str()) else {
@@ -1726,25 +1802,7 @@ pub async fn list_hf_repo_contents(
         let size = e.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
         sizes.push((path.to_string(), size));
     }
-
-    let (mmproj, mmproj_bytes) = sizes
-        .iter()
-        .find(|(p, _)| is_mmproj(p))
-        .map(|(p, s)| (Some(p.clone()), *s))
-        .unwrap_or((None, 0));
-
-    let weights: Vec<String> = sizes
-        .iter()
-        .filter(|(p, _)| !is_mmproj(p))
-        .map(|(p, _)| p.clone())
-        .collect();
-    let byte_of = |p: &str| sizes.iter().find(|(q, _)| q == p).map(|(_, s)| *s).unwrap_or(0);
-
-    Ok(RepoContents {
-        quants: group_quantizations(&weights, byte_of),
-        mmproj,
-        mmproj_bytes,
-    })
+    sizes
 }
 
 /// Group a repo's weight files into one entry per quantization.
