@@ -1,0 +1,102 @@
+# Calibration: the engine learns the machine it runs on
+
+Status: approved 2 January 2027. Phase A written; B and C next.
+
+The goal: install EuLLM, download a model, and get the best configuration
+found for that hardware, without knowing a single technical parameter. Flags
+given by hand always win, and what the engine does today stays as the
+fallback.
+
+## Rules
+
+1. **One decision logic.** What chooses the drafts, the cache or the cards
+   reads a table of costs and does not know the backend. A backend only
+   declares what it can do: capture its graphs, copy asynchronously, share its
+   memory with the CPU, hold an expert cache.
+2. **No card is the reference.** The values measured on an RTX 5070 Ti are
+   the starting values of the CUDA family and of nothing else. Each family has
+   its own; hardware nobody measured starts in a cautious mode, which assumes
+   that drafts cost more, starts from fewer and trusts its first measurements
+   more.
+3. **Measured while working.** No benchmark at the start. Only what use does
+   not show (memory bandwidth, transfers between cards) is timed at the first
+   load, in milliseconds.
+4. **Technical data only, on this machine only.** Times, bytes, counts and
+   names of devices and models. Never a prompt, an answer, a token, or the
+   path of a file.
+5. **One change at a time, each with its measurement.** A backend gets a
+   strategy by default only after it was measured there: five runs or more,
+   medians, and the same answers with the graphs kept and built again.
+
+## Three profiles
+
+What is learned is kept apart by what it depends on, so that a new model does
+not start from nothing, nor does a new card.
+
+| Profile | Depends on | Holds | Used again when |
+|---|---|---|---|
+| Hardware | device, its memory, driver, backend; the CPU and its threads | memory bandwidth, RAM to GPU bandwidth, transfers between cards | the model changes |
+| Model | the weights and the draft model (a fingerprint of their metadata, not the file name) | how far the draft's sureness can be trusted, drafts kept, how the experts read grow with the drafts | the hardware changes |
+| Execution | both, with the layers on each card, the cache's size, the KV types, the micro-batch, the engine and llama.cpp | time of a step for each number of drafts, time to draft, cost of a change, and the strategy chosen with its reason | the same model starts again the same way |
+
+**What moves the times during use**, and is part of the execution profile:
+
+- *the context in use*, not the one allocated: times are kept in bands (up to
+  4K, 16K, 64K tokens, and beyond);
+- *concurrency*: with more than one answer at a time a step is another step;
+  it is timed apart or not at all;
+- *memory pressure*: free VRAM and RAM at load and while writing. Graphs are
+  not kept with less than 256 MiB free;
+- *time*: a fast average against a slow one. A lasting gap (a hot card, a game
+  on the same GPU) makes the engine measure again and is not written in the
+  profile as the machine's speed.
+
+**Invalidation.** Another key means another profile, started from the nearest
+one with its values held as doubtful. A profile that cannot be read is
+ignored.
+
+**Fallback, in order:** the profile; a near one; the family's starting values;
+the cautious mode; the choice measured while writing, as today; no drafts.
+
+## Where each backend stands
+
+"Measured" means a speed recorded on real hardware; "code" that it is there
+and compiles but was never run by us; "off" that it is there and the engine
+does not use it.
+
+| | CUDA | ROCm/HIP | Vulkan | CPU only, ARM64 | Metal |
+|---|---|---|---|---|---|
+| Inference | measured | measured (MI250X) | measured (RX 6700 XT, beside a CUDA card) | measured (CIX P1) | works (testers) |
+| MTP head, fixed drafts | measured | measured (MI250X) | code | code | code |
+| `--mtp auto`, MTP head | measured | code | code | off: needs a GPU | code |
+| DFlash2 drafts | measured | code | code | code (run on x86) | code |
+| Drafts chosen by sureness | measured: +5.8% | code | code | code (run on x86) | code |
+| Graph of each length kept | measured | code | code | code (run on x86) | code |
+| Commands captured and replayed | measured | off: VRAM grew 1.3-2.5 GiB an hour, no gain | code | not needed | missing |
+| Expert cache | measured | measured (MI250X) | off | not needed | not needed |
+| Cards given layers by speed | measured, with Vulkan | measured | measured | not needed | not needed |
+| Costs kept on disk | missing | missing | missing | missing | missing |
+
+On a CPU drafts can lose: on the CIX P1, Qwen3.6-35B-A3B wrote 10.15 tokens/s
+without and 6.32 with n-gram drafts. The calibration must be able to answer
+"none".
+
+**Wrong times cost.** Replayed on 5,039 steps recorded on the 5070 Ti, the
+choice gains 9.5% on three drafts always with the right times, 9.0% with
+slightly steeper ones, 5.7% with nearly flat ones and 5.0% with much steeper
+ones.
+
+## Phases
+
+| | What | Measured on |
+|---|---|---|
+| A | Two or five drafts a step in `--mtp auto`, CUDA only, with the fallbacks | RTX 5070 Ti |
+| B | One table of costs for every choice, starting values by family, cautious mode | RTX 5070 Ti: no loss against A |
+| C | The three profiles on disk, invalidation, and a command that says what was learned, which strategies were chosen and why | RTX 5070 Ti: the first answer after a restart |
+| D | The benchmark on every platform: memory counters that do not need `nvidia-smi`, and what it takes to reproduce a run (hardware, driver, versions, settings) | all of them |
+| E | Vulkan and ARM64 without a GPU, together | RX 6700 XT alone; Radxa Orion O6 |
+| F | ROCm | Radeon AI PRO R9700 32 GB; MI250X on LUMI, with six hours of stability for the VRAM |
+| G | Several GPUs of different makes: whether each pays, PCIe included, measured and not assumed | RTX 5070 Ti and RX 6700 XT |
+| H | Metal | testers' Macs |
+
+D comes before the new platforms because they are all measured with it.
