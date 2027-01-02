@@ -176,16 +176,13 @@ def nvidia_smi(query):
 
 
 def vram(pid):
-    """The VRAM of the process on the NVIDIA cards, or all that is used on them
-    where nvidia-smi does not tell it by process. None where it tells nothing."""
+    """The VRAM of the process alone on the NVIDIA cards, where nvidia-smi tells
+    it by process."""
     rows = nvidia_smi("--query-compute-apps=pid,used_memory")
     mine = [row[1] for row in rows if len(row) == 2 and row[0] == str(pid)]
     used = [int(mib) for mib in mine if mib.isdigit()]
     if used:
-        return f"{sum(used)} MiB of VRAM at the end"
-    used = [int(row[0]) for row in nvidia_smi("--query-gpu=memory.used") if row[0].isdigit()]
-    if used:
-        return f"{sum(used)} MiB of VRAM at the end, other programs included"
+        return f"{sum(used)} MiB of VRAM at the end, its own"
     return None
 
 
@@ -214,12 +211,18 @@ def took(base, started_ms):
             gpu["temp_most_c"] = max(degrees)
         gpus.append(gpu)
     ram = max((sample["process_ram"] for sample in samples), default=0)
-    return {"ram_most_mib": ram >> 20, "gpus": gpus}
+    # What a GPU's driver keeps in RAM for the process is not counted as its.
+    machine = [sample["ram_used"] for sample in samples] or [0]
+    more = max(machine) - machine[0]
+    return {"ram_most_mib": ram >> 20, "machine_ram_more_mib": more >> 20, "gpus": gpus}
 
 
 def took_lines(entry, memory):
     """What `took` and nvidia-smi found, in words."""
-    yield f"{entry:10} {memory['ram_most_mib']} MiB of RAM at most"
+    line = f"{entry:10} {memory['ram_most_mib']} MiB of RAM at most"
+    if "machine_ram_more_mib" in memory:
+        line += f"; the whole machine {memory['machine_ram_more_mib']} more than at the start"
+    yield line
     for gpu in memory["gpus"]:
         words = []
         if "vram_most_mib" in gpu:

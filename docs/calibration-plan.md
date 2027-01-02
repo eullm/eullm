@@ -79,7 +79,7 @@ does not use it.
 | MTP head, fixed drafts | measured | measured (MI250X) | code | code | code |
 | `--mtp auto`, MTP head | measured | code | code | off: needs a GPU | code |
 | DFlash2 drafts | measured | code | measured: +44% on none (RX 6700 XT) | code (run on x86) | code |
-| Drafts chosen by sureness | measured: +5.6% with `--mtp auto` | code | measured by hand; `--mtp auto` simulated | code (run on x86) | code |
+| Drafts chosen by sureness | measured: +5.6% with `--mtp auto` | code | measured: +14.4% with `--mtp auto` (RX 6700 XT) | code (run on x86) | code |
 | Graph of each length kept | measured | code | measured: a change costs nothing | code (run on x86) | code |
 | Commands captured and replayed | measured | off: VRAM grew 1.3-2.5 GiB an hour, no gain | code | not needed | missing |
 | Expert cache | measured | measured (MI250X) | off | not needed | not needed |
@@ -144,6 +144,13 @@ second, where two or five gives +4.9% and +7.8%, and never falls more than 2%
 below no drafts. It is a simulation, and what a draft not checked would have
 done is filled in from how sure the draft model was of it. On CUDA it changes
 nothing, and there the choice stays the one measured.
+
+**Then measured on the RX 6700 XT**, 12 answers of 300 tokens, nothing learned
+before: `--mtp auto` +14.4% ±2.3 on three drafts always, 12 of 12 faster (prose
++12.8%, code +9.1%, maths +21.3%, edit +14.4%), twice what the simulation said.
+It had drafts at 98% of the steps and checked none at 30% of them, two at 44%
+and five at 24%; a change of length costs nothing. Through Vulkan on the RTX
+5070 Ti the new choice was not measured.
 
 D comes before the new platforms because they are all measured with it:
 

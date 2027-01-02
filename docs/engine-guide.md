@@ -1089,7 +1089,8 @@ than a third of a step or the draft model does not say how sure it is, and for
 the rest of an answer that keeps few drafts. On Vulkan no drafts at all is a third choice at every step: there is no expert
 cache, the CPU computes the experts left in RAM, and a step that checks two
 drafts takes 1.6 times one without on an RX 6700 XT, 2.1 on the 5070 Ti run
-through Vulkan. On other GPUs, and where a card of another make holds part of
+through Vulkan. On the RX 6700 XT, with the same model, `--mtp auto` wrote
+14.4% (±2.3) faster than three drafts always, over 12 answers. On other GPUs, and where a card of another make holds part of
 the model, the number is measured as above: the choice at every step was not
 measured there yet. What a step takes is
 not assumed from that card: each kind of backend starts from values of its
