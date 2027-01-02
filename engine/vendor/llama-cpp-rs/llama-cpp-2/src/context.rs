@@ -136,6 +136,19 @@ impl<'model> LlamaContext<'model> {
         cached.then_some((hits, misses, bytes))
     }
 
+    /// Keeps the graphs of the last `n` sizes of batches of up to 8 tokens
+    /// ready, so that going back to one of them builds nothing; 0 for none,
+    /// the default. They take some VRAM on a GPU that captures its graphs.
+    #[cfg(feature = "common")]
+    pub fn set_keep_graphs(&mut self, n: u32) {
+        unsafe {
+            llama_cpp_sys_2::llama_rs_set_keep_graphs(
+                self.context.as_mut_ptr_unsound(),
+                i32::try_from(n).unwrap_or(i32::MAX),
+            );
+        }
+    }
+
     /// Decodes the batch.
     ///
     /// # Errors

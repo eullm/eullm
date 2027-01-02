@@ -1078,6 +1078,19 @@ use and the tokens per second expected with none, one, two, ... (`MTP auto: 2
 drafts a step; ...`). With images or audio in the conversation the model writes
 without drafts; the next conversation of text alone drafts again.
 
+With a DFlash2 draft model on an NVIDIA card the number is chosen at every
+step instead, two or five, by how sure the draft model says it is of each
+token; what it says is corrected by what the model keeps. The graph of each
+length stays ready, so a change costs next to nothing, for 64 MiB of VRAM. On
+an RTX 5070 Ti with Qwen4-35B-A3B it wrote 5.8% (±0.9) faster than three
+drafts always, over 40 answers in two orders. It goes back to the measured
+number above by itself: for good where changing length turns out to cost more
+than a third of a step or the draft model does not say how sure it is, and for
+the rest of an answer that keeps few drafts. On other GPUs, and where a card of
+another make holds part of the model, the number is measured as above: the
+choice at every step was not measured there yet. `EULLM_DRAFT_BY_SURE=2,5`
+asks for it anywhere, `off` never uses it.
+
 The head comes from, in this order:
 
 1. the model's own GGUF, when its conversion kept it;

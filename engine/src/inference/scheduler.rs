@@ -31,7 +31,7 @@ use llama_cpp_2::token::LlamaToken;
 use tokio::sync::mpsc;
 
 use super::draft_pace::DraftPace;
-use super::draft_sure::DraftSure;
+use super::draft_sure::{AUTO_LENGTHS, DraftSure, GRAPHS};
 use super::output::{PieceOutcome, process_piece};
 use super::{AnswerStats, GenerateRequest, InferenceConfig, StopReason, StreamEvent};
 
@@ -1352,8 +1352,8 @@ struct MtpState<'m> {
     n_max: usize,
     /// `--mtp auto`: how many each step asks for. `None` for `n_max` always.
     pace: Option<DraftPace>,
-    /// Instead of both, how many to check by how sure the draft is of them
-    /// (`EULLM_DRAFT_BY_SURE`).
+    /// How many to check by how sure the draft is of them, before both while
+    /// it is in use; with `pace` beside it, it gives way where it does not pay.
     by_sure: Option<DraftSure>,
     /// Count what each step reads from the expert cache: a diagnostic, asked
     /// for with `EULLM_MOE_CACHE_COUNTS=1`.
@@ -1369,10 +1369,15 @@ impl MtpState<'_> {
             return (0, false);
         }
         match (&self.by_sure, &self.pace) {
-            (Some(by_sure), _) => (by_sure.most(), true),
-            (None, Some(pace)) => (pace.drafts(), pace.head_reads()),
-            (None, None) => (self.n_max, true),
+            (Some(by_sure), _) if by_sure.in_use() => (by_sure.most(), true),
+            (_, Some(pace)) => (pace.drafts(), pace.head_reads()),
+            (_, None) => (self.n_max, true),
         }
+    }
+
+    /// Whether the steps are the choice by sureness's.
+    fn chosen_by_sure(&self) -> bool {
+        self.by_sure.as_ref().is_some_and(DraftSure::in_use)
     }
 }
 
@@ -1418,6 +1423,38 @@ fn mtp_context<'m>(
         .map_err(|e| format!("could not create the MTP draft context: {e}"))
 }
 
+/// The choice of the drafts of each step by how sure the draft is of them:
+/// with `--mtp auto` and a DFlash2 draft model on CUDA, where it was measured,
+/// or as `EULLM_DRAFT_BY_SURE` says.
+fn by_sure(head: &LlamaModel, config: &InferenceConfig, n_max: u32) -> Option<DraftSure> {
+    let asked = crate::settings::var("EULLM_DRAFT_BY_SURE");
+    if asked.as_deref().is_some_and(|v| v == "off" || v == "0") || !is_dflash(head) {
+        return None;
+    }
+    let Some(lengths) = asked else {
+        let measured = config.mtp_auto
+            && config.gpu_layers != 0
+            && crate::fit::on_cuda_alone(config.first_gpu_only);
+        return measured
+            .then(|| DraftSure::parse(AUTO_LENGTHS, n_max as usize))
+            .flatten()
+            .inspect(|_| {
+                tracing::info!(
+                    "MTP auto: 2 or 5 drafts a step, by how sure the draft model is of them"
+                );
+            });
+    };
+    let by_sure = DraftSure::parse(&lengths, n_max as usize);
+    match &by_sure {
+        Some(_) => tracing::info!("MTP: {lengths} drafts a step, by how sure the draft is"),
+        None => tracing::warn!(
+            "EULLM_DRAFT_BY_SURE={lengths} is ignored: it takes two or more lengths up to \
+             {n_max}, as in 2,5, or off"
+        ),
+    }
+    by_sure
+}
+
 /// The draft context and drafter for `--mtp n_max`, set up as llama-server
 /// sets up `--spec-type draft-mtp`: a context of type MTP on the same model,
 /// bound to the target context (`ctx_other`), sized like it, with no
@@ -1433,7 +1470,7 @@ fn start_mtp<'m>(
 ) -> Result<MtpState<'m>, String> {
     // The head's own file when there is one, else the model itself.
     let head = draft_model.unwrap_or(model);
-    let draft_ctx = mtp_context(head, backend, config, ctx_size, target, n_max)?;
+    let mut draft_ctx = mtp_context(head, backend, config, ctx_size, target, n_max)?;
     // What the head's own context takes beside the target's: `--fit`
     // reserves an estimate of it (`fit::mtp_reserve_bytes`), and this is the
     // figure to check that estimate against.
@@ -1448,23 +1485,16 @@ fn start_mtp<'m>(
     // it is dropped first, and the target context outlives the state.
     let drafter = unsafe { MtpDrafter::new(target, &draft_ctx, draft) }
         .map_err(|e| format!("llama.cpp could not start its MTP drafter: {e}"))?;
-    let by_sure = crate::settings::var("EULLM_DRAFT_BY_SURE").and_then(|lengths| {
-        let by_sure = DraftSure::parse(&lengths, n_max as usize).filter(|_| is_dflash(head));
-        match &by_sure {
-            Some(_) => tracing::info!("MTP: {lengths} drafts a step, by how sure the draft is"),
-            None => tracing::warn!(
-                "EULLM_DRAFT_BY_SURE={lengths} is ignored: it takes two or more lengths up to \
-                 {n_max}, as in 2,5, and a DFlash2 draft model"
-            ),
-        }
-        by_sure
-    });
+    let by_sure = by_sure(head, config, n_max);
+    if by_sure.is_some() {
+        draft_ctx.set_keep_graphs(GRAPHS);
+    }
     Ok(MtpState {
         drafter,
         draft_ctx,
         batch: LlamaBatch::new(n_max as usize + 1, 1),
         n_max: n_max as usize,
-        pace: (config.mtp_auto && by_sure.is_none()).then(|| DraftPace::new(n_max)),
+        pace: config.mtp_auto.then(|| DraftPace::new(n_max)),
         by_sure,
         counts: crate::settings::var("EULLM_MOE_CACHE_COUNTS").is_some_and(|v| v != "0"),
     })
@@ -2015,10 +2045,17 @@ fn mtp_step(
         .saturating_sub(seq.tokens_generated.saturating_add(1)) as usize;
     drafts.truncate(room_ctx.min(room_tokens));
     let sure = mtp.drafter.sure();
-    if let Some(by_sure) = &mtp.by_sure
-        && sure.len() >= drafts.len()
-    {
-        drafts.truncate(by_sure.choose(&sure[..drafts.len()]));
+    let chosen_by_sure = mtp.chosen_by_sure();
+    if chosen_by_sure && let Some(by_sure) = mtp.by_sure.as_mut() {
+        if let Some(sure) = sure.get(..drafts.len()) {
+            drafts.truncate(by_sure.choose(sure));
+        } else {
+            tracing::info!(
+                "MTP auto: this draft model does not say how sure it is of a token: the number \
+                 of drafts is measured instead"
+            );
+            by_sure.give_up();
+        }
     }
     #[cfg(test)]
     if FORCE_WRONG_DRAFTS.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2047,7 +2084,7 @@ fn mtp_step(
         }
     }
     // The choice of the draft length sets the experts copied apart too.
-    let counted = (mtp.counts || mtp.pace.is_some())
+    let counted = (mtp.counts || (mtp.pace.is_some() && !chosen_by_sure))
         .then(|| ctx.moe_cache_counts())
         .flatten();
     if let Err(e) = ctx.decode(&mut mtp.batch) {
@@ -2168,14 +2205,32 @@ fn mtp_step(
             .join("/"),
     );
 
+    let has_pace = mtp.pace.is_some();
     if !seq.media
+        && chosen_by_sure
         && let Some(by_sure) = mtp.by_sure.as_mut()
     {
         by_sure.record(&sure, drafts.len(), kept);
+        let dear = by_sure.timed(drafts.len(), started.elapsed().as_secs_f64());
+        // Without `--mtp auto` there is nothing to give way to.
+        if !has_pace {
+            by_sure.keep_on();
+        } else if let Some(share) = dear {
+            tracing::info!(
+                "MTP auto: changing the number of drafts costs {:.0}% of a step here: it is \
+                 changed seldom from now on",
+                100.0 * share
+            );
+        } else if by_sure.loses() {
+            tracing::info!(
+                "MTP auto: few drafts kept in this answer: the best number, or none, is measured"
+            );
+        }
     }
 
     // Timed before the text goes out: that costs the same whatever the drafts.
     if !seq.media
+        && !chosen_by_sure
         && let Some(pace) = mtp.pace.as_mut()
         && pace.record(
             asked,
@@ -2221,7 +2276,9 @@ fn mtp_step(
                     100.0 * f64::from(seq.mtp_accepted) / f64::from(seq.mtp_drafted),
                 );
             }
-            if let Some(pace) = &mtp.pace {
+            if let Some(by_sure) = mtp.by_sure.as_ref().filter(|by_sure| by_sure.in_use()) {
+                tracing::info!("MTP: {}", by_sure.summary());
+            } else if let Some(pace) = &mtp.pace {
                 tracing::info!("MTP auto: {}", pace.summary());
                 tracing::debug!("MTP: {pace:?}");
             }
@@ -2724,7 +2781,12 @@ fn run_scheduler_loop(
             &ctx,
             mtp_draft,
         ) {
-            Ok(state) => Some(state),
+            Ok(state) => {
+                if state.by_sure.is_some() {
+                    ctx.set_keep_graphs(GRAPHS);
+                }
+                Some(state)
+            }
             Err(e) => {
                 tracing::warn!("MTP: {e} — generating without drafts");
                 None
@@ -3167,6 +3229,11 @@ fn run_scheduler_loop(
                         if !pace.head_reads() {
                             head = None;
                         }
+                    }
+                    if let Some(mtp) = head.as_deref_mut()
+                        && let Some(by_sure) = mtp.by_sure.as_mut()
+                    {
+                        by_sure.at_prompt();
                     }
 
                     let mut effective_reuse_len = reuse_len;

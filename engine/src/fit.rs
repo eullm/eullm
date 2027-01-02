@@ -2922,6 +2922,19 @@ pub const FIRST_GPU_ALONE_LINE: &str = "MoE model with an expert cache: loading 
      alone, the expert cache there; a GPU of another backend beside it computes a MoE layer more \
      slowly than the cache saves (a dense model uses every GPU)";
 
+/// Whether every layer on a GPU computes on ggml's CUDA backend proper, which
+/// captures its graphs and replays them: where choosing the drafts of every
+/// step (`inference::draft_sure`) was measured. ROCm builds leave the capture
+/// out, and the rest were not measured.
+pub fn on_cuda_alone(first_gpu_only: bool) -> bool {
+    on_cuda_alone_of(&gpu_names(), first_gpu_only)
+}
+
+fn on_cuda_alone_of(gpus: &[String], first_gpu_only: bool) -> bool {
+    let used = if first_gpu_only { gpus.get(..1) } else { Some(gpus) };
+    used.is_some_and(|gpus| !gpus.is_empty() && gpus.iter().all(|g| g.starts_with("CUDA")))
+}
+
 /// The free and total VRAM an expert cache is sized against: the first
 /// GPU's where the cache goes to it alone, `None` otherwise (every GPU's,
 /// as the caller has it).
@@ -4074,6 +4087,14 @@ mod tests {
     #[test]
     fn the_expert_cache_runs_where_the_first_gpu_is_of_the_cuda_backend() {
         let gpus = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert!(on_cuda_alone_of(&gpus(&["CUDA0"]), false));
+        assert!(on_cuda_alone_of(&gpus(&["CUDA0", "CUDA1"]), false));
+        assert!(on_cuda_alone_of(&gpus(&["CUDA0", "Vulkan1"]), true));
+        assert!(!on_cuda_alone_of(&gpus(&["CUDA0", "Vulkan1"]), false));
+        for other in ["ROCm0", "Vulkan0", "MTL0"] {
+            assert!(!on_cuda_alone_of(&gpus(&[other]), false));
+        }
+        assert!(!on_cuda_alone_of(&[], true) && !on_cuda_alone_of(&[], false));
         assert!(moe_cache_support_on(&gpus(&["CUDA0"])).is_ok());
         assert!(moe_cache_support_on(&gpus(&["ROCm0"])).is_ok());
         assert!(moe_cache_support_on(&gpus(&["Vulkan0"])).unwrap_err().contains("Vulkan0"));

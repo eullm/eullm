@@ -6,17 +6,18 @@ length of the draft plus one, so choosing that length at every step would cost m
 ms a change for Qwen4-35B-A3B on an RTX 5070 Ti, as much as a step), and a draft context that reads
 the target's features and then drafts builds both graphs at every step.
 
-LLAMA_KEEP_GRAPHS=N (0, off, by default) keeps the graphs of the last N sizes of up to 8 tokens, each
-with a scheduler of its own that allocates in the same compute buffers, as the contexts that share
-them do. What one more takes is what the backend keeps of it: the memory free is logged at its fourth
-use. The
-MoE cache needs nothing else: before each compute it takes the banks of the graph that runs, and
-fills them again if they are not where they were. Experimental, to measure what a change of size costs.
+llama_set_keep_graphs(ctx, n) keeps the graphs of the last n sizes of up to 8 tokens (0, off, by
+default), each with a scheduler of its own that allocates in the same compute buffers, as the contexts
+that share them do. A change then costs nothing measurable, and the process holds 64 MiB of VRAM more.
+No graph is added with less than 256 MiB free on a GPU. The MoE cache needs nothing else: before each
+compute it takes the banks of the graph that runs, and fills them again if they are not where they were.
+
+LLAMA_KEEP_GRAPHS=N replaces n, to measure, and logs the memory free at the fourth use of each graph.
 
 EuLLM patch on b13876.
 
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index e6edccd..4a8319e 100644
+index e6edccd..ad649ea 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -725,6 +725,7 @@ llama_context::llama_context(
@@ -44,7 +45,7 @@ index e6edccd..4a8319e 100644
          // reset the previous graph results to make sure that they won't be reused
          // TODO: make mctx->apply() report if a graph reserve is needed, then reset graph results only if the memory module reset the scheduler
          for (auto & res : gf_res_prev) {
-@@ -2382,6 +2386,108 @@ bool llama_context::set_adapter_cvec(
+@@ -2382,6 +2386,121 @@ bool llama_context::set_adapter_cvec(
      return res;
  }
  
@@ -67,13 +68,17 @@ index e6edccd..4a8319e 100644
 +        ggml_backend_sched_synchronize(sched.get());
 +        kept_graphs.clear();
 +    }
++    kept_full = false;
++}
++
++void llama_context::set_keep_graphs(int32_t n) {
++    kept_drop();
++    kept_max = n;
 +}
 +
 +void llama_context::kept_select(const llama_ubatch & ubatch, llm_graph_type gtype) {
-+    static const size_t n_keep = [] {
-+        const char * env = getenv("LLAMA_KEEP_GRAPHS");
-+        return env ? (size_t) std::max(0, atoi(env)) : 0;
-+    }();
++    static const char * env = getenv("LLAMA_KEEP_GRAPHS");
++    const size_t n_keep = std::max(0, env ? atoi(env) : kept_max);
 +
 +    kept_park();
 +
@@ -102,6 +107,15 @@ index e6edccd..4a8319e 100644
 +        i++;
 +    }
 +    if (i == (int32_t) kept_graphs.size()) {
++        // what the backend keeps of a graph must fit: a capture that finds no memory ends the process
++        const std::vector<size_t> now = mem_free();
++        for (size_t j = 0; j < now.size() && !kept_full; ++j) {
++            kept_full = ggml_backend_dev_type(ggml_backend_get_device(backend_ptrs[j])) == GGML_BACKEND_DEVICE_TYPE_GPU &&
++                now[j] < 256ull*1024*1024;
++        }
++        if (kept_full && kept_graphs.size() < n_keep) {
++            return;
++        }
 +        if (kept_graphs.size() < n_keep) {
 +            kept_graph kept;
 +            kept.sched.reset(ggml_backend_sched_new_child(sched.get(), backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(),
@@ -126,14 +140,14 @@ index e6edccd..4a8319e 100644
 +        kept.i_res    = n_outputs > 0;
 +        kept.n_used   = 0;
 +        if (kept_mem_free.empty()) {
-+            kept_mem_free = mem_free();
++            kept_mem_free = now;
 +        }
 +    }
 +
 +    kept_graph & kept = kept_graphs[i];
 +    kept.last = ++kept_clock;
 +    // built at the first use, captured by CUDA at the second
-+    if (++kept.n_used == 4) {
++    if (++kept.n_used == 4 && env) {
 +        // on stderr, as the MoE cache: who sets the variable wants to read it
 +        fprintf(stderr, "%s: kept the graph of %u tokens and %u outputs, %zu in this context", __func__,
 +                ubatch.n_tokens, n_outputs, kept_graphs.size());
@@ -153,7 +167,7 @@ index e6edccd..4a8319e 100644
  llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
      if (mctx && !mctx->apply()) {
          LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
-@@ -2389,6 +2495,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -2389,6 +2508,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          return nullptr;
      }
  
@@ -162,7 +176,7 @@ index e6edccd..4a8319e 100644
      auto * res = get_gf_res_prev();
      auto * gf  = res->get_gf();
  
-@@ -3924,6 +4032,7 @@ ggml_cgraph * llama_context::graph_reserve(
+@@ -3924,6 +4045,7 @@ ggml_cgraph * llama_context::graph_reserve(
      LLAMA_LOG_DEBUG("%s: reserving a graph for ubatch with n_tokens = %4u, n_seqs = %2u, n_outputs = %4u\n", __func__, n_tokens, n_seqs, n_outputs);
      GGML_ASSERT(n_outputs >= 1 || model.arch == LLM_ARCH_DFLASH);
  
@@ -170,7 +184,7 @@ index e6edccd..4a8319e 100644
      ggml_backend_sched_reset(sched.get());
  
      // when the scheduler is reset, we cannot reuse old graphs, so we reset the previous graph results
-@@ -5320,6 +5429,8 @@ void llama_context::opt_epoch_iter(
+@@ -5320,6 +5442,8 @@ void llama_context::opt_epoch_iter(
                  break;
              }
  
@@ -179,15 +193,34 @@ index e6edccd..4a8319e 100644
              auto * res = get_gf_res_prev();
  
              const auto gparams = graph_params(res, ubatch, mctx.get(), ctx_type_to_graph_type(cparams.ctx_type));
+@@ -6226,6 +6350,10 @@ size_t llama_get_moe_cache_borrow_size(const struct llama_context * ctx, ggml_ba
+     return ctx->moe_cache_borrow_size(dev);
+ }
+ 
++void llama_set_keep_graphs(struct llama_context * ctx, int32_t n) {
++    ctx->set_keep_graphs(n);
++}
++
+ bool llama_get_moe_cache_counts(struct llama_context * ctx, uint64_t * hits, uint64_t * misses, uint64_t * bytes) {
+     return ctx->moe_cache_counts(*hits, *misses, *bytes);
+ }
 diff --git a/src/llama-context.h b/src/llama-context.h
-index c73ac21..6198878 100644
+index c73ac21..8824f26 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -443,6 +443,28 @@ private:
+@@ -226,6 +226,7 @@ struct llama_context {
+     size_t moe_cache_borrow_size(ggml_backend_dev_t dev) const;
+ 
+     bool moe_cache_counts(uint64_t & hits, uint64_t & misses, uint64_t & bytes); // EuLLM
++    void set_keep_graphs(int32_t n); // EuLLM
+ 
+     // whether this context allows sched_shared_parent, as the parent or as the child
+     bool sched_shareable() const;
+@@ -443,6 +444,30 @@ private:
  
      ggml_backend_sched_ptr sched;
  
-+    // EuLLM: the graphs of the last few sizes of small ubatches stay allocated (LLAMA_KEEP_GRAPHS=N, 0 by default), each with
++    // EuLLM: the graphs of the last few sizes of small ubatches stay allocated (llama_set_keep_graphs), each with
 +    // a scheduler of its own that allocates in the compute buffers of sched: going back to a size builds and captures nothing
 +    // while one is in use, it is swapped with sched, gf_res_prev[i_res] and gf_res_prev_active
 +    struct kept_graph {
@@ -201,6 +234,8 @@ index c73ac21..6198878 100644
 +    };
 +    std::vector<kept_graph> kept_graphs;
 +    int32_t  kept_cur   = -1; // the one in use
++    int32_t  kept_max   = 0;
++    bool     kept_full  = false; // no memory for one more
 +    uint64_t kept_clock = 0;
 +    std::vector<size_t> kept_mem_free; // of each device before the first was built, to log what they take
 +
@@ -212,3 +247,19 @@ index c73ac21..6198878 100644
      // the context passed as llama_context_params::ctx_other, e.g. the target of a draft context, it must outlive this context
      llama_context * ctx_parent = nullptr;
  
+diff --git a/src/llama-ext.h b/src/llama-ext.h
+index de824b8..8fb5382 100644
+--- a/src/llama-ext.h
++++ b/src/llama-ext.h
+@@ -174,6 +174,11 @@ LLAMA_API uint32_t llama_model_moe_cache_borrow_n_tokens(const struct llama_mode
+ // for a model that is loaded without allocations: of those that it would keep there
+ LLAMA_API size_t llama_get_moe_cache_borrow_size(const struct llama_context * ctx, ggml_backend_dev_t dev);
+ 
++// EuLLM: keep the graphs of the last n sizes of ubatches of up to 8 tokens allocated, 0 for none (the default)
++// going back to one of these sizes builds nothing, for a speculative decoding that changes the length of its drafts
++// the environment variable LLAMA_KEEP_GRAPHS replaces n
++LLAMA_API void llama_set_keep_graphs(struct llama_context * ctx, int32_t n);
++
+ // EuLLM: the experts that the ubatches of up to 8 tokens have read so far, each counted once per layer and ubatch:
+ // in the MoE cache (hits) or not (misses), and the bytes copied to the cache for the misses
+ // waits for the device, false if the context has no MoE cache

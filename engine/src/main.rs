@@ -197,8 +197,9 @@ file in the folder eullm starts from (the startup log says which was used):
   EULLM_DECISION_POLICY          a JSON file of rules for /v1/systemone
   EULLM_DECISION_TRACES          a folder where /v1/systemone keeps decisions
   EULLM_DOWNLOAD_CONNECTIONS     connections per download, 1 to 16 [8]
-  EULLM_DRAFT_BY_SURE            lengths such as 2,5: how many DFlash2 drafts to check at
-                                 each step, by how sure the draft is (experimental)
+  EULLM_DRAFT_BY_SURE            lengths such as 2,5: how many DFlash2 drafts to check
+                                 at each step, by how sure the draft is of them; off
+                                 for never [2,5 with --mtp auto on an NVIDIA card]
   EULLM_IMAGE_MAX_TOKENS         most tokens an image is read as (finer detail)
   EULLM_IMAGE_MIN_TOKENS         fewest tokens an image is read as
   EULLM_MOE_CACHE_COUNTS         1 reports what drafting reads from the expert cache

@@ -1,5 +1,6 @@
 //! How many of a DFlash2 draft's tokens to check at each step, by how sure
-//! the draft is of them (`EULLM_DRAFT_BY_SURE`, experimental).
+//! the draft is of them: what `--mtp auto` does with such a draft model on an
+//! NVIDIA card (`EULLM_DRAFT_BY_SURE` chooses it, or not, anywhere).
 //!
 //! A DFlash2 draft proposes its whole block in one pass and says how sure it
 //! is of each token. That is worth listening to: of 5,000 drafts of five for
@@ -9,11 +10,16 @@
 //! against what the model keeps, while it writes.
 //!
 //! Each step checks the number of drafts that gains the most tokens over what
-//! its time would write otherwise. Replayed on those drafts, choosing between
-//! two and five writes 9% more than three always, where the best single
-//! length of each answer, known in advance, gives 3%. Only where changing
-//! length costs nothing, though: see `LLAMA_KEEP_GRAPHS` and the patch that
-//! adds it. One change costs 13 ms without it, as much as a step.
+//! its time would write otherwise. On an RTX 5070 Ti, choosing between two and
+//! five wrote 5.8% more than three always over 40 answers, in two orders.
+//!
+//! Only where changing length costs next to nothing, though: one change costs
+//! as much as a step unless the graph of each length is kept ready
+//! (`LlamaContext::set_keep_graphs`). So with `--mtp auto` it gives way to
+//! [`super::draft_pace`], which changes length seldom and measures every
+//! length, drafts or none: for good where changes turn out to be dear or the
+//! draft does not say how sure it is, and for the rest of an answer where no
+//! drafts would write faster.
 
 /// Kinds of sureness told apart, closer together towards certainty.
 const KINDS: usize = 12;
@@ -29,6 +35,37 @@ const SPEED_DECAY: f64 = 0.98;
 /// three (Qwen4-35B-A3B on an RTX 5070 Ti); past these, as much more for each
 /// as between the last two. Only how much they differ matters, and little.
 const TIMES: [f64; 6] = [0.60, 0.82, 0.89, 1.0, 1.11, 1.21];
+/// Decayed tokens and time a new speed starts from.
+const SPEED_START: (f64, f64) = (110.0, 50.0);
+/// The lengths `--mtp auto` chooses from: three more gain nothing.
+pub const AUTO_LENGTHS: &str = "2,5";
+/// The graphs kept ready in each context: one for each length, and for what
+/// the draft context reads of it, with the shorter steps that end an answer.
+pub const GRAPHS: u32 = 6;
+/// Changes of length timed before they are judged.
+const CHANGES: f64 = 60.0;
+/// A change dearer than this share of a step eats most of what choosing
+/// gains, at about one change in five steps.
+const DEAR: f64 = 0.3;
+/// Times in a row a change is found dear before giving up: a pause of the
+/// machine is not the cost of a change.
+const DEAR_IN_A_ROW: u32 = 2;
+/// A step that takes more than this many times the usual is counted as this:
+/// something else ran.
+const PAUSE: f64 = 4.0;
+
+/// Whether the choice is in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Yes,
+    /// Not until the next answer: no drafts would write faster here.
+    Rests,
+    GaveUp,
+}
+
+/// (time, steps) of one length: right after another length, one step later,
+/// and after that.
+type Times = [(f64, f64); 3];
 
 /// The choice, step after step, for one loaded model.
 #[derive(Debug)]
@@ -40,6 +77,15 @@ pub struct DraftSure {
     /// Decayed tokens written and time spent, in steps of three drafts.
     tokens: f64,
     time: f64,
+    in_use: Use,
+    /// What steps of each length took, by [`Times`], since last judged.
+    times: Vec<Times>,
+    /// The length of the last step, 0 at the start of an answer, and how many
+    /// steps in a row had it.
+    last: (usize, usize),
+    dear: u32,
+    /// Steps of each length.
+    steps: Vec<u64>,
 }
 
 impl DraftSure {
@@ -58,9 +104,109 @@ impl DraftSure {
                 let middle = (i as f64 + 0.5) * CERTAIN / KINDS as f64;
                 (TRUST * (1.0 - (-middle).exp()), TRUST)
             }),
-            tokens: 110.0,
-            time: 50.0,
+            tokens: SPEED_START.0,
+            time: SPEED_START.1,
+            in_use: Use::Yes,
+            times: vec![Times::default(); max + 1],
+            last: (0, 0),
+            dear: 0,
+            steps: vec![0; max + 1],
         })
+    }
+
+    /// Whether this step is its to choose.
+    pub fn in_use(&self) -> bool {
+        self.in_use == Use::Yes
+    }
+
+    /// Gives up for as long as the model is loaded.
+    pub fn give_up(&mut self) {
+        self.in_use = Use::GaveUp;
+    }
+
+    /// Chooses whatever it costs: it was asked for by hand.
+    pub fn keep_on(&mut self) {
+        self.in_use = Use::Yes;
+    }
+
+    /// A new answer starts: its text may be another.
+    pub fn at_prompt(&mut self) {
+        self.last = (0, 0);
+        if self.in_use == Use::Rests {
+            self.in_use = Use::Yes;
+            (self.tokens, self.time) = SPEED_START;
+        }
+    }
+
+    /// Whether no drafts would write faster, as far as [`TIMES`] tell: it
+    /// rests until the next answer.
+    pub fn loses(&mut self) -> bool {
+        let loses = self.in_use() && self.tokens * time(0) < self.time;
+        if loses {
+            self.in_use = Use::Rests;
+        }
+        loses
+    }
+
+    /// A step with `checked` drafts took `secs`. Gives what a change of length
+    /// costs, as a share of a step, when it is too dear: it gives up.
+    pub fn timed(&mut self, checked: usize, secs: f64) -> Option<f64> {
+        let times = self.times.get_mut(checked)?;
+        let (length, row) = self.last;
+        let row = if length == checked { row + 1 } else { 0 };
+        self.last = (checked, row);
+        self.steps[checked] += 1;
+        // The first step of an answer follows its prompt, not another length.
+        if length == 0 || !self.lengths.contains(&checked) {
+            return None;
+        }
+        let (usual, steps) = times[2];
+        let secs = if steps >= 8.0 {
+            secs.min(PAUSE * usual / steps)
+        } else {
+            secs
+        };
+        let of = &mut times[row.min(2)];
+        *of = (of.0 + secs, of.1 + 1.0);
+
+        let changes: f64 = self.times.iter().map(|t| t[0].1).sum();
+        if changes < CHANGES {
+            return None;
+        }
+        // What the first and the second step after a change took beyond the
+        // later ones of their length, over what those take.
+        let (mut extra, mut steps, mut usual) = (0.0, 0.0, 0.0);
+        for [first, second, later] in &self.times {
+            if later.1 < 8.0 {
+                continue;
+            }
+            let each = later.0 / later.1;
+            extra += first.0 - first.1 * each + second.0 - second.1 * each;
+            steps += first.1;
+            usual += first.1 * each;
+        }
+        self.times.fill(Times::default());
+        if steps < CHANGES / 2.0 {
+            return None;
+        }
+        let share = extra / usual;
+        self.dear = if share > DEAR { self.dear + 1 } else { 0 };
+        (self.dear >= DEAR_IN_A_ROW).then(|| {
+            self.give_up();
+            share
+        })
+    }
+
+    /// For the log: the steps so far.
+    pub fn summary(&self) -> String {
+        let steps: Vec<String> = (0..self.steps.len())
+            .filter(|&n| self.steps[n] > 0)
+            .map(|n| format!("{} with {n}", self.steps[n]))
+            .collect();
+        format!(
+            "drafts checked by how sure the draft is, steps {}",
+            steps.join(", ")
+        )
     }
 
     /// The drafts to ask for: the most it may check.
@@ -155,6 +301,53 @@ mod tests {
             pick.record(&sure, n, n);
         }
         assert_eq!(pick.choose(&sure), 5);
+    }
+
+    /// Steps of 10 ms with two drafts and 13 with five, a change every fourth
+    /// step, the two steps after it `first` and `second` ms longer.
+    fn change_costs(first: f64, second: f64, steps: usize) -> DraftSure {
+        let mut pick = DraftSure::parse("2,5", 5).unwrap();
+        pick.at_prompt();
+        for step in 0..steps {
+            let n = if step / 4 % 2 == 0 { 2 } else { 5 };
+            let ms = 4.0 + 2.0 * n as f64 + [first, second, 0.0, 0.0][step % 4];
+            // A pause of the machine now and then.
+            let pause = if step % 97 == 0 { 300.0 } else { 0.0 };
+            if pick.timed(n, (ms + pause) / 1000.0).is_some() {
+                break;
+            }
+        }
+        pick
+    }
+
+    #[test]
+    fn it_gives_up_where_a_change_is_dear() {
+        // The two measured on an RTX 5070 Ti: graphs kept, and built again.
+        assert!(change_costs(0.4, 0.3, 4000).in_use());
+        assert!(!change_costs(4.5, 6.0, 4000).in_use());
+        // Not on the first look.
+        assert!(change_costs(4.5, 6.0, 300).in_use());
+        let mut pick = change_costs(4.5, 6.0, 4000);
+        pick.at_prompt();
+        assert!(!pick.in_use(), "for good");
+    }
+
+    #[test]
+    fn it_rests_where_no_drafts_would_be_faster() {
+        let mut pick = DraftSure::parse("2,5", 5).unwrap();
+        let sure = [0.5; 5];
+        // Prose measured there keeps 0.97 a step: worth it.
+        for step in 0..400 {
+            pick.record(&sure, 2, usize::from(step % 2 == 0) * 2);
+            assert!(!pick.loses(), "step {step}");
+        }
+        let rests = (0..200).any(|step| {
+            pick.record(&sure, 2, usize::from(step % 5 == 0));
+            pick.loses()
+        });
+        assert!(rests && !pick.in_use());
+        pick.at_prompt();
+        assert!(pick.in_use() && !pick.loses());
     }
 
     #[test]

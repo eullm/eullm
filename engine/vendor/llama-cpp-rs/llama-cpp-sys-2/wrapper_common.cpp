@@ -424,6 +424,10 @@ extern "C" bool llama_rs_moe_cache_counts(
     return llama_get_moe_cache_counts(ctx, hits, misses, bytes);
 }
 
+extern "C" void llama_rs_set_keep_graphs(struct llama_context * ctx, int32_t n) {
+    llama_set_keep_graphs(ctx, n);
+}
+
 struct llama_rs_mtp_speculative {
     common_params_speculative params;
     common_speculative * spec = nullptr;
