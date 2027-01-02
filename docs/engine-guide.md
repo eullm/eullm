@@ -1078,17 +1078,20 @@ use and the tokens per second expected with none, one, two, ... (`MTP auto: 2
 drafts a step; ...`). With images or audio in the conversation the model writes
 without drafts; the next conversation of text alone drafts again.
 
-With a DFlash2 draft model on an NVIDIA card the number is chosen at every
-step instead, two or five, by how sure the draft model says it is of each
-token; what it says is corrected by what the model keeps. The graph of each
+With a DFlash2 draft model on an NVIDIA card, and on Vulkan, the number is
+chosen at every step instead, two or five, by how sure the draft model says it
+is of each token; what it says is corrected by what the model keeps. The graph of each
 length stays ready, so a change costs next to nothing, for 64 MiB of VRAM. On
 an RTX 5070 Ti with Qwen4-35B-A3B it wrote 5.8% (±0.9) faster than three
 drafts always, over 40 answers in two orders. It goes back to the measured
 number above by itself: for good where changing length turns out to cost more
 than a third of a step or the draft model does not say how sure it is, and for
-the rest of an answer that keeps few drafts. On other GPUs, and where a card of
-another make holds part of the model, the number is measured as above: the
-choice at every step was not measured there yet. What a step takes is
+the rest of an answer that keeps few drafts. On Vulkan no drafts at all is a third choice at every step: there is no expert
+cache, the CPU computes the experts left in RAM, and a step that checks two
+drafts takes 1.6 times one without on an RX 6700 XT, 2.1 on the 5070 Ti run
+through Vulkan. On other GPUs, and where a card of another make holds part of
+the model, the number is measured as above: the choice at every step was not
+measured there yet. What a step takes is
 not assumed from that card: each kind of backend starts from values of its
 own, careful ones where none was measured, and what the steps take on your
 machine replaces them within an answer or two. Some answers start with sixteen

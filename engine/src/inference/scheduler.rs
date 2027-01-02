@@ -30,10 +30,10 @@ use llama_cpp_2::speculative::{MtpDrafter, MtpSpeculativeParams};
 use llama_cpp_2::token::LlamaToken;
 use tokio::sync::mpsc;
 
-use super::costs::Start;
+use super::costs::{Family, Start};
 use super::profile::{self, Machine, Mean, Origin, Profiles, Weights};
 use super::draft_pace::DraftPace;
-use super::draft_sure::{AUTO_LENGTHS, DraftSure, GRAPHS};
+use super::draft_sure::{DraftSure, GRAPHS};
 use super::output::{PieceOutcome, process_piece};
 use super::{AnswerStats, GenerateRequest, InferenceConfig, StopReason, StreamEvent};
 
@@ -1513,12 +1513,14 @@ fn mtp_context<'m>(
 }
 
 /// The choice of the drafts of each step by how sure the draft is of them:
-/// with `--mtp auto` and a DFlash2 draft model on CUDA, where it was measured,
+/// with `--mtp auto` and a DFlash2 draft model where it was measured
+/// ([`Family::lengths`]),
 /// or as `EULLM_DRAFT_BY_SURE` says.
 fn by_sure(
     head: &LlamaModel,
     config: &InferenceConfig,
     n_max: u32,
+    family: Family,
     start: &Start,
 ) -> Option<DraftSure> {
     // With the measured number to give way to, steps without drafts are timed
@@ -1532,17 +1534,13 @@ fn by_sure(
         return None;
     }
     let Some(lengths) = asked else {
-        let measured = config.mtp_auto
-            && config.gpu_layers != 0
-            && crate::fit::on_cuda_alone(config.first_gpu_only);
-        return measured
-            .then(|| parse(AUTO_LENGTHS))
-            .flatten()
-            .inspect(|_| {
-                tracing::info!(
-                    "MTP auto: 2 or 5 drafts a step, by how sure the draft model is of them"
-                );
-            });
+        let lengths = family.lengths().filter(|_| config.mtp_auto)?;
+        return parse(lengths).inspect(|by_sure| {
+            tracing::info!(
+                "MTP auto: {} drafts a step, by how sure the draft model is of them",
+                by_sure.lengths()
+            );
+        });
     };
     let by_sure = parse(&lengths);
     match &by_sure {
@@ -1690,11 +1688,11 @@ fn start_mtp<'m>(
             Origin::Family => tracing::info!(
                 "MTP auto: steps are expected to take what they do on {family:?}{} until timed \
                  here",
-                if start.cautious { ", which was never measured: carefully," } else { "" }
+                if start.cautious { ", carefully," } else { "" }
             ),
         }
     }
-    let mut by_sure = by_sure(head, config, n_max, &start);
+    let mut by_sure = by_sure(head, config, n_max, family, &start);
     let mut pace = config.mtp_auto.then(|| DraftPace::new(n_max, &start));
     let same = profiles.from == Origin::Same;
     if let Some(by_sure) = by_sure.as_mut() {
@@ -2265,7 +2263,8 @@ fn mtp_step(
         .max_tokens
         .saturating_sub(seq.tokens_generated.saturating_add(1)) as usize;
     drafts.truncate(room_ctx.min(room_tokens));
-    let sure = mtp.drafter.sure();
+    // Without drafts asked for it would say those of a step before.
+    let sure = if asked > 0 { mtp.drafter.sure() } else { Vec::new() };
     let chosen_by_sure = mtp.chosen_by_sure();
     if chosen_by_sure && let Some(by_sure) = mtp.by_sure.as_mut() {
         by_sure.at_context(pos0 as u32);
@@ -2445,6 +2444,7 @@ fn mtp_step(
         let dear = by_sure.timed(
             drafts.len(),
             started.elapsed().as_secs_f64(),
+            drafted_in.as_secs_f64(),
             read.2 as f64,
         );
         // Without `--mtp auto` there is nothing to give way to.
@@ -2458,7 +2458,12 @@ fn mtp_step(
             );
         } else if by_sure.loses() {
             tracing::info!(
-                "MTP auto: few drafts kept in this answer: the best number, or none, is measured"
+                "MTP auto: few drafts kept in this answer: {}",
+                if by_sure.in_use() {
+                    "none until the next one"
+                } else {
+                    "the best number, or none, is measured"
+                }
             );
         }
     }

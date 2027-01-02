@@ -38,8 +38,6 @@ const SPEED_DECAY: f64 = 0.98;
 const UNIT: usize = 3;
 /// Decayed tokens and time a new speed starts from.
 const SPEED_START: (f64, f64) = (110.0, 50.0);
-/// The lengths `--mtp auto` chooses from: three more gain nothing.
-pub const AUTO_LENGTHS: &str = "2,5";
 /// The graphs kept ready in each context: one for each length, and for what
 /// the draft context reads of it, with the shorter steps that end an answer.
 pub const GRAPHS: u32 = 6;
@@ -71,6 +69,8 @@ const LOSS: f64 = 1.05;
 const LOST_IN_A_ROW: u32 = 3;
 /// Steps of drafts that pay before the answers that lost are forgotten.
 const PAYS: u32 = 200;
+/// What a step that checks no drafts takes off what was learned of them.
+const FORGET: f64 = 0.02;
 /// Answers until steps without drafts are timed again, where an earlier start
 /// of the engine timed them.
 const PLAIN_KNOWN: u32 = 16;
@@ -119,6 +119,10 @@ pub struct DraftSure {
     band: usize,
     lately: Lately,
     lost: u32,
+    /// Seconds it takes to have the drafts, a moving average, and whether
+    /// the last step had any.
+    draft_secs: f64,
+    drafted: bool,
     /// Tokens the last step wrote.
     wrote: f64,
     /// Steps without drafts still to take, answers until the next ones, and
@@ -142,16 +146,13 @@ impl DraftSure {
     pub fn parse(lengths: &str, max: usize, start: &Start) -> Option<Self> {
         let mut lengths = lengths
             .split(',')
-            .map(|n| n.trim().parse().ok().filter(|n| (1..=max).contains(n)))
+            .map(|n| n.trim().parse().ok().filter(|n| (0..=max).contains(n)))
             .collect::<Option<Vec<usize>>>()?;
         lengths.sort_unstable();
         lengths.dedup();
         (lengths.len() > 1).then(|| Self {
             lengths,
-            kinds: std::array::from_fn(|i| {
-                let middle = (i as f64 + 0.5) * CERTAIN / KINDS as f64;
-                (TRUST * (1.0 - (-middle).exp()), TRUST)
-            }),
+            kinds: std::array::from_fn(|i| (TRUST * says(i), TRUST)),
             tokens: SPEED_START.0,
             time: SPEED_START.1,
             in_use: Use::Yes,
@@ -160,6 +161,8 @@ impl DraftSure {
             band: 0,
             lately: Lately::default(),
             lost: 0,
+            draft_secs: 0.0,
+            drafted: false,
             wrote: 1.0,
             plain: 0,
             until_plain: 0,
@@ -269,7 +272,8 @@ impl DraftSure {
     /// The lengths it chooses from, in words.
     pub fn lengths(&self) -> String {
         let all: Vec<String> = self.lengths.iter().map(usize::to_string).collect();
-        all.join(" or ")
+        let (last, others) = all.split_last().expect("two lengths or more");
+        format!("{} or {last}", others.join(", "))
     }
 
     /// How many times longer a step takes than it used to, while the machine
@@ -278,9 +282,15 @@ impl DraftSure {
         self.costs.moved()
     }
 
+    /// Whether it may choose no drafts: then, where drafting does not pay, it
+    /// takes steps without, and nothing else has to be measured instead.
+    fn may_stop(&self) -> bool {
+        self.lengths[0] == 0
+    }
+
     /// Whether this step is its to choose.
     pub fn in_use(&self) -> bool {
-        self.in_use == Use::Yes
+        self.in_use == Use::Yes || (self.in_use == Use::Rests && self.may_stop())
     }
 
     /// Gives up for as long as the model is loaded.
@@ -313,7 +323,8 @@ impl DraftSure {
     }
 
     /// Whether no drafts would write faster: it rests until the next answer.
-    /// Measured on both sides, the last steps against steps without drafts: a starting value is not enough to stop drafting.
+    /// Measured on both sides, the last steps against steps without drafts: a
+    /// starting value is not enough to stop drafting.
     pub fn loses(&mut self) -> bool {
         let lately = &self.lately;
         let Some((ms, _)) = self.costs.seen(0).filter(|(_, steps)| *steps >= TIMED) else {
@@ -324,11 +335,12 @@ impl DraftSure {
         let copies = 3.0 * lately.copied / lately.steps.max(1.0) / self.costs.bandwidth();
         let plain = 1.0 / (ms / 1000.0 + copies);
         let lately_long = lately.count >= PAYS;
-        let loses =
-            self.in_use() && lately.count >= JUDGED && lately.tokens * LOSS < plain * lately.secs;
+        let loses = self.in_use == Use::Yes
+            && lately.count >= JUDGED
+            && lately.tokens * LOSS < plain * lately.secs;
         if loses {
             self.lost += 1;
-            self.in_use = if self.lost < LOST_IN_A_ROW {
+            self.in_use = if self.lost < LOST_IN_A_ROW || self.may_stop() {
                 Use::Rests
             } else {
                 Use::GaveUp
@@ -342,7 +354,24 @@ impl DraftSure {
     /// A step with `checked` drafts took `secs`, `copied` bytes of experts
     /// among it. Gives what a change of length costs, as a share of a step,
     /// when it is too dear: it gives up.
-    pub fn timed(&mut self, checked: usize, secs: f64, copied: f64) -> Option<f64> {
+    pub fn timed(
+        &mut self,
+        checked: usize,
+        secs: f64,
+        draft_secs: f64,
+        copied: f64,
+    ) -> Option<f64> {
+        if self.drafted {
+            let share = if self.draft_secs > 0.0 { 0.05 } else { 1.0 };
+            self.draft_secs += share * (draft_secs - self.draft_secs);
+        }
+        let whole = secs;
+        // What a step takes without drafts is the same whether there were some.
+        let secs = if checked == 0 {
+            (secs - draft_secs).max(0.1 * secs)
+        } else {
+            secs
+        };
         let times = self.times.get_mut(checked)?;
         let (length, row) = self.last;
         // The first step of an answer follows its prompt, not another length.
@@ -350,12 +379,12 @@ impl DraftSure {
         let row = if length == checked { row + 1 } else { 0 };
         self.last = (checked, row);
         self.steps[checked] += 1;
-        if checked > 0 {
+        if self.drafted {
             let lately = &mut self.lately;
             lately.count += 1;
             lately.steps = lately.steps * SPEED_DECAY + 1.0;
             lately.tokens = lately.tokens * SPEED_DECAY + self.wrote;
-            lately.secs = lately.secs * SPEED_DECAY + secs;
+            lately.secs = lately.secs * SPEED_DECAY + whole;
             lately.copied = lately.copied * SPEED_DECAY + copied / (checked as f64 + 3.0);
         }
         if row == 0 {
@@ -426,7 +455,7 @@ impl DraftSure {
 
     /// The drafts to ask for: the most it may check, or none.
     pub fn most(&self) -> usize {
-        if self.plain > 0 {
+        if self.plain > 0 || self.in_use == Use::Rests {
             return 0;
         }
         self.lengths.last().copied().unwrap_or(0)
@@ -434,7 +463,14 @@ impl DraftSure {
 
     /// The time of a step with `n` drafts, in steps with [`UNIT`] of them.
     fn time_of(&self, n: usize) -> f64 {
-        self.costs.relative(n) / self.costs.relative(UNIT)
+        let unit = self.costs.relative(UNIT);
+        if n > 0 {
+            return self.costs.relative(n) / unit;
+        }
+        // None checked of those there are: a step without, and the drafts.
+        let secs = self.costs.secs(UNIT);
+        let drafts = secs.map_or(0.0, |secs| self.draft_secs / secs);
+        self.costs.relative(0) / unit + if self.drafted { drafts } else { 0.0 }
     }
 
     /// How many drafts to check, of as many as `sure` says how sure the draft
@@ -443,6 +479,9 @@ impl DraftSure {
         let speed = self.tokens / self.time;
         let (mut tokens, mut all_kept) = (1.0, 1.0);
         let mut best = (f64::NEG_INFINITY, sure.len().min(self.most()));
+        if self.lengths[0] == 0 {
+            best = (1.0 - speed * self.time_of(0), 0);
+        }
         for (i, &sure) in sure.iter().enumerate() {
             let (kept, seen) = self.kinds[kind(sure)];
             all_kept *= kept / seen;
@@ -465,6 +504,19 @@ impl DraftSure {
             seen.1 = seen.1 * DECAY + 1.0;
         }
         self.wrote = 1.0 + kept as f64;
+        self.drafted = !sure.is_empty();
+        if checked == 0
+            && let Some(&sure) = sure.first()
+        {
+            // Not checked, so nothing seen: what it was worth is less and less
+            // certain, back to what it says of itself.
+            let kind = kind(sure);
+            let seen = &mut self.kinds[kind];
+            seen.0 += FORGET * (seen.1 * says(kind) - seen.0);
+        }
+        if self.in_use == Use::Rests {
+            return;
+        }
         if self.plain > 0 {
             self.plain -= 1;
             return;
@@ -472,6 +524,12 @@ impl DraftSure {
         self.tokens = self.tokens * SPEED_DECAY + 1.0 + kept as f64;
         self.time = self.time * SPEED_DECAY + self.time_of(checked);
     }
+}
+
+/// How often a draft of this kind is kept, as it says of itself.
+fn says(kind: usize) -> f64 {
+    let middle = (kind as f64 + 0.5) * CERTAIN / KINDS as f64;
+    1.0 - (-middle).exp()
 }
 
 fn kind(sure: f32) -> usize {
@@ -489,6 +547,49 @@ mod tests {
         DraftSure::parse("2,5", max, &Family::Cuda.start()).unwrap()
     }
 
+    /// An RTX 5070 Ti on Vulkan, the experts on the CPU: 20 ms a step without
+    /// drafts, 41 with two, 62 with five, 2 to have them.
+    #[test]
+    fn where_drafts_are_dear_none_is_a_choice_too() {
+        let start = Family::Vulkan.start();
+        let lengths = Family::Vulkan.lengths().unwrap();
+        let mut pick = DraftSure::parse(lengths, 7, &start)
+            .unwrap()
+            .with_fallback(&start);
+        assert_eq!(pick.lengths(), "0, 2 or 5");
+        let ms = [20.0, 34.6, 41.4, 48.8, 56.2, 62.3];
+        let mut step = |pick: &mut DraftSure, sure: f32, kept: usize| {
+            let sure = vec![sure; pick.most()];
+            let n = pick.choose(&sure);
+            let drafts = if sure.is_empty() { 0.0 } else { 0.002 };
+            pick.record(&sure, n, kept.min(n));
+            let whole = ms[n] / 1000.0 + if n == 0 { drafts } else { 0.0 };
+            pick.timed(n, whole, drafts, 0.0);
+            pick.loses();
+            n
+        };
+        // Sure drafts, all kept: five. Doubtful ones, seldom kept: none, and
+        // within the same answer.
+        for _ in 0..2 {
+            pick.at_prompt();
+            for _ in 0..60 {
+                step(&mut pick, 0.99, 5);
+            }
+        }
+        assert_eq!(step(&mut pick, 0.99, 5), 5);
+        let used: Vec<usize> = (0..30).map(|i| step(&mut pick, 0.3, i % 3 / 2)).collect();
+        assert!(used[10..].iter().all(|&n| n == 0), "{used:?}");
+        assert_eq!(step(&mut pick, 0.99, 5), 5, "and five again");
+        // A whole answer of them: the draft model rests, until the next one.
+        for _ in 0..300 {
+            step(&mut pick, 0.3, 0);
+        }
+        assert!(pick.in_use() && pick.most() == 0);
+        pick.at_prompt();
+        pick.at_prompt();
+        assert_eq!(pick.most(), 5);
+    }
+
     /// A draft no better than a coin, on a machine where a step with five
     /// drafts takes as long as one with two: the next start knows both, and
     /// another way of loading the model the proportion only.
@@ -499,7 +600,7 @@ mod tests {
             for n in [0, 2, 5] {
                 for _ in 0..100 {
                     first.record(&vec![0.9; n], n, n / 2);
-                    first.timed(n, if n == 0 { 0.008 } else { 0.010 }, 0.0);
+                    first.timed(n, if n == 0 { 0.008 } else { 0.010 }, 0.0, 0.0);
                 }
             }
         }
@@ -522,7 +623,7 @@ mod tests {
         let mut pick = pick(5);
         let step = |pick: &mut DraftSure, n: usize, secs: f64| {
             for _ in 0..100 {
-                pick.timed(n, secs, 0.0);
+                pick.timed(n, secs, 0.0, 0.0);
             }
         };
         step(&mut pick, 2, 0.010);
@@ -540,7 +641,7 @@ mod tests {
         let of = |s: &str| DraftSure::parse(s, 7, &Family::Cuda.start()).map(|d| d.lengths);
         assert_eq!(of("2,5"), Some(vec![2, 5]));
         assert_eq!(of(" 5, 2,2 "), Some(vec![2, 5]));
-        for wrong in ["", "3", "2,2", "0,3", "2,8", "2,x", "2,,5"] {
+        for wrong in ["", "3", "2,2", "2,8", "2,x", "2,,5"] {
             assert_eq!(of(wrong), None, "{wrong:?}");
         }
     }
@@ -586,7 +687,7 @@ mod tests {
             let ms = 4.0 + 2.0 * n as f64 + [first, second, 0.0, 0.0][step % 4];
             // A pause of the machine now and then.
             let pause = if step % 97 == 0 { 300.0 } else { 0.0 };
-            if pick.timed(n, (ms + pause) / 1000.0, 0.0).is_some() {
+            if pick.timed(n, (ms + pause) / 1000.0, 0.0, 0.0).is_some() {
                 break;
             }
         }
@@ -617,13 +718,13 @@ mod tests {
         for _ in 0..PLAIN_STEPS {
             assert_eq!(pick.most(), 0);
             pick.record(&[], 0, 0);
-            pick.timed(0, 0.006, 0.0);
+            pick.timed(0, 0.006, 0.0, 0.0);
         }
         assert_eq!(pick.most(), 5);
         // Prose measured there keeps 0.97 a step: worth it.
         let step = |pick: &mut DraftSure, kept: usize| {
             pick.record(&sure, 2, kept);
-            pick.timed(2, 0.010, 0.0);
+            pick.timed(2, 0.010, 0.0, 0.0);
             pick.loses()
         };
         for i in 0..400 {

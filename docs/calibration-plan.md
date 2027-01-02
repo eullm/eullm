@@ -78,9 +78,9 @@ does not use it.
 | Inference | measured | measured (MI250X) | measured (RX 6700 XT, beside a CUDA card) | measured (CIX P1) | works (testers) |
 | MTP head, fixed drafts | measured | measured (MI250X) | code | code | code |
 | `--mtp auto`, MTP head | measured | code | code | off: needs a GPU | code |
-| DFlash2 drafts | measured | code | code | code (run on x86) | code |
-| Drafts chosen by sureness | measured: +5.6% with `--mtp auto` | code | code | code (run on x86) | code |
-| Graph of each length kept | measured | code | code | code (run on x86) | code |
+| DFlash2 drafts | measured | code | measured: +44% on none (RX 6700 XT) | code (run on x86) | code |
+| Drafts chosen by sureness | measured: +5.6% with `--mtp auto` | code | measured by hand; `--mtp auto` simulated | code (run on x86) | code |
+| Graph of each length kept | measured | code | measured: a change costs nothing | code (run on x86) | code |
 | Commands captured and replayed | measured | off: VRAM grew 1.3-2.5 GiB an hour, no gain | code | not needed | missing |
 | Expert cache | measured | measured (MI250X) | off | not needed | not needed |
 | Cards given layers by speed | measured, with Vulkan | measured | measured | not needed | not needed |
@@ -120,10 +120,30 @@ of a second start, which goes on from the profile.
 | B | One table of costs for every choice, starting values by family, cautious mode | RTX 5070 Ti: no loss against A |
 | C | The three profiles on disk, invalidation, and a command that says what was learned, which strategies were chosen and why | RTX 5070 Ti: the first answer after a restart |
 | D | The benchmark on every platform: memory counters that do not need `nvidia-smi`, and what it takes to reproduce a run (hardware, driver, versions, settings) | all of them |
-| E | Vulkan and ARM64 without a GPU, together | RX 6700 XT alone; Radxa Orion O6 |
+| E | Vulkan | RX 6700 XT alone; RTX 5070 Ti through Vulkan |
 | F | ROCm | Radeon AI PRO R9700 32 GB; MI250X on LUMI, with six hours of stability for the VRAM |
 | G | Several GPUs of different makes: whether each pays, PCIe included, measured and not assumed | RTX 5070 Ti and RX 6700 XT |
-| H | Metal | testers' Macs |
+| H | Metal, and ARM64 without a GPU | testers' machines (M1, M4 Pro, Raspberry Pi 3 to 5), once a release is out. `--mtp auto` stays off without a GPU |
+
+**Phase E, first measures.** Qwen4-35B-A3B Q4_K_M with its DFlash2 draft model,
+part of the experts computed by the CPU, 8 answers of 300 tokens:
+
+| tokens/s | none | 3 always | 2 or 5 by sureness | `--mtp auto` before this phase |
+|---|---|---|---|---|
+| RX 6700 XT | 15.7 | 20.0 | 22.6 | 19.6 |
+| RTX 5070 Ti through Vulkan | 50 | 47 | 56 | 52 |
+
+Few answers, so the differences are good to some 6% on the second card. There
+`--mtp auto` lost 23% on prose against no drafts: one number for a stretch of
+text, changed slowly. A step takes 64 ms without drafts, 105 with two and 153
+with five on the first card; 20, 41 and 62 on the second; having the drafts
+takes 2 to 5. So "none" can be chosen after seeing how sure the drafts are,
+step by step. Replayed on the 1,799 steps of these runs, choosing among none,
+two and five gives +7.4% on three always on the first card and +12.7% on the
+second, where two or five gives +4.9% and +7.8%, and never falls more than 2%
+below no drafts. It is a simulation, and what a draft not checked would have
+done is filled in from how sure the draft model was of it. On CUDA it changes
+nothing, and there the choice stays the one measured.
 
 D comes before the new platforms because they are all measured with it:
 

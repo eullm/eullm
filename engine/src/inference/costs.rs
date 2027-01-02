@@ -57,6 +57,18 @@ impl Family {
             .map_or(Self::Unknown, |&(_, family)| family)
     }
 
+    /// The numbers of drafts `--mtp auto` chooses from at each step with a
+    /// DFlash2 draft model, where that was measured. On Vulkan no expert cache
+    /// spares the CPU the experts, so a step with two drafts takes 1.6 to 2.1
+    /// times one without (RX 6700 XT, RTX 5070 Ti), and none is one of them.
+    pub fn lengths(self) -> Option<&'static str> {
+        match self {
+            Self::Cuda => Some("2,5"),
+            Self::Vulkan => Some("0,2,5"),
+            _ => None,
+        }
+    }
+
     pub fn start(self) -> Start {
         match self {
             // Qwen4-35B-A3B on an RTX 5070 Ti, PCIe 4.0 x16: the first for its
@@ -85,7 +97,15 @@ impl Family {
                 copy_secs: 1.0 / 20.0e9,
                 cautious: true,
             },
-            Self::Vulkan | Self::Metal | Self::Unknown => Start {
+            // The same model, its experts on the CPU: an RX 6700 XT and, a
+            // little steeper, an RTX 5070 Ti. No MTP head was measured.
+            Self::Vulkan => Start {
+                head: CAUTIOUS,
+                block: &[1.0, 1.60, 1.85, 2.15, 2.50, 2.75],
+                copy_secs: 1.0 / 12.0e9,
+                cautious: true,
+            },
+            Self::Metal | Self::Unknown => Start {
                 head: CAUTIOUS,
                 block: CAUTIOUS,
                 copy_secs: 1.0 / 12.0e9,
@@ -334,6 +354,15 @@ impl StepTimes {
     pub fn relative(&self, n: usize) -> f64 {
         let n = n.min(self.start.len() - 1);
         self.start[n] * (self.off[n] - self.off[0]).exp()
+    }
+
+    /// Seconds a step with `n` drafts computes, from those of every length;
+    /// `None` before any was timed.
+    pub fn secs(&self, n: usize) -> Option<f64> {
+        let most =
+            (0..self.seen.len()).max_by(|&a, &b| self.seen[a].1.total_cmp(&self.seen[b].1))?;
+        let (ms, _) = self.seen(most)?;
+        Some(ms / 1000.0 * self.relative(n) / self.relative(most))
     }
 
     /// Milliseconds a step with `n` drafts computed, and how many steps say so.
