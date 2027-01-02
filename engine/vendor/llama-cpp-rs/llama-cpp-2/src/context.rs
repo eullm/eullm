@@ -118,6 +118,24 @@ impl<'model> LlamaContext<'model> {
         unsafe { llama_cpp_sys_2::llama_rs_memory_breakdown_print(self.context.as_ptr()) }
     }
 
+    /// EuLLM addition: the experts the decodes of up to 8 tokens have read
+    /// so far, each counted once per layer and decode, as (held by the `MoE`
+    /// cache, copied to it, bytes copied). `None` without an `MoE` cache. It
+    /// waits for the device.
+    #[cfg(feature = "common")]
+    pub fn moe_cache_counts(&mut self) -> Option<(u64, u64, u64)> {
+        let (mut hits, mut misses, mut bytes) = (0, 0, 0);
+        let cached = unsafe {
+            llama_cpp_sys_2::llama_rs_moe_cache_counts(
+                self.context.as_mut_ptr_unsound(),
+                &raw mut hits,
+                &raw mut misses,
+                &raw mut bytes,
+            )
+        };
+        cached.then_some((hits, misses, bytes))
+    }
+
     /// Decodes the batch.
     ///
     /// # Errors

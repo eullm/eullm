@@ -1,0 +1,43 @@
+DFlash2: how sure the draft is of each token
+
+The selector of a DFlash2 draft scores its candidates at every place of the block, and only the best
+one is kept. common_speculative_draft_params.result_p, when set, gets the probability of each token
+drafted among those candidates, at temperature 1, as p_min reads it. EuLLM writes it beside what the
+target kept of each draft, to see whether the length of a draft can be chosen at every step. Nothing
+changes for a caller that does not set it.
+
+EuLLM patch on b13685.
+
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 8b4ca7b..e941cd3 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1895,6 +1895,14 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
+                         q.push_back({ (llama_token) row[k], scores[k], probs[k] });
+                     }
+                 }
++                // EuLLM: how sure the selector is of this token, among its candidates
++                if (dp.result_p) {
++                    float sum = 0.0f;
++                    for (int32_t k = 0; k < top_k; ++k) {
++                        sum += std::exp(scores[k] - scores[predecessor]);
++                    }
++                    dp.result_p->push_back(1.0f / sum);
++                }
+                 result.push_back((llama_token) row[predecessor]);
+             }
+ 
+diff --git a/common/speculative.h b/common/speculative.h
+index 949114f..d0aa566 100644
+--- a/common/speculative.h
++++ b/common/speculative.h
+@@ -79,6 +79,9 @@ struct common_speculative_draft_params {
+     // the target's temp and seed, read only when the drafter samples probabilistically
+     float    temp = 1.0f;
+     uint32_t seed = LLAMA_DEFAULT_SEED;
++
++    // EuLLM: set it to have draft-dflash2 say how sure it is of each drafted token, from 0 to 1
++    std::vector<float> * result_p = nullptr;
+ };
+ 
+ common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);

@@ -425,6 +425,7 @@ mod tests {
                 eval_time: Duration::from_secs(1),
                 draft_n: 0,
                 draft_n_accepted: 0,
+                moe_cache: None,
             },
         })
         .await

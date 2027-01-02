@@ -61,6 +61,13 @@ int llama_rs_fit_params(
 
 void llama_rs_memory_breakdown_print(const struct llama_context * ctx);
 
+// EuLLM addition: llama_get_moe_cache_counts (patch 0020).
+bool llama_rs_moe_cache_counts(
+    struct llama_context * ctx,
+    uint64_t * hits,
+    uint64_t * misses,
+    uint64_t * bytes);
+
 // EuLLM addition: the device memory a model and its context would take, as
 // llama.cpp would allocate it, measured without allocating or reading the
 // weights (common_fit_measure: no_alloc, load_mode NONE). mparams and
@@ -106,6 +113,13 @@ llama_rs_status llama_rs_mtp_speculative_draft(
     llama_token * out_tokens,
     size_t out_tokens_capacity,
     size_t * out_tokens_count);
+
+// EuLLM: how sure the drafter is of each token of the last draft, from 0 to 1. Returns how many
+// were written, 0 for a drafter that does not say (only DFlash2 does).
+size_t llama_rs_mtp_speculative_sure(
+    const struct llama_rs_mtp_speculative * spec,
+    float * out,
+    size_t out_capacity);
 
 llama_rs_status llama_rs_mtp_speculative_accept(
     struct llama_rs_mtp_speculative * spec,

@@ -111,8 +111,17 @@ impl Drafting {
     }
 
     fn auto(file: Option<PathBuf>) -> Self {
+        use crate::inference::draft_pace::{AUTO_MAX_BLOCK_DRAFTS, AUTO_MAX_DRAFTS};
+        let drafts_a_block = file
+            .as_deref()
+            .and_then(crate::fit::read_gguf_info)
+            .is_some_and(|info| info.architecture.as_deref() == Some("dflash"));
         Self {
-            max: crate::inference::draft_pace::AUTO_MAX_DRAFTS,
+            max: if drafts_a_block {
+                AUTO_MAX_BLOCK_DRAFTS
+            } else {
+                AUTO_MAX_DRAFTS
+            },
             auto: true,
             file,
         }

@@ -1060,11 +1060,22 @@ above) drafts when
   third of an expert cache's room. Where it does not fit, one line says so and
   the model runs as it did without drafts.
 
-How many tokens ahead is measured while the model writes: it tries none, one,
-two and three, keeps the one that writes the most tokens per second, and looks
-again at the others from time to time, since code keeps more drafts than
-prose. If none pays the head rests, costs nothing, and is tried again in a
-later answer. With images or audio in the conversation the model writes
+How many tokens ahead is measured while the model writes, up to three with an
+MTP head and five with a DFlash2 draft model: the number that writes the most
+tokens for the time of a whole step, proposing the drafts and checking them.
+How many drafts are kept is a moving average of the last sixty steps or so.
+What a step takes is split in two. What it computes depends on the length: now
+and then sixteen steps are taken with another one and compared with the steps
+beside them, also at the start of some answers, so that no length stays ruled
+out. The experts it copies from RAM, with an expert cache, depend on the text
+and the moment, and are not taken for the cost of a length. Changing length
+costs by itself, since the GPU's graph is prepared again: two slower steps, 13
+ms in all on an RTX 5070 Ti with Qwen4-35B-A3B. That cost is measured too, and
+another length is taken only when it is expected to be 3% faster and to earn
+the change back within 200 steps, so the choice does not swing. If none pays the head rests, costs nothing, and is
+tried again in a later answer. After each answer the log has the number in
+use and the tokens per second expected with none, one, two, ... (`MTP auto: 2
+drafts a step; ...`). With images or audio in the conversation the model writes
 without drafts; the next conversation of text alone drafts again.
 
 The head comes from, in this order:
@@ -1186,6 +1197,17 @@ row, drafts kept in brackets:
 (`--spec-type draft-mtp -md FILE`) measured the same shape, 3 to 8% lower.
 Each check still reads the experts of every token it checks, which is why the
 gain is a fraction of a dense model's.
+
+**A DFlash2 draft model (experimental).** `--mtp-model` also takes a GGUF of
+architecture `dflash`, made for the model it drafts for. It proposes the whole
+block in one pass (up to 7 tokens with a block of 8) where a head makes one
+pass per token, so longer drafts cost only the check: `--mtp auto` tries up to
+5, and `--mtp N` up to 7. It is used only when named. `bench/draft_compare.py`
+compares the settings on four kinds of text, with the median of five runs and
+what each reads from the expert cache. For Qwen4-35B-A3B the file must say
+`dflash.target_feature_tap = attn_input`: llama.cpp reads that key since 16
+December 2026, and a file converted earlier loads without a warning and has
+few drafts kept.
 
 A head is trained to guess one token ahead; the drafts after the first are
 its guesses on its own guesses, kept less and less often, and each costs a

@@ -31,6 +31,7 @@ use llama_cpp_2::token::LlamaToken;
 use tokio::sync::mpsc;
 
 use super::draft_pace::DraftPace;
+use super::draft_sure::DraftSure;
 use super::output::{PieceOutcome, process_piece};
 use super::{AnswerStats, GenerateRequest, InferenceConfig, StopReason, StreamEvent};
 
@@ -172,6 +173,8 @@ struct ActiveSequence {
     /// model kept (see `mtp_step`); both 0 without `--mtp`.
     mtp_drafted: u32,
     mtp_accepted: u32,
+    /// What its steps read from the expert cache (`EULLM_MOE_CACHE_COUNTS`).
+    moe_cache: Option<super::MoeCacheUse>,
     /// How long reading the prompt took, from `start`; the answer's own time
     /// is what follows it. Set when the prefill succeeds.
     prompt_time: std::time::Duration,
@@ -1349,6 +1352,12 @@ struct MtpState<'m> {
     n_max: usize,
     /// `--mtp auto`: how many each step asks for. `None` for `n_max` always.
     pace: Option<DraftPace>,
+    /// Instead of both, how many to check by how sure the draft is of them
+    /// (`EULLM_DRAFT_BY_SURE`).
+    by_sure: Option<DraftSure>,
+    /// Count what each step reads from the expert cache: a diagnostic, asked
+    /// for with `EULLM_MOE_CACHE_COUNTS=1`.
+    counts: bool,
 }
 
 impl MtpState<'_> {
@@ -1359,11 +1368,29 @@ impl MtpState<'_> {
         if seq.media {
             return (0, false);
         }
-        match &self.pace {
-            Some(pace) => (pace.drafts(), pace.head_reads()),
-            None => (self.n_max, true),
+        match (&self.by_sure, &self.pace) {
+            (Some(by_sure), _) => (by_sure.most(), true),
+            (None, Some(pace)) => (pace.drafts(), pace.head_reads()),
+            (None, None) => (self.n_max, true),
         }
     }
+}
+
+/// Whether `head` is a DFlash draft model, which drafts a block of tokens in
+/// one pass, and not an MTP head.
+fn is_dflash(head: &LlamaModel) -> bool {
+    head.meta_val_str("general.architecture")
+        .is_ok_and(|arch| arch == "dflash")
+}
+
+/// Outputs of a DFlash draft context: the block it was trained to draft, and
+/// the token before it.
+fn dflash_outputs(head: &LlamaModel) -> u32 {
+    head.meta_val_str("dflash.block_size")
+        .ok()
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(16)
+        + 1
 }
 
 /// The MTP head's context on `head`, beside the `target` context.
@@ -1375,13 +1402,18 @@ fn mtp_context<'m>(
     target: &LlamaContext<'_>,
     n_max: u32,
 ) -> Result<LlamaContext<'m>, String> {
+    let (kind, n_outputs) = if is_dflash(head) {
+        (LlamaContextType::Default, dflash_outputs(head))
+    } else {
+        (LlamaContextType::Mtp, n_max + 1)
+    };
     let params = super::build_ctx_params(config, ctx_size)
-        .with_context_type(LlamaContextType::Mtp)
+        .with_context_type(kind)
         .with_moe_cache_size(0)
         .with_moe_prefetch_slots(0)
         .with_n_rs_seq(0)
         .with_n_seq_max(1)
-        .with_n_outputs_max(n_max + 1);
+        .with_n_outputs_max(n_outputs);
     head.new_context_with_ctx_other(backend, params, target)
         .map_err(|e| format!("could not create the MTP draft context: {e}"))
 }
@@ -1416,12 +1448,25 @@ fn start_mtp<'m>(
     // it is dropped first, and the target context outlives the state.
     let drafter = unsafe { MtpDrafter::new(target, &draft_ctx, draft) }
         .map_err(|e| format!("llama.cpp could not start its MTP drafter: {e}"))?;
+    let by_sure = crate::settings::var("EULLM_DRAFT_BY_SURE").and_then(|lengths| {
+        let by_sure = DraftSure::parse(&lengths, n_max as usize).filter(|_| is_dflash(head));
+        match &by_sure {
+            Some(_) => tracing::info!("MTP: {lengths} drafts a step, by how sure the draft is"),
+            None => tracing::warn!(
+                "EULLM_DRAFT_BY_SURE={lengths} is ignored: it takes two or more lengths up to \
+                 {n_max}, as in 2,5, and a DFlash2 draft model"
+            ),
+        }
+        by_sure
+    });
     Ok(MtpState {
         drafter,
         draft_ctx,
         batch: LlamaBatch::new(n_max as usize + 1, 1),
         n_max: n_max as usize,
-        pace: config.mtp_auto.then(|| DraftPace::new(n_max)),
+        pace: (config.mtp_auto && by_sure.is_none()).then(|| DraftPace::new(n_max)),
+        by_sure,
+        counts: crate::settings::var("EULLM_MOE_CACHE_COUNTS").is_some_and(|v| v != "0"),
     })
 }
 
@@ -1648,6 +1693,7 @@ fn admit_media(
         raw_generated_pieces: Vec::new(),
         mtp_drafted: 0,
         mtp_accepted: 0,
+        moe_cache: None,
         prompt_time: start.elapsed(),
         media: true,
     };
@@ -1959,6 +2005,7 @@ fn mtp_step(
             }
         }
     };
+    let drafted_in = started.elapsed();
     // A non-empty draft must be settled with `accept` before the next one.
     let pending = !drafts.is_empty();
     // Drafts past the context or past `max_tokens` could never be kept.
@@ -1967,6 +2014,12 @@ fn mtp_step(
         .max_tokens
         .saturating_sub(seq.tokens_generated.saturating_add(1)) as usize;
     drafts.truncate(room_ctx.min(room_tokens));
+    let sure = mtp.drafter.sure();
+    if let Some(by_sure) = &mtp.by_sure
+        && sure.len() >= drafts.len()
+    {
+        drafts.truncate(by_sure.choose(&sure[..drafts.len()]));
+    }
     #[cfg(test)]
     if FORCE_WRONG_DRAFTS.load(std::sync::atomic::Ordering::Relaxed) {
         // The vocabulary's last token, a reserved one no answer picks.
@@ -1993,6 +2046,10 @@ fn mtp_step(
             return Emitted::Finished;
         }
     }
+    // The choice of the draft length sets the experts copied apart too.
+    let counted = (mtp.counts || mtp.pace.is_some())
+        .then(|| ctx.moe_cache_counts())
+        .flatten();
     if let Err(e) = ctx.decode(&mut mtp.batch) {
         tracing::error!("Batch decode failed: {e}");
         let _ = seq
@@ -2001,6 +2058,7 @@ fn mtp_step(
         finish_wiped(ctx, seq.seq_id, idle_slots);
         return Emitted::Finished;
     }
+    let sent_in = started.elapsed();
     if head_reads && let Err(e) = mtp.drafter.process(&mtp.batch) {
         tracing::warn!(
             "Seq {}: the MTP head could not read the step ({e})",
@@ -2038,6 +2096,18 @@ fn mtp_step(
         }
     }
     let kept = drafts_kept(&drafts, &picks).min(picks.len() - 1);
+    let checked_in = started.elapsed();
+    let mut read = (0, 0, 0);
+    if let Some(before) = counted
+        && let Some(after) = ctx.moe_cache_counts()
+    {
+        if mtp.counts {
+            seq.moe_cache
+                .get_or_insert_default()
+                .add_step(before, after);
+        }
+        read = (after.0 - before.0, after.1 - before.1, after.2 - before.2);
+    }
     seq.mtp_drafted += drafts.len() as u32;
     seq.mtp_accepted += kept as u32;
 
@@ -2076,10 +2146,44 @@ fn mtp_step(
         );
     }
 
+    // Every step, for `bench/draft_compare.py --steps`: drafts asked for,
+    // checked and kept; microseconds until the drafts were there, the check
+    // was sent, its picks were read, and the step was over; experts found in
+    // the cache and copied to it, bytes copied, and how sure the draft model
+    // was of each draft, where it says.
+    tracing::trace!(
+        target: "eullm_engine::draft_steps",
+        "step,{asked},{},{kept},{},{},{},{},{},{},{},{}",
+        drafts.len(),
+        drafted_in.as_micros(),
+        sent_in.as_micros(),
+        checked_in.as_micros(),
+        started.elapsed().as_micros(),
+        read.0,
+        read.1,
+        read.2,
+        sure.iter()
+            .map(|sure| format!("{sure:.3}"))
+            .collect::<Vec<_>>()
+            .join("/"),
+    );
+
+    if !seq.media
+        && let Some(by_sure) = mtp.by_sure.as_mut()
+    {
+        by_sure.record(&sure, drafts.len(), kept);
+    }
+
     // Timed before the text goes out: that costs the same whatever the drafts.
     if !seq.media
         && let Some(pace) = mtp.pace.as_mut()
-        && pace.record(asked, drafts.len(), kept, started.elapsed().as_secs_f64())
+        && pace.record(
+            asked,
+            drafts.len(),
+            kept,
+            started.elapsed().as_secs_f64(),
+            read.2 as f64,
+        )
     {
         let speed = |n: usize| pace.rate(n).unwrap_or(0.0);
         tracing::info!(
@@ -2118,6 +2222,7 @@ fn mtp_step(
                 );
             }
             if let Some(pace) = &mtp.pace {
+                tracing::info!("MTP auto: {}", pace.summary());
                 tracing::debug!("MTP: {pace:?}");
             }
             return Emitted::Finished;
@@ -2276,6 +2381,7 @@ fn run_scheduler_loop(
     };
     // A head in a file of its own that failed to load leaves nothing to draft with.
     let mtp_layers = match (config.mtp_model.is_some(), draft_model.as_ref()) {
+        (true, Some(m)) if is_dflash(m) => 1,
         (true, Some(m)) => m.n_layer_nextn(),
         (true, None) => 0,
         (false, _) => model.n_layer_nextn(),
@@ -2934,6 +3040,7 @@ fn run_scheduler_loop(
                         raw_generated_pieces: Vec::new(),
                         mtp_drafted: 0,
                         mtp_accepted: 0,
+                        moe_cache: None,
                         prompt_time: std::time::Duration::ZERO,
                         media: false,
                     };
@@ -4195,6 +4302,7 @@ fn send_done(seq: &ActiveSequence, stop_reason: StopReason) {
             eval_time: elapsed.saturating_sub(seq.prompt_time),
             draft_n: seq.mtp_drafted,
             draft_n_accepted: seq.mtp_accepted,
+            moe_cache: seq.moe_cache,
         },
     });
 }

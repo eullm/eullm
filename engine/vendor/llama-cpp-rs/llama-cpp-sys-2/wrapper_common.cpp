@@ -17,6 +17,7 @@
 #include "llama.cpp/common/log.h"
 #include "llama.cpp/common/speculative.h"
 #include "llama.cpp/include/llama.h"
+#include "llama.cpp/src/llama-ext.h"
 #include "wrapper_utils.h"
 
 // EuLLM: the output parser of a rendered chat prompt (llama_rs_chat_parser in
@@ -415,6 +416,14 @@ extern "C" void llama_rs_memory_breakdown_print(const struct llama_context * ctx
     common_log_set_verbosity_thold(prev_thold);
 }
 
+extern "C" bool llama_rs_moe_cache_counts(
+    struct llama_context * ctx,
+    uint64_t * hits,
+    uint64_t * misses,
+    uint64_t * bytes) {
+    return llama_get_moe_cache_counts(ctx, hits, misses, bytes);
+}
+
 struct llama_rs_mtp_speculative {
     common_params_speculative params;
     common_speculative * spec = nullptr;
@@ -423,6 +432,7 @@ struct llama_rs_mtp_speculative {
     common_batch batch_in;
     std::vector<llama_token> prompt;
     std::vector<llama_token> draft;
+    std::vector<float> sure; // EuLLM: how sure the drafter is of each token of draft
     size_t last_draft_len = 0;
     bool draft_pending = false;
 };
@@ -466,7 +476,14 @@ extern "C" struct llama_rs_mtp_speculative * llama_rs_mtp_speculative_init(
 
     try {
         auto wrapper = std::make_unique<llama_rs_mtp_speculative>();
-        wrapper->params.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
+        // EuLLM: a DFlash draft model goes through the same calls. draft-dflash runs DFlash2,
+        // DSpark and LiliCorr too, each with the driver of its head.
+        char arch[32] = {};
+        const bool dflash = llama_model_meta_val_str(
+            llama_get_model(ctx_dft), "general.architecture", arch, sizeof(arch)) >= 0 &&
+            std::strcmp(arch, "dflash") == 0;
+        wrapper->params.types = {
+            dflash ? COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH : COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
         wrapper->params.draft.ctx_tgt = ctx_tgt;
         wrapper->params.draft.ctx_dft = ctx_dft;
         wrapper->params.draft.n_max = n_max;
@@ -559,6 +576,7 @@ extern "C" llama_rs_status llama_rs_mtp_speculative_draft(
         }
         llama_rs_assign_tokens(spec->prompt, prompt_tokens, prompt_tokens_count);
         spec->draft.clear();
+        spec->sure.clear();
         spec->last_draft_len = 0;
 
         auto & params = common_speculative_get_draft_params(spec->spec, LLAMA_RS_MTP_SEQ_ID);
@@ -571,6 +589,7 @@ extern "C" llama_rs_status llama_rs_mtp_speculative_draft(
             &spec->prompt,
             &spec->draft,
         };
+        params.result_p = &spec->sure;
 
         common_speculative_draft(spec->spec);
 
@@ -590,6 +609,18 @@ extern "C" llama_rs_status llama_rs_mtp_speculative_draft(
     } catch (...) {
         return LLAMA_RS_STATUS_EXCEPTION;
     }
+}
+
+extern "C" size_t llama_rs_mtp_speculative_sure(
+    const struct llama_rs_mtp_speculative * spec,
+    float * out,
+    size_t out_capacity) {
+    if (!spec || !out) {
+        return 0;
+    }
+    const size_t n = std::min({ spec->sure.size(), spec->draft.size(), out_capacity });
+    std::copy_n(spec->sure.begin(), n, out);
+    return n;
 }
 
 extern "C" llama_rs_status llama_rs_mtp_speculative_accept(
