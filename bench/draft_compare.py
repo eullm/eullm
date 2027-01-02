@@ -303,6 +303,11 @@ def main():
     parser.add_argument("--runs", type=int, default=5, help="of every question, per entry")
     parser.add_argument("--tokens", type=int, default=800, help="at most, per answer")
     parser.add_argument("--steps", action="store_true", help="write every step to steps.csv")
+    parser.add_argument(
+        "--learned",
+        action="store_true",
+        help="each entry starts from what its last run taught (eullm tuning), kept in --out",
+    )
     parser.add_argument("--shuffle", type=int, help="another order of the questions")
     parser.add_argument("--port", type=int, default=11511)
     parser.add_argument("--out", type=Path, default=Path.home() / "work" / "draft-compare")
@@ -326,7 +331,10 @@ def main():
     try:
         for entry in a.entries:
             flags, extra = setup(entry, a.draft)
-            log = a.out / f"serve-{entry.replace(':', '-')}.log"
+            name = entry.replace(":", "-")
+            # Else an entry would start from what the one before it taught.
+            extra["EULLM_PROFILE_DIR"] = str(a.out / f"learned-{name}") if a.learned else "off"
+            log = a.out / f"serve-{name}.log"
             command = [a.binary, "serve", "--default-model", a.model, "--port", str(a.port)]
             with open(log, "w", encoding="utf-8") as out:
                 server = subprocess.Popen(

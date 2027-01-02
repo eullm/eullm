@@ -13,7 +13,7 @@
 //! This gives near-linear throughput scaling with concurrent requests (up to
 //! `max_batch_size`) while keeping latency stable.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU32;
 use std::pin::pin;
 use std::sync::Arc;
@@ -31,6 +31,7 @@ use llama_cpp_2::token::LlamaToken;
 use tokio::sync::mpsc;
 
 use super::costs::Start;
+use super::profile::{self, Machine, Mean, Origin, Profiles, Weights};
 use super::draft_pace::DraftPace;
 use super::draft_sure::{AUTO_LENGTHS, DraftSure, GRAPHS};
 use super::output::{PieceOutcome, process_piece};
@@ -1335,6 +1336,9 @@ fn mtp_drafts(asked: u32, max_batch_size: usize, n_layer_nextn: u32) -> (u32, Op
     (asked, None)
 }
 
+/// How the reason of a strategy starts where choosing by sureness gave way.
+const GAVE_UP: &str = "choosing by sureness does not pay here; ";
+
 /// The MTP drafter, the draft context it runs on, and the batch a step
 /// checks its drafts with.
 struct MtpState<'m> {
@@ -1359,9 +1363,93 @@ struct MtpState<'m> {
     /// Count what each step reads from the expert cache: a diagnostic, asked
     /// for with `EULLM_MOE_CACHE_COUNTS=1`.
     counts: bool,
+    /// What both start from and leave for the next start of the engine.
+    profiles: Profiles,
 }
 
 impl MtpState<'_> {
+    /// An answer ended: what was learned goes to the profiles, and to their
+    /// files unless they were just written.
+    fn learned(&mut self) {
+        self.profiles.execution.answers += 1;
+        if self.profiles.due() {
+            self.keep();
+        }
+    }
+
+    /// Writes the profiles.
+    fn keep(&mut self) {
+        if !self.profiles.kept() || self.profiles.execution.answers == 0 {
+            return;
+        }
+        let mut chosen = self.strategy();
+        if let Some((with, without)) = self.profiles.execution.speeds() {
+            chosen.1 +=
+                &format!("; {with:.1} tokens/s with drafts, {without:.1} without, steps alone");
+        }
+        let Profiles {
+            hardware,
+            model,
+            execution,
+            ..
+        } = &mut self.profiles;
+        // The speed of the copies shows where experts are copied at all.
+        let copies = |copied: bool, bandwidth: f64| copied.then_some(bandwidth);
+        if let Some(pace) = self.pace.as_ref().filter(|pace| pace.timed()) {
+            let (kept, times) = pace.learned();
+            model.kept = kept.to_vec();
+            execution.pace = Some(times);
+            hardware.copy_bandwidth =
+                copies(pace.copies_seen(), pace.bandwidth()).or(hardware.copy_bandwidth);
+        }
+        if let Some(by_sure) = &self.by_sure {
+            let (sure, times) = by_sure.learned();
+            model.sure = sure.to_vec();
+            for (band, times) in execution.bands.iter_mut().zip(times) {
+                band.times = times.to_vec();
+            }
+            hardware.copy_bandwidth =
+                copies(by_sure.copies_seen(), by_sure.bandwidth()).or(hardware.copy_bandwidth);
+        }
+        (execution.strategy, execution.reason) = chosen;
+        self.profiles.save();
+    }
+
+    /// What is chosen now, and why: for `eullm tuning`.
+    fn strategy(&self) -> (String, String) {
+        match (&self.by_sure, &self.pace) {
+            (Some(by_sure), _) if by_sure.in_use() => {
+                let mut why = by_sure.summary();
+                if let Some(times) = by_sure.moved() {
+                    why += &format!(
+                        "; the machine is slower or faster than usual: a step takes {times:.2} \
+                         times as long"
+                    );
+                }
+                (
+                    format!(
+                        "{} drafts a step, by how sure the draft model is of them",
+                        by_sure.lengths()
+                    ),
+                    why,
+                )
+            }
+            (by_sure, Some(pace)) => {
+                let what = match pace.drafts() {
+                    0 => "no drafts".to_string(),
+                    _ => "one number of drafts, the fastest measured while writing".to_string(),
+                };
+                // By sureness it did not pay, or could not be.
+                let gave_up = if by_sure.is_some() { GAVE_UP } else { "" };
+                (what, format!("{gave_up}{}", pace.summary()))
+            }
+            _ => (
+                format!("{} drafts a step", self.n_max),
+                "asked for by hand".to_string(),
+            ),
+        }
+    }
+
     /// How many drafts the next step of `seq` asks for, and whether the head
     /// reads the step. It drafts nothing after an image: `admit_media` read
     /// the prompt, and the head did not.
@@ -1467,6 +1555,92 @@ fn by_sure(
     by_sure
 }
 
+/// What tells a model from another, from its metadata.
+fn weights(model: &LlamaModel) -> Weights {
+    let text = |key: &str| model.meta_val_str(key).unwrap_or_default();
+    Weights {
+        name: text("general.name"),
+        architecture: text("general.architecture"),
+        file_type: text("general.file_type"),
+        bytes: model.size(),
+        parameters: model.n_params(),
+        layers: model.n_layer(),
+    }
+}
+
+/// The profiles of this model, loaded this way on this machine.
+fn profiles(
+    model: &LlamaModel,
+    draft: Option<&LlamaModel>,
+    config: &InferenceConfig,
+    n_max: u32,
+) -> Profiles {
+    let dir = profile::dir();
+    if dir.is_none() {
+        return Profiles::open(
+            None,
+            Machine::default(),
+            Weights::default(),
+            None,
+            BTreeMap::new(),
+        );
+    }
+    let now = crate::monitor::system::machine();
+    let machine = Machine {
+        driver: crate::monitor::system::gpu_driver(&now.devices),
+        devices: now
+            .devices
+            .iter()
+            .filter(|d| d.kind != "cpu")
+            .map(|d| profile::Device {
+                name: d.name.clone(),
+                description: d.description.clone(),
+                memory_mib: d.memory_total.unwrap_or(0) >> 20,
+            })
+            .collect(),
+        cpu: now.cpu.unwrap_or_default(),
+        cores: now.cores,
+        ram_gib: now.ram_total >> 30,
+        system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+    };
+    let settings = [
+        ("build", env!("EULLM_GIT_HASH").to_string()),
+        ("most drafts", n_max.to_string()),
+        ("GPU layers", config.gpu_layers.to_string()),
+        ("first GPU only", config.first_gpu_only.to_string()),
+        (
+            "GPU split",
+            if config.gpu_split == Default::default() {
+                "automatic".into()
+            } else {
+                format!("{:?} {:?}", config.gpu_split.mode, config.gpu_split.tensor_split)
+            },
+        ),
+        ("expert layers in RAM", if config.cpu_moe { "all".into() } else { config.n_cpu_moe.to_string() }),
+        ("expert cache GiB", (config.moe_cache_bytes >> 30).to_string()),
+        ("KV", format!("{:?}/{:?}", config.cache_type_k, config.cache_type_v)),
+        ("micro-batch", config.n_ubatch.to_string()),
+        ("flash attention", config.flash_attn.to_string()),
+        ("threads", config.threads.to_string()),
+    ]
+    .map(|(name, value)| (name.to_string(), value));
+    let mut profiles = Profiles::open(
+        dir,
+        machine,
+        weights(model),
+        draft.map(weights),
+        settings.into_iter().collect(),
+    );
+    if profiles.hardware.ram_bandwidth.is_none() {
+        profiles.hardware.ram_bandwidth = profile::ram_bandwidth(config.threads as usize);
+    }
+    profiles.execution.free_vram_mib = (config.gpu_layers != 0)
+        .then(crate::fit::vram_bytes)
+        .flatten()
+        .map(|(free, _)| free >> 20);
+    profiles
+}
+
 /// The draft context and drafter for `--mtp n_max`, set up as llama-server
 /// sets up `--spec-type draft-mtp`: a context of type MTP on the same model,
 /// bound to the target context (`ctx_other`), sized like it, with no
@@ -1498,14 +1672,40 @@ fn start_mtp<'m>(
     let drafter = unsafe { MtpDrafter::new(target, &draft_ctx, draft) }
         .map_err(|e| format!("llama.cpp could not start its MTP drafter: {e}"))?;
     let family = crate::fit::backend_family(config.gpu_layers, config.first_gpu_only);
-    let start = family.start();
-    if config.mtp_auto {
-        tracing::info!(
-            "MTP auto: steps are expected to take what they do on {family:?}{} until timed here",
-            if start.cautious { ", which was never measured: carefully," } else { "" }
-        );
+    let mut start = family.start();
+    let profiles = profiles(model, draft_model, config, n_max);
+    if let Some(bandwidth) = profiles.hardware.copy_bandwidth {
+        start.copy_secs = 1.0 / bandwidth;
     }
-    let by_sure = by_sure(head, config, n_max, &start);
+    if config.mtp_auto {
+        match profiles.from {
+            Origin::Same => tracing::info!(
+                "MTP auto: starting from what {} answers taught on this machine (`eullm tuning`)",
+                profiles.execution.answers
+            ),
+            Origin::Near => tracing::info!(
+                "MTP auto: starting from this model loaded another way on this machine, until \
+                 timed here"
+            ),
+            Origin::Family => tracing::info!(
+                "MTP auto: steps are expected to take what they do on {family:?}{} until timed \
+                 here",
+                if start.cautious { ", which was never measured: carefully," } else { "" }
+            ),
+        }
+    }
+    let mut by_sure = by_sure(head, config, n_max, &start);
+    let mut pace = config.mtp_auto.then(|| DraftPace::new(n_max, &start));
+    let same = profiles.from == Origin::Same;
+    if let Some(by_sure) = by_sure.as_mut() {
+        let times: Vec<Vec<Mean>> =
+            profiles.execution.bands.iter().map(|band| band.times.clone()).collect();
+        let gave_up = same && profiles.execution.reason.starts_with(GAVE_UP);
+        by_sure.remember(&profiles.model.sure, &times, same, gave_up);
+    }
+    if let Some(pace) = pace.as_mut() {
+        pace.remember(&profiles.model.kept, profiles.execution.pace.as_ref(), same);
+    }
     if by_sure.is_some() {
         draft_ctx.set_keep_graphs(GRAPHS);
     }
@@ -1514,8 +1714,9 @@ fn start_mtp<'m>(
         draft_ctx,
         batch: LlamaBatch::new(n_max as usize + 1, 1),
         n_max: n_max as usize,
-        pace: config.mtp_auto.then(|| DraftPace::new(n_max, &start)),
+        pace,
         by_sure,
+        profiles,
         counts: crate::settings::var("EULLM_MOE_CACHE_COUNTS").is_some_and(|v| v != "0"),
     })
 }
@@ -2067,6 +2268,7 @@ fn mtp_step(
     let sure = mtp.drafter.sure();
     let chosen_by_sure = mtp.chosen_by_sure();
     if chosen_by_sure && let Some(by_sure) = mtp.by_sure.as_mut() {
+        by_sure.at_context(pos0 as u32);
         if let Some(sure) = sure.get(..drafts.len()) {
             drafts.truncate(by_sure.choose(sure));
         } else {
@@ -2226,6 +2428,15 @@ fn mtp_step(
     );
 
     let has_pace = mtp.pace.is_some();
+    if !seq.media && mtp.profiles.kept() {
+        mtp.profiles.step(
+            pos0 as u32,
+            drafts.len(),
+            kept + 1,
+            started.elapsed().as_secs_f64(),
+            drafted_in.as_secs_f64(),
+        );
+    }
     if !seq.media
         && chosen_by_sure
         && let Some(by_sure) = mtp.by_sure.as_mut()
@@ -2306,6 +2517,7 @@ fn mtp_step(
                 tracing::info!("MTP auto: {}", pace.summary());
                 tracing::debug!("MTP: {pace:?}");
             }
+            mtp.learned();
             return Emitted::Finished;
         }
     }
@@ -2973,6 +3185,9 @@ fn run_scheduler_loop(
                 let _ = queued
                     .tx
                     .try_send(StreamEvent::Error(MODEL_UNLOADED.into()));
+            }
+            if let Some(mtp) = mtp_state.as_mut() {
+                mtp.keep();
             }
             return Ok(());
         }

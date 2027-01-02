@@ -1,7 +1,7 @@
 # Calibration: the engine learns the machine it runs on
 
-Status: approved 2 January 2027. Phases A and B written, to be measured on the
-RTX 5070 Ti; C next.
+Status: approved 2 January 2027. Phases A, B and C written, to be measured
+on the RTX 5070 Ti; D next.
 
 The goal: install EuLLM, download a model, and get the best configuration
 found for that hardware, without knowing a single technical parameter. Flags
@@ -59,6 +59,14 @@ ignored.
 **Fallback, in order:** the profile; a near one; the family's starting values;
 the cautious mode; the choice measured while writing, as today; no drafts.
 
+**As written in phase C.** The RAM is timed once per machine, about a tenth of a
+second. The speed of the copies to the GPU comes from the steps that waited for
+them. The times by band of the context are those of the choice by sureness; the
+choice of one number of drafts keeps a single table, and its probes follow the
+context. Drafts run with one answer at a time, so concurrency has no times of
+its own yet. Free VRAM is recorded at load and not acted on. Transfers between
+cards wait for phase G.
+
 ## Where each backend stands
 
 "Measured" means a speed recorded on real hardware; "code" that it is there
@@ -76,7 +84,7 @@ does not use it.
 | Commands captured and replayed | measured | off: VRAM grew 1.3-2.5 GiB an hour, no gain | code | not needed | missing |
 | Expert cache | measured | measured (MI250X) | off | not needed | not needed |
 | Cards given layers by speed | measured, with Vulkan | measured | measured | not needed | not needed |
-| Costs kept on disk | missing | missing | missing | missing | missing |
+| Costs kept on disk | code | code | code | code (run on x86) | code |
 
 On a CPU drafts can lose: on the CIX P1, Qwen3.6-35B-A3B wrote 10.15 tokens/s
 without and 6.32 with n-gram drafts. The calibration must be able to answer

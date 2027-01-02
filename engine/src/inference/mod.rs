@@ -10,6 +10,7 @@
 
 pub(crate) mod costs;
 pub mod decision;
+pub(crate) mod profile;
 pub mod draft_pace;
 mod draft_sure;
 pub mod embedding;

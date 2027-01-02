@@ -45,6 +45,7 @@
 //! from one to all of them.
 
 use super::costs::{self, CopyCost, Start};
+use super::profile::{Mean, Pace};
 
 /// The most drafts `--mtp auto` asks an MTP head for, which makes one pass
 /// per draft. On the GPUs measured a third draft pays on some models and
@@ -77,6 +78,11 @@ const DOUBT_MORE: f64 = 0.1;
 const DOUBT_EACH: f64 = 0.06;
 /// How many times more where no machine of the kind was measured.
 const DOUBT_CAUTIOUS: f64 = 1.5;
+/// Of the doubt there is before any measure, how much is added to that of
+/// times measured at another start of the engine, and of those of the model
+/// loaded another way.
+const AGAIN: f64 = 0.05;
+const ANOTHER_WAY: f64 = 0.5;
 /// What a length's time may drift from one probe to the next.
 const DRIFT: f64 = 0.02;
 /// The least a probe may be wrong by, and how many times more than its steps
@@ -214,6 +220,59 @@ impl DraftPace {
         }
     }
 
+    /// Starts from what was learned before: the drafts kept, and the times,
+    /// `same` if they are of this model loaded this way on this machine. What
+    /// was measured then is a little less sure now, and much less for another
+    /// way of loading it.
+    pub fn remember(&mut self, kept: &[Mean], times: Option<&Pace>, same: bool) {
+        if kept.len() == self.kept.len() {
+            for (now, &(kept, tried)) in self.kept.iter_mut().zip(kept) {
+                *now = (kept * KEPT_AT_PROMPT, tried * KEPT_AT_PROMPT);
+            }
+        }
+        let Some(times) = times.filter(|t| t.cost.len() == self.cost.len()) else {
+            return;
+        };
+        let less_sure = if same { AGAIN } else { ANOTHER_WAY };
+        for (n, row) in self.doubt.iter_mut().enumerate() {
+            for (m, doubt) in row.iter_mut().enumerate() {
+                *doubt = times.doubt[n][m] + less_sure * *doubt;
+            }
+        }
+        self.cost.clone_from(&times.cost);
+        // None at all is for the first steps to find again.
+        self.now = times.now.max(1);
+        if same {
+            self.change_secs = times.change_secs.max(0.0);
+        }
+    }
+
+    /// What to keep of it.
+    pub fn learned(&self) -> (&[Mean], Pace) {
+        let times = Pace {
+            cost: self.cost.clone(),
+            doubt: self.doubt.clone(),
+            change_secs: self.change_secs,
+            now: self.now,
+        };
+        (&self.kept, times)
+    }
+
+    /// Whether that was measured here.
+    pub fn copies_seen(&self) -> bool {
+        self.copies.measured()
+    }
+
+    /// Bytes a second the copies from RAM go at.
+    pub fn bandwidth(&self) -> f64 {
+        1.0 / self.copies.secs().max(1e-15)
+    }
+
+    /// Whether any step was timed.
+    pub fn timed(&self) -> bool {
+        self.work.is_some()
+    }
+
     /// Drafts to ask for at the next step.
     pub fn drafts(&self) -> usize {
         match (self.resting, self.phase) {
@@ -240,7 +299,7 @@ impl DraftPace {
             *tried *= KEPT_AT_PROMPT;
         }
         // The graph is another after a prompt in any case: a change is free.
-        if self.phase == Phase::Steady && self.resting.is_none() {
+        if self.phase == Phase::Steady && self.resting.is_none() && self.timed() {
             let rate = |n: usize| self.rate(n).unwrap_or(0.0);
             let best = (0..self.cost.len())
                 .filter(|&n| self.known(n))
@@ -856,6 +915,35 @@ mod tests {
         assert_eq!(before, 2);
         pace.record(2, 2, 1, 4.0, 0.0);
         assert_eq!(pace.drafts(), before);
+    }
+
+    /// What one start of the engine measured is where the next one starts;
+    /// loaded another way, the same number of drafts with more doubt.
+    #[test]
+    fn the_next_start_goes_on_from_here() {
+        let mut world = World::new(
+            [9.0e-3, 9.1e-3, 9.2e-3, 9.3e-3, 13.3e-3, 17.3e-3],
+            [0.9, 0.9, 0.9, 0.9, 0.9],
+        );
+        let mut first = new_pace(3);
+        world.write(&mut first, 2000, STEADY);
+        let (kept, times) = first.learned();
+        assert_eq!(times.now, 3);
+        let mut again = new_pace(3);
+        again.remember(kept, Some(&times), true);
+        assert_eq!(again.drafts(), 3);
+        again.at_prompt();
+        assert_eq!(again.drafts(), 3, "nothing timed yet: no other is faster");
+        let mut near = new_pace(3);
+        near.remember(kept, Some(&times), false);
+        assert!(near.unsure(0) > again.unsure(0));
+        assert!(new_pace(3).unsure(0) > near.unsure(0));
+        let used = world.write(&mut again, 300, STEADY);
+        assert!(used[3] > 240, "{used:?}");
+        // Of a head that drafts more, nothing fits.
+        let mut other = new_pace(1);
+        other.remember(kept, Some(&times), true);
+        assert_eq!(other.drafts(), 1);
     }
 
     /// With one draft at most there is nothing past it to visit.

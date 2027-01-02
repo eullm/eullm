@@ -359,6 +359,25 @@ fn devices() -> Vec<Device> {
     out
 }
 
+/// The GPUs' driver: NVIDIA's version, and where a GPU of another make may be
+/// used the system's, whose kernel and libraries hold it.
+pub fn gpu_driver(devices: &[Device]) -> String {
+    let mut parts = Vec::new();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if devices.iter().any(|d| d.description.contains("NVIDIA"))
+        && let Some(version) = nvidia::open().and_then(|nvml| nvml.sys_driver_version().ok())
+    {
+        parts.push(format!("NVIDIA {version}"));
+    }
+    if devices
+        .iter()
+        .any(|d| d.kind != "cpu" && !d.description.contains("NVIDIA"))
+    {
+        parts.extend(sysinfo::System::kernel_version().map(|v| format!("of the system {v}")));
+    }
+    parts.join(", ")
+}
+
 /// Any GPU llama.cpp knows, with its VRAM: what Metal, Vulkan and the others
 /// say, where no vendor tool is read.
 fn ggml_devices() -> Vec<Gpu> {

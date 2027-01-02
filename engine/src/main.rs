@@ -183,6 +183,9 @@ file in the folder eullm starts from (the startup log says which was used):
   EULLM_METRICS_DIR              where the Monitor's history goes, a file a
                                  day; off keeps it in memory [~/.eullm/metrics]
   EULLM_METRICS_RETENTION_DAYS   days of history kept, 1 to 366 [30]
+  EULLM_PROFILE_DIR              where what was learned of this machine is kept
+                                 (eullm tuning); off learns it again at every
+                                 start [~/.eullm/profiles]
   EULLM_ADMIN_KEY                only whoever has it (X-Admin-Key) downloads,
                                  deletes and unloads models and administers
                                  the Monitor's history
@@ -1229,6 +1232,25 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+    /// Show what was learned of this machine, what was chosen and why
+    ///
+    /// While it writes with --mtp, eullm times its steps and chooses how to
+    /// draft; what it learns is kept between one start and the next, apart
+    /// for the hardware, the model and the way it is loaded. Technical data
+    /// only, in ~/.eullm/profiles (EULLM_PROFILE_DIR): times, counts, names of
+    /// devices and models. No prompts, no answers.
+    #[command(after_help = "Examples:
+  eullm tuning
+  eullm tuning --json     (the same, whole, for a program or a bug report)
+  eullm tuning --forget   (learn again from nothing)")]
+    Tuning {
+        /// Print the profiles as JSON
+        #[arg(long, conflicts_with = "forget")]
+        json: bool,
+        /// Delete the profiles: everything is learned again
+        #[arg(long)]
+        forget: bool,
+    },
     /// Train a model's weights on a text, on this machine's CPU or GPU
     ///
     /// llama.cpp's own trainer, so its limits: an F32 GGUF, flash attention
@@ -1785,6 +1807,12 @@ pub async fn main() {
             .await;
         }
         Commands::Unload { port, model } => cmd_unload(port, model.as_deref()).await,
+        Commands::Tuning { json, forget } => {
+            if let Err(e) = cmd_tuning(json, forget) {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+        }
         Commands::Update { check } => {
             if let Err(e) = update::run(check).await {
                 eprintln!("Error: {e}");
@@ -2460,6 +2488,33 @@ fn cmd_import(store: &ModelStore) {
     if let Some(first) = scan.models.first() {
         println!("\nNothing to import: they are listed and run as they are, e.g. eullm run {}", first.id);
     }
+}
+
+fn cmd_tuning(json: bool, forget: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use inference::profile;
+    let Some(dir) = profile::dir() else {
+        println!("Nothing is kept: {} is off.", profile::DIR_SETTING);
+        return Ok(());
+    };
+    if forget {
+        let gone = if dir.is_dir() { profile::forget(&dir)? } else { 0 };
+        println!("{gone} profiles deleted from {}.", dir.display());
+        return Ok(());
+    }
+    let kept = profile::kept(&dir);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&kept)?);
+    } else if kept.executions.is_empty() {
+        println!(
+            "Nothing learned yet: it takes an answer of a model that runs with --mtp.\n\
+             It will be kept in {}.",
+            dir.display()
+        );
+    } else {
+        print!("{}", profile::report(&kept));
+        println!("Kept in {}", dir.display());
+    }
+    Ok(())
 }
 
 fn cmd_list(store: &ModelStore) {

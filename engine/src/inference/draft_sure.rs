@@ -22,6 +22,7 @@
 //! drafts would write faster.
 
 use super::costs::{Start, StepTimes};
+use super::profile::{self, BANDS, Mean};
 
 /// Kinds of sureness told apart, closer together towards certainty.
 const KINDS: usize = 12;
@@ -70,6 +71,9 @@ const LOSS: f64 = 1.05;
 const LOST_IN_A_ROW: u32 = 3;
 /// Steps of drafts that pay before the answers that lost are forgotten.
 const PAYS: u32 = 200;
+/// Answers until steps without drafts are timed again, where an earlier start
+/// of the engine timed them.
+const PLAIN_KNOWN: u32 = 16;
 
 /// Whether the choice is in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +113,10 @@ pub struct DraftSure {
     in_use: Use,
     /// What a step with each number of drafts takes on this machine.
     costs: StepTimes,
+    /// The same, with the context filled as far as another band of it
+    /// ([`super::profile::BANDS`]), and the band of `costs`.
+    other_bands: Vec<Option<StepTimes>>,
+    band: usize,
     lately: Lately,
     lost: u32,
     /// Tokens the last step wrote.
@@ -148,6 +156,8 @@ impl DraftSure {
             time: SPEED_START.1,
             in_use: Use::Yes,
             costs: StepTimes::new(max, start.block, start),
+            other_bands: vec![None; BANDS.len() + 1],
+            band: 0,
             lately: Lately::default(),
             lost: 0,
             wrote: 1.0,
@@ -166,6 +176,106 @@ impl DraftSure {
     pub fn with_fallback(mut self, start: &Start) -> Self {
         self.until_plain = if start.cautious { 1 } else { PLAIN_FIRST };
         self
+    }
+
+    /// Starts from what was learned before: how far the draft could be
+    /// trusted, and the times in each band, `same` if they are of this model
+    /// loaded this way on this machine. `gave_up`: it did not pay then, and
+    /// one more answer where it does not is enough.
+    pub fn remember(&mut self, sure: &[Mean], times: &[Vec<Mean>], same: bool, gave_up: bool) {
+        if sure.len() == KINDS {
+            for (kind, &(kept, seen)) in self.kinds.iter_mut().zip(sure) {
+                if seen > 0.0 {
+                    // No less than what it starts with.
+                    let share = (TRUST / seen).max(0.5);
+                    *kind = (kept * share, seen * share);
+                }
+            }
+        }
+        for (band, times) in times.iter().enumerate().take(self.other_bands.len()) {
+            if times.iter().all(|t| t.1 < 1.0) {
+                continue;
+            }
+            let known = if same {
+                let mut known = self.costs.clone();
+                known.remember(times);
+                known
+            } else {
+                self.costs.like(times)
+            };
+            if band == self.band {
+                self.costs = known;
+            } else {
+                self.other_bands[band] = Some(known);
+            }
+        }
+        if gave_up {
+            self.lost = LOST_IN_A_ROW - 1;
+        }
+        // What steps without drafts take is known: no hurry to time them.
+        if same && self.until_plain > 0 && self.plain_timed() {
+            self.until_plain = PLAIN_KNOWN;
+            self.plain_wait = 2 * PLAIN_KNOWN;
+        }
+    }
+
+    fn plain_timed(&self) -> bool {
+        self.costs.seen(0).is_some_and(|(_, steps)| steps >= TIMED)
+    }
+
+    /// The context holds `used` tokens: the times are those of its band. One
+    /// never seen starts from the proportions of the one before.
+    pub fn at_context(&mut self, used: u32) {
+        let band = profile::band(used);
+        if band == self.band {
+            return;
+        }
+        let new = self.other_bands[band]
+            .take()
+            .unwrap_or_else(|| self.costs.like(self.costs.times()));
+        let old = std::mem::replace(&mut self.costs, new);
+        self.other_bands[self.band] = Some(old);
+        self.band = band;
+        self.times.fill(Times::default());
+        self.costs.apart();
+        if self.until_plain > 0 && !self.plain_timed() {
+            self.until_plain = 1;
+        }
+    }
+
+    /// What to keep of it: the trust in the draft, and the times by band.
+    pub fn learned(&self) -> (&[Mean], Vec<&[Mean]>) {
+        let of = |band: usize| {
+            if band == self.band {
+                return self.costs.times();
+            }
+            self.other_bands[band]
+                .as_ref()
+                .map_or(&[][..], StepTimes::times)
+        };
+        (&self.kinds, (0..self.other_bands.len()).map(of).collect())
+    }
+
+    /// Whether that was measured here.
+    pub fn copies_seen(&self) -> bool {
+        self.costs.copies_seen()
+    }
+
+    /// Bytes a second the copies from RAM go at.
+    pub fn bandwidth(&self) -> f64 {
+        self.costs.bandwidth()
+    }
+
+    /// The lengths it chooses from, in words.
+    pub fn lengths(&self) -> String {
+        let all: Vec<String> = self.lengths.iter().map(usize::to_string).collect();
+        all.join(" or ")
+    }
+
+    /// How many times longer a step takes than it used to, while the machine
+    /// goes at another speed.
+    pub fn moved(&self) -> Option<f64> {
+        self.costs.moved()
     }
 
     /// Whether this step is its to choose.
@@ -377,6 +487,52 @@ mod tests {
 
     fn pick(max: usize) -> DraftSure {
         DraftSure::parse("2,5", max, &Family::Cuda.start()).unwrap()
+    }
+
+    /// A draft no better than a coin, on a machine where a step with five
+    /// drafts takes as long as one with two: the next start knows both, and
+    /// another way of loading the model the proportion only.
+    #[test]
+    fn the_next_start_goes_on_from_here() {
+        let mut first = pick(5);
+        for _ in 0..3 {
+            for n in [0, 2, 5] {
+                for _ in 0..100 {
+                    first.record(&vec![0.9; n], n, n / 2);
+                    first.timed(n, if n == 0 { 0.008 } else { 0.010 }, 0.0);
+                }
+            }
+        }
+        let (sure, times) = first.learned();
+        let times: Vec<Vec<Mean>> = times.into_iter().map(<[Mean]>::to_vec).collect();
+        for same in [true, false] {
+            let mut next = pick(5);
+            next.remember(sure, &times, same, false);
+            let ratio = next.costs.relative(5) / next.costs.relative(2);
+            assert!((ratio - 1.0).abs() < 0.05, "{same}: {ratio}");
+            assert_eq!(next.costs.seen(5).is_some(), same);
+            let (kept, seen) = next.kinds[kind(0.9)];
+            let (kept_then, seen_then) = first.kinds[kind(0.9)];
+            assert!((kept / seen - kept_then / seen_then).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn each_band_of_the_context_has_its_times() {
+        let mut pick = pick(5);
+        let step = |pick: &mut DraftSure, n: usize, secs: f64| {
+            for _ in 0..100 {
+                pick.timed(n, secs, 0.0);
+            }
+        };
+        step(&mut pick, 2, 0.010);
+        pick.at_context(20_000);
+        assert_eq!(pick.costs.seen(2), None, "not measured there");
+        step(&mut pick, 2, 0.020);
+        pick.at_context(100);
+        assert!((pick.costs.seen(2).unwrap().0 - 10.0).abs() < 0.1);
+        pick.at_context(20_000);
+        assert!((pick.costs.seen(2).unwrap().0 - 20.0).abs() < 0.1);
     }
 
     #[test]
