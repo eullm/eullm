@@ -324,6 +324,26 @@ eullm unload --port 11500
 
 The same as `POST /api/unload` — see below.
 
+### `eullm tuning [--json] [--forget]`
+
+```bash
+eullm tuning            # what was learned of this machine, what was chosen and why
+eullm tuning --json     # the same, whole
+eullm tuning --forget   # delete it: everything is learned again
+```
+
+While a model writes with `--mtp`, the engine times its steps, and `--mtp auto` chooses from them how many drafts to ask for, or none. What it learns is kept between one start and the next in three profiles, so that each is used again for as long as it holds:
+
+| Profile | Holds | Another one when |
+|---|---|---|
+| hardware | speed of the RAM and of the copies to the GPU | a device, its driver, the CPU or the RAM changes |
+| model | how far its drafts can be trusted | the model or its draft model changes |
+| execution | time of a step for each number of drafts, by how full the context is; what was chosen, and why | either changes, or the options it is loaded with, or eullm itself |
+
+With no profile of its own, a model starts from the same model loaded another way on the same machine, in proportion only, and otherwise from what its kind of backend usually takes. What the steps take replaces either within an answer or two. While the machine goes slower than usual (a hot card, a game on it) the choice follows, and the profile keeps the usual speed.
+
+The files hold technical data only, and stay on this machine: times, bytes, counts, the names of devices and models. Never a prompt, an answer, a token or the path of a file. One that cannot be read is ignored. In the Docker images they are in `/data/metrics/profiles`.
+
 ### `eullm update [--check]`
 
 Install the latest stable release in place of the binary that runs the command.
@@ -386,6 +406,7 @@ has each one with an example; `eullm --help` lists them too.
 | `EULLM_ALLOWED_ORIGINS` | loopback pages | Web pages on other hosts allowed to call the API; `*` allows every origin |
 | `EULLM_AUDIT_DIR` | `~/.eullm/audit` | Where the audit trail is written. Set and not writable, the server does not start |
 | `EULLM_METRICS_DIR` | `~/.eullm/metrics` | Where the Monitor's history goes, one file a day; `off` keeps it in memory only. Not writable, the history stays in memory and the server starts: see [`GET /api/monitor/history`](#get-apimonitorhistory) |
+| `EULLM_PROFILE_DIR` | `~/.eullm/profiles` | Where what was learned of this machine is kept, for [`eullm tuning`](#eullm-tuning---json---forget) and the next start; `off` learns it again at every start |
 | `EULLM_METRICS_RETENTION_DAYS` | `30` | Days of history kept, 1 to 366. A retention set from the Monitor page (`PUT /api/monitor/storage`) wins over it |
 | `EULLM_ADMIN_KEY` | (none) | Makes the server **managed**: only whoever sends it as `X-Admin-Key` downloads, deletes and unloads models, sets a request's `keep_alive`, changes the Monitor's retention and deletes its history. See [A managed server](#a-managed-server-eullm_admin_key). At least 16 characters, or the server does not start; `EULLM_ADMIN_KEY_FILE` names a file holding it |
 | `EULLM_ALLOWED_MODELS` | any model in the folder | The only models a request may name, comma-separated; others are refused with 403 before anything loads, and the model lists show only these. An administrator may name any |
@@ -397,7 +418,7 @@ has each one with an example; `eullm --help` lists them too.
 | `EULLM_DECISION_POLICY` | (none) | A JSON file of rules for `/v1/systemone`: see [A server-side decision policy](#a-server-side-decision-policy-eullm_decision_policy) |
 | `EULLM_DECISION_TRACES` | (none) | A folder where `/v1/systemone` keeps its decisions as text: see [Decision traces](#decision-traces-eullm_decision_traces) |
 | `EULLM_DOWNLOAD_CONNECTIONS` | `8` | Parallel connections per download, 1 to 16; 1 downloads in a single stream |
-| `EULLM_DRAFT_BY_SURE` | off | Experimental, with a DFlash2 draft model (`--mtp-model`): two or more lengths such as `2,5`. Each step checks as many drafts as pays by how sure the draft is of them, instead of the number `--mtp` gives, which must be at least the longest. Meant to be used with `LLAMA_KEEP_GRAPHS=6`, which keeps the graph of each length ready: without it every change of length costs as much as a step |
+| `EULLM_DRAFT_BY_SURE` | with `--mtp auto`, `2,5` on an NVIDIA card and `0,2,5` on Vulkan | With a DFlash2 draft model (`--mtp-model`): each step checks one of these numbers of drafts, the one that pays by how sure the draft model is of them. Two or more lengths, up to the number `--mtp` gives (5 with `auto`), use it on any backend; `off` never does, and `--mtp auto` measures the number instead. The graph of each length is kept ready; `LLAMA_KEEP_GRAPHS=0` builds it again at every change, to compare |
 | `EULLM_IMAGE_MAX_TOKENS` | the projector's | Most tokens an image is read as: more reads finer detail, with more memory. Raise it in steps (512, then 1024): very high values can crash some projectors |
 | `EULLM_MOE_CACHE_COUNTS` | off | `1` adds to each answer written with `--mtp` a `moe_cache` object: its steps, the experts they read from the cache in VRAM (`hits`) and copied from RAM (`misses`), each once per layer and step, and the bytes copied. A diagnostic, used by `bench/draft_compare.py` |
 | `EULLM_IMAGE_MIN_TOKENS` | the projector's | Fewest tokens an image is read as |
@@ -1949,7 +1970,8 @@ curl http://localhost:11434/api/about
     "devices": [
       { "name": "CUDA0", "description": "NVIDIA GeForce RTX 5070 Ti", "kind": "gpu", "memory_total": 17094475776 },
       { "name": "CPU", "description": "AMD Ryzen 9 5950X 16-Core Processor", "kind": "cpu", "memory_total": null }
-    ]
+    ],
+    "driver": "NVIDIA 595.71"
   },
   "models_dir": "/home/me/.eullm/models", "models_dir_source": "default",
   "model_libraries": ["/home/me/.lmstudio/models"],
@@ -1967,7 +1989,8 @@ curl http://localhost:11434/api/about
   is the release file the binary was published as, `null` for a build from
   source.
 - `devices` lists what llama.cpp's backends offer, the CPU included, with the
-  memory of each GPU.
+  memory of each GPU. `driver` is NVIDIA's version and, with a GPU of another
+  make, the system's kernel, which holds its driver; `null` without a GPU.
 - `protections` says whether every request needs an API key (never the keys
   themselves) and which networks are admitted without one
   (`EULLM_ALLOWED_IPS`).

@@ -13,13 +13,14 @@ Entries for **0.6.36 and later** are written by hand. Everything below that is
 derived from the commit history and reads like it: useful for tracing when
 something changed, less so for understanding what it means.
 
-## Unreleased
+## 0.10.90 — 2027-01-02
 
 ### Added
 - **Export an answer as a document.** Under each answer in the chat, *Export* saves it as Word (`.docx`), LibreOffice (`.odt`), PDF or Markdown, word for word and at once. Asking the model for "the same in a Word file" has it write the text again, which takes as long as the answer did and changes words on the way.
 - **Models with an MTP head write faster by themselves.** `--mtp` is now `auto`: Qwen3.5, 3.6, 3.8 and Qwen4 draft with their head without being asked, on a GPU and with one request at a time, when the head fits beside the model without taking layers from it. How many tokens ahead is measured while the model writes, and where drafts do not pay it stops. Until now it took `--mtp 2`, which on an RTX 5070 Ti brought Qwen4-35B-A3B from about 130 to 156 tokens/s. `--mtp 0` turns it off; `--mtp N` always drafts N, as before.
 - **A head published in a file of its own is downloaded by itself**, once: by `eullm pull` with the model, and by `eullm run` when it is missing, also for a model file started from any folder. Only when it fits; the size is shown, and offline the model starts without it. `eullm serve` and the chat's menu use the heads already on the disk.
-- **Experimental: `--mtp-model` takes a DFlash2 draft model too**, which proposes up to 7 tokens in one pass where an MTP head makes one pass per token. Only when named; nothing is downloaded or chosen by itself. `--mtp auto` picks from none to 5 while the model writes.
+- **Experimental: `--mtp-model` takes a DFlash2 draft model too**, which proposes up to 7 tokens in one pass where an MTP head makes one pass per token. Only when named; nothing is downloaded or chosen by itself. On an NVIDIA card `--mtp auto` checks two or five of them at each step, by how sure the draft model is: 5.6% faster than three always with Qwen4-35B-A3B on an RTX 5070 Ti. On Vulkan, where drafts cost more, it can also choose none at each step: 14.4% faster than three always on a Radeon RX 6700 XT. Elsewhere it picks from none to 5, measured while the model writes.
+- **What `--mtp auto` learns of your machine is kept for the next start.** It times its steps while it writes, and until now it began again each time. The times, and how far the drafts can be trusted, are kept in `~/.eullm/profiles`, apart for the hardware, the model and the way it is loaded: technical data only, no prompts and no answers. `eullm tuning` shows what was learned, what was chosen and why, and `--forget` deletes it; `EULLM_PROFILE_DIR=off` keeps nothing.
 
 ### Changed
 - **A model that reads images drafts too**, in conversations of text alone. Until now a model loaded with its projector never did.

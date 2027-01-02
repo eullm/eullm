@@ -8,7 +8,9 @@
 //!   decoded in parallel on a single context. Good for API server / RAG
 //!   workloads with many parallel requests.
 
+pub(crate) mod costs;
 pub mod decision;
+pub(crate) mod profile;
 pub mod draft_pace;
 mod draft_sure;
 pub mod embedding;

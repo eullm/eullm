@@ -68,6 +68,9 @@ bool llama_rs_moe_cache_counts(
     uint64_t * misses,
     uint64_t * bytes);
 
+// EuLLM addition: llama_set_keep_graphs (patch 0023).
+void llama_rs_set_keep_graphs(struct llama_context * ctx, int32_t n);
+
 // EuLLM addition: the device memory a model and its context would take, as
 // llama.cpp would allocate it, measured without allocating or reading the
 // weights (common_fit_measure: no_alloc, load_mode NONE). mparams and

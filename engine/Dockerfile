@@ -73,6 +73,9 @@ ENV EULLM_MODELS_DIR=/models
 ENV EULLM_AUDIT_DIR=/data/audit
 # The Monitor's history, a file a day, kept 30 days unless set otherwise.
 ENV EULLM_METRICS_DIR=/data/metrics
+# What was learned of this machine (`eullm tuning`): beside the history, so
+# that the volumes already mounted keep it.
+ENV EULLM_PROFILE_DIR=/data/metrics/profiles
 
 # The API, and the chat UI (`serve --no-ui` turns it off).
 EXPOSE 11434 11435

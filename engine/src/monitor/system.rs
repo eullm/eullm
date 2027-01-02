@@ -270,6 +270,8 @@ pub struct Machine {
     pub started_ms: Option<u64>,
     /// Every device llama.cpp's backends offer, CPU included.
     pub devices: Vec<Device>,
+    /// The GPUs' driver, `None` without a GPU.
+    pub driver: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -282,6 +284,7 @@ pub struct Device {
 }
 
 pub fn machine() -> Machine {
+    let devices = devices();
     let mut system = sysinfo::System::new().ok();
     if let Some(s) = system.as_mut() {
         s.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
@@ -310,7 +313,8 @@ pub fn machine() -> Machine {
         physical_cores: sysinfo::System::physical_core_count().ok(),
         ram_total: system.as_ref().map_or(0, |s| s.total_memory()),
         started_ms,
-        devices: devices(),
+        driver: Some(gpu_driver(&devices)).filter(|driver| !driver.is_empty()),
+        devices,
     }
 }
 
@@ -357,6 +361,25 @@ fn devices() -> Vec<Device> {
         }
     }
     out
+}
+
+/// The GPUs' driver: NVIDIA's version, and where a GPU of another make may be
+/// used the system's, whose kernel and libraries hold it.
+fn gpu_driver(devices: &[Device]) -> String {
+    let mut parts = Vec::new();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if devices.iter().any(|d| d.description.contains("NVIDIA"))
+        && let Some(version) = nvidia::open().and_then(|nvml| nvml.sys_driver_version().ok())
+    {
+        parts.push(format!("NVIDIA {version}"));
+    }
+    if devices
+        .iter()
+        .any(|d| d.kind != "cpu" && !d.description.contains("NVIDIA"))
+    {
+        parts.extend(sysinfo::System::kernel_version().map(|v| format!("of the system {v}")));
+    }
+    parts.join(", ")
 }
 
 /// Any GPU llama.cpp knows, with its VRAM: what Metal, Vulkan and the others
