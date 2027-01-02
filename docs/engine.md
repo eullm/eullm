@@ -1970,7 +1970,8 @@ curl http://localhost:11434/api/about
     "devices": [
       { "name": "CUDA0", "description": "NVIDIA GeForce RTX 5070 Ti", "kind": "gpu", "memory_total": 17094475776 },
       { "name": "CPU", "description": "AMD Ryzen 9 5950X 16-Core Processor", "kind": "cpu", "memory_total": null }
-    ]
+    ],
+    "driver": "NVIDIA 595.71"
   },
   "models_dir": "/home/me/.eullm/models", "models_dir_source": "default",
   "model_libraries": ["/home/me/.lmstudio/models"],
@@ -1988,7 +1989,8 @@ curl http://localhost:11434/api/about
   is the release file the binary was published as, `null` for a build from
   source.
 - `devices` lists what llama.cpp's backends offer, the CPU included, with the
-  memory of each GPU.
+  memory of each GPU. `driver` is NVIDIA's version and, with a GPU of another
+  make, the system's kernel, which holds its driver; `null` without a GPU.
 - `protections` says whether every request needs an API key (never the keys
   themselves) and which networks are admitted without one
   (`EULLM_ALLOWED_IPS`).

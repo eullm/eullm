@@ -1587,7 +1587,7 @@ fn profiles(
     }
     let now = crate::monitor::system::machine();
     let machine = Machine {
-        driver: crate::monitor::system::gpu_driver(&now.devices),
+        driver: now.driver.unwrap_or_default(),
         devices: now
             .devices
             .iter()

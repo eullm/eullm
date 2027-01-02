@@ -1,7 +1,7 @@
 # Calibration: the engine learns the machine it runs on
 
-Status: approved 2 January 2027. Phases A, B and C written, to be measured
-on the RTX 5070 Ti; D next.
+Status: approved 2 January 2027. Phases A and B measured on the RTX 5070 Ti;
+C and D written.
 
 The goal: install EuLLM, download a model, and get the best configuration
 found for that hardware, without knowing a single technical parameter. Flags
@@ -79,7 +79,7 @@ does not use it.
 | MTP head, fixed drafts | measured | measured (MI250X) | code | code | code |
 | `--mtp auto`, MTP head | measured | code | code | off: needs a GPU | code |
 | DFlash2 drafts | measured | code | code | code (run on x86) | code |
-| Drafts chosen by sureness | measured: +5.8% | code | code | code (run on x86) | code |
+| Drafts chosen by sureness | measured: +5.6% with `--mtp auto` | code | code | code (run on x86) | code |
 | Graph of each length kept | measured | code | code | code (run on x86) | code |
 | Commands captured and replayed | measured | off: VRAM grew 1.3-2.5 GiB an hour, no gain | code | not needed | missing |
 | Expert cache | measured | measured (MI250X) | off | not needed | not needed |
@@ -104,7 +104,13 @@ against three drafts always, the machine's real times on the left:
 | flatter times | +10.3% | +10.1% | +10.0% | +9.5% |
 | steeper times | +9.1% | +9.3% | +7.3% | +9.0% |
 
-These are simulations; the measure is the GPU's.
+These are simulations. **Measured on the RTX 5070 Ti** with phases A to C in
+the engine and nothing learned before, `--mtp auto` against three drafts
+always, 20 questions: +5.6% ±1.1, 19 of 20 faster (prose +4.5%, code +6.7%,
+maths +5.7%, edit +5.6%), for 64 MiB more of VRAM. The steps taken without
+drafts, to know whether drafting pays, were 64 of 5,346 and cost 0.4%; they
+wrote 98 tokens/s against 189 with drafts. Not measured yet: the first answer
+of a second start, which goes on from the profile.
 
 ## Phases
 
@@ -119,4 +125,17 @@ These are simulations; the measure is the GPU's.
 | G | Several GPUs of different makes: whether each pays, PCIe included, measured and not assumed | RTX 5070 Ti and RX 6700 XT |
 | H | Metal | testers' Macs |
 
-D comes before the new platforms because they are all measured with it.
+D comes before the new platforms because they are all measured with it:
+
+```bash
+python3 bench/draft_compare.py EULLM MODEL.gguf --draft DRAFT.gguf --try 0 draft:3 draft:auto --out DIR
+python3 bench/draft_compare.py --show DIR/result.json OTHER/result.json
+```
+
+RAM, VRAM, power and temperature come from the engine's own Monitor, so there
+is nothing to install: NVIDIA's library, the `amdgpu` driver's files on Linux,
+and llama.cpp's device list (VRAM only) for the rest. VRAM is the card's, other
+programs included, with what was in use at the start beside it. `result.json`
+holds the runs and what it takes to do them again: hardware, driver, build,
+model, flags and questions; no host name, no folders, no answers. On a slow
+machine, `--runs 2 --tokens 200`, the same for everything it is compared with.

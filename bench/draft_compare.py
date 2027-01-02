@@ -19,9 +19,16 @@ Prints the medians: tokens/s with the lowest and the highest run, tokens per
 step, the time of a step, the tokens one drafts, and, where the model reads
 its experts through a cache in VRAM, the distinct experts a step reads, the
 share of them the cache held and the MiB copied from RAM. A draft pays when
-the tokens of a step grow more than its time. Then the VRAM each server held
-at the end, on an NVIDIA card. Every run is in --out as JSON,
-with the servers' logs; --steps adds every step of every answer, steps.csv.
+the tokens of a step grow more than its time. Then what each server took, from
+the engine's own Monitor, so the same on every platform: the most RAM, and of
+each GPU the most VRAM with what was in use at the start, the power and the
+temperature, where its driver says them.
+
+Everything is in --out, in one file to send, result.json: the runs, the
+memory, and what it takes to do the same again (hardware, driver, build, model,
+flags, questions). No host name, no folders, no text of the answers. --show
+FILE... prints such files side by side, one machine after the other. The
+servers' logs are beside it; --steps adds every step of every answer, steps.csv.
 --shuffle N asks the questions in another order, the same for every entry (N
 picks it): what one answer leaves behind changes how the next one goes.
 
@@ -36,6 +43,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import random
 import statistics
 import subprocess
@@ -181,6 +189,125 @@ def vram(pid):
     return None
 
 
+def took(base, started_ms):
+    """What the server took since it started, from its Monitor: the most RAM,
+    and for each GPU what its driver says, every program included."""
+    samples = call(f"{base}/api/monitor?since={started_ms}", timeout=30)["system"]
+    cards = {}
+    for sample in samples:
+        for at, gpu in enumerate(sample["gpus"]):
+            cards.setdefault(at, []).append((gpu, sample["active"] > 0))
+    gpus = []
+    for seen in cards.values():
+
+        def every(key, writing=False, seen=seen):
+            return [g[key] for g, busy in seen if g[key] is not None and (busy or not writing)]
+
+        used, watts, degrees = every("vram_used"), every("power_w", True), every("temp_c")
+        gpu = {"name": seen[0][0]["name"], "source": seen[0][0]["source"]}
+        if used:
+            gpu["vram_start_mib"] = used[0] >> 20
+            gpu["vram_most_mib"] = max(used) >> 20
+        if watts:
+            gpu["power_w"] = round(statistics.mean(watts), 1)
+        if degrees:
+            gpu["temp_most_c"] = max(degrees)
+        gpus.append(gpu)
+    ram = max((sample["process_ram"] for sample in samples), default=0)
+    return {"ram_most_mib": ram >> 20, "gpus": gpus}
+
+
+def took_lines(entry, memory):
+    """What `took` and nvidia-smi found, in words."""
+    yield f"{entry:10} {memory['ram_most_mib']} MiB of RAM at most"
+    for gpu in memory["gpus"]:
+        words = []
+        if "vram_most_mib" in gpu:
+            words.append(
+                f"{gpu['vram_most_mib']} MiB of VRAM at most, {gpu['vram_start_mib']} at the start"
+            )
+        if "power_w" in gpu:
+            words.append(f"{gpu['power_w']:.0f} W while writing")
+        if "temp_most_c" in gpu:
+            words.append(f"{gpu['temp_most_c']:.0f} C at most")
+        if words:
+            yield f"{entry:10} {gpu['name']}: {', '.join(words)}"
+    if memory.get("nvidia_smi"):
+        yield f"{entry:10} {memory['nvidia_smi']}"
+
+
+def weights(path):
+    """What tells a model file from another without reading it whole."""
+    path = Path(path)
+    parts = [path]
+    if "-00001-of-" in path.name:
+        head, tail = path.name.split("-00001-of-")
+        parts = sorted(path.parent.glob(f"{head}-*-of-{tail}"))
+    with open(path, "rb") as file:
+        start = hashlib.sha256(file.read(1 << 20)).hexdigest()
+    return {
+        "file": path.name,
+        "files": len(parts),
+        "bytes": sum(part.stat().st_size for part in parts),
+        "sha256_of_first_mib": start,
+    }
+
+
+def setting(words):
+    """Flags as given, without the folders of the files among them."""
+    return [word.replace("\\", "/").rsplit("/", 1)[-1] for word in words]
+
+
+def conditions(base, a, more):
+    """What it takes to do the same again."""
+    about = call(base + "/api/about", timeout=30)
+    machine = {k: v for k, v in about["machine"].items() if k not in ("host", "started_ms")}
+    kept = ("version", "commit", "backend", "llama_cpp", "release_asset", "cpu_features")
+    return {
+        "engine": {key: about.get(key) for key in kept},
+        "machine": machine,
+        "model": weights(a.model),
+        "draft": weights(a.draft) if a.draft else None,
+        "flags": setting(more),
+        # Only those that change how fast it goes: others may be secrets.
+        "environment": {
+            key: setting([value])[0]
+            for key, value in sorted(os.environ.items())
+            if key.startswith(("LLAMA_", "GGML_", "OMP_", "CUDA_VISIBLE", "HIP_VISIBLE"))
+            or key in ("EULLM_DRAFT_BY_SURE", "ROCR_VISIBLE_DEVICES")
+        },
+        "entries": a.entries,
+        "runs": a.runs,
+        "tokens": a.tokens,
+        "shuffle": a.shuffle,
+        "learned": a.learned,
+        "questions": hashlib.sha256(json.dumps(QUESTIONS).encode("utf-8")).hexdigest()[:16],
+        "python": platform.python_version(),
+        "date": time.strftime("%Y-%m-%d", time.gmtime()),
+    }
+
+
+def show(paths):
+    """The results of several machines, one after the other."""
+    asked = set()
+    for path in paths:
+        result = json.loads(Path(path).read_text(encoding="utf-8"))
+        how = result["conditions"]
+        machine, engine = how["machine"], how["engine"]
+        gpus = [d["description"] for d in machine["devices"] if d["kind"] != "cpu"]
+        asked.add((how["model"]["sha256_of_first_mib"], how["questions"], how["tokens"]))
+        print(f"\n=== {', '.join(gpus) or machine['cpu']} ({how['date']})")
+        print(f"{machine['cpu']}, {machine['cores']} threads, {machine['ram_total'] >> 30} GiB")
+        print(f"{machine['os']}, driver {machine.get('driver') or '-'}")
+        print(f"eullm {engine['version']} ({engine['backend']}) [{engine['commit']}]")
+        print(f"{how['model']['file']} {' '.join(how['flags'])}")
+        report(result["runs"], how["entries"])
+        for entry, memory in result["memory"].items():
+            print(*took_lines(entry, memory), sep="\n")
+    if len(asked) > 1:
+        print("\nNOT the same test: the model, the questions or the tokens differ")
+
+
 COLUMNS = {
     "tok_step": ("tok/step", 9, 2),
     "ms_step": ("ms/step", 8, 1),
@@ -296,6 +423,8 @@ def main():
         at = args.index("--")
         args, more = args[:at], args[at + 1 :]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    if "--show" in args[:1]:
+        return show(args[1:])
     parser.add_argument("binary")
     parser.add_argument("model")
     parser.add_argument("--draft", help="the draft model of the draft:N entries")
@@ -324,6 +453,7 @@ def main():
         steps = open(a.out / "steps.csv", "w", encoding="utf-8")
         print(f"entry,kind,run,{STEP}", file=steps)
     held = {}
+    how = None
     results = {entry: {kind: [] for kind in QUESTIONS} for entry in a.entries}
     todo = [(run, kind) for run in range(a.runs) for kind in QUESTIONS]
     if a.shuffle is not None:
@@ -336,6 +466,7 @@ def main():
             extra["EULLM_PROFILE_DIR"] = str(a.out / f"learned-{name}") if a.learned else "off"
             log = a.out / f"serve-{name}.log"
             command = [a.binary, "serve", "--default-model", a.model, "--port", str(a.port)]
+            started_ms = int(time.time() * 1000)
             with open(log, "w", encoding="utf-8") as out:
                 server = subprocess.Popen(
                     command + flags + more,
@@ -346,6 +477,7 @@ def main():
                 )
             try:
                 wait_ready(base, server, log)
+                how = how or conditions(base, a, more)
                 measure(base, "Conta da 1 a 50.", 100)
                 for at, (run, kind) in enumerate(todo):
                     if at % len(QUESTIONS) == 0:
@@ -366,11 +498,12 @@ def main():
                     results[entry][kind].append(measured)
                     last = at % len(QUESTIONS) == len(QUESTIONS) - 1
                     print(f"{kind} {measured['tok_s']:.1f}  ", end="\n" if last else "", flush=True)
-                held[entry] = vram(server.pid)
+                held[entry] = {**took(base, started_ms), "nvidia_smi": vram(server.pid)}
             finally:
                 server.terminate()
                 server.wait()
-            (a.out / "runs.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+            result = {"conditions": how, "memory": held, "runs": results}
+            (a.out / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     except KeyboardInterrupt:
         print("\nstopped: the medians of the runs done so far")
     if steps:
@@ -380,14 +513,15 @@ def main():
     same_answers(results, a.entries)
     if steps:
         changes(a.out / "steps.csv", a.entries)
-    for entry, text in held.items():
-        if text:
-            print(f"{entry:10} {text}")
+    for entry, memory in held.items():
+        print(*took_lines(entry, memory), sep="\n")
         # What the kept graphs take, as the engine logs it.
         log = a.out / f"serve-{entry.replace(':', '-')}.log"
         for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
             if "kept the graph" in line:
                 print(f"{entry:10} {line[line.index('kept the graph'):]}")
+    if held:
+        print(f"to send: {a.out / 'result.json'}")
 
 
 if __name__ == "__main__":
