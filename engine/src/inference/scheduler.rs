@@ -30,6 +30,7 @@ use llama_cpp_2::speculative::{MtpDrafter, MtpSpeculativeParams};
 use llama_cpp_2::token::LlamaToken;
 use tokio::sync::mpsc;
 
+use super::costs::Start;
 use super::draft_pace::DraftPace;
 use super::draft_sure::{AUTO_LENGTHS, DraftSure, GRAPHS};
 use super::output::{PieceOutcome, process_piece};
@@ -1426,7 +1427,18 @@ fn mtp_context<'m>(
 /// The choice of the drafts of each step by how sure the draft is of them:
 /// with `--mtp auto` and a DFlash2 draft model on CUDA, where it was measured,
 /// or as `EULLM_DRAFT_BY_SURE` says.
-fn by_sure(head: &LlamaModel, config: &InferenceConfig, n_max: u32) -> Option<DraftSure> {
+fn by_sure(
+    head: &LlamaModel,
+    config: &InferenceConfig,
+    n_max: u32,
+    start: &Start,
+) -> Option<DraftSure> {
+    // With the measured number to give way to, steps without drafts are timed
+    // too, to know whether drafts pay.
+    let parse = |lengths: &str| {
+        let by_sure = DraftSure::parse(lengths, n_max as usize, start)?;
+        Some(if config.mtp_auto { by_sure.with_fallback(start) } else { by_sure })
+    };
     let asked = crate::settings::var("EULLM_DRAFT_BY_SURE");
     if asked.as_deref().is_some_and(|v| v == "off" || v == "0") || !is_dflash(head) {
         return None;
@@ -1436,7 +1448,7 @@ fn by_sure(head: &LlamaModel, config: &InferenceConfig, n_max: u32) -> Option<Dr
             && config.gpu_layers != 0
             && crate::fit::on_cuda_alone(config.first_gpu_only);
         return measured
-            .then(|| DraftSure::parse(AUTO_LENGTHS, n_max as usize))
+            .then(|| parse(AUTO_LENGTHS))
             .flatten()
             .inspect(|_| {
                 tracing::info!(
@@ -1444,7 +1456,7 @@ fn by_sure(head: &LlamaModel, config: &InferenceConfig, n_max: u32) -> Option<Dr
                 );
             });
     };
-    let by_sure = DraftSure::parse(&lengths, n_max as usize);
+    let by_sure = parse(&lengths);
     match &by_sure {
         Some(_) => tracing::info!("MTP: {lengths} drafts a step, by how sure the draft is"),
         None => tracing::warn!(
@@ -1485,7 +1497,15 @@ fn start_mtp<'m>(
     // it is dropped first, and the target context outlives the state.
     let drafter = unsafe { MtpDrafter::new(target, &draft_ctx, draft) }
         .map_err(|e| format!("llama.cpp could not start its MTP drafter: {e}"))?;
-    let by_sure = by_sure(head, config, n_max);
+    let family = crate::fit::backend_family(config.gpu_layers, config.first_gpu_only);
+    let start = family.start();
+    if config.mtp_auto {
+        tracing::info!(
+            "MTP auto: steps are expected to take what they do on {family:?}{} until timed here",
+            if start.cautious { ", which was never measured: carefully," } else { "" }
+        );
+    }
+    let by_sure = by_sure(head, config, n_max, &start);
     if by_sure.is_some() {
         draft_ctx.set_keep_graphs(GRAPHS);
     }
@@ -1494,7 +1514,7 @@ fn start_mtp<'m>(
         draft_ctx,
         batch: LlamaBatch::new(n_max as usize + 1, 1),
         n_max: n_max as usize,
-        pace: config.mtp_auto.then(|| DraftPace::new(n_max)),
+        pace: config.mtp_auto.then(|| DraftPace::new(n_max, &start)),
         by_sure,
         counts: crate::settings::var("EULLM_MOE_CACHE_COUNTS").is_some_and(|v| v != "0"),
     })
@@ -2084,7 +2104,7 @@ fn mtp_step(
         }
     }
     // The choice of the draft length sets the experts copied apart too.
-    let counted = (mtp.counts || (mtp.pace.is_some() && !chosen_by_sure))
+    let counted = (mtp.counts || mtp.pace.is_some() || chosen_by_sure)
         .then(|| ctx.moe_cache_counts())
         .flatten();
     if let Err(e) = ctx.decode(&mut mtp.batch) {
@@ -2211,7 +2231,11 @@ fn mtp_step(
         && let Some(by_sure) = mtp.by_sure.as_mut()
     {
         by_sure.record(&sure, drafts.len(), kept);
-        let dear = by_sure.timed(drafts.len(), started.elapsed().as_secs_f64());
+        let dear = by_sure.timed(
+            drafts.len(),
+            started.elapsed().as_secs_f64(),
+            read.2 as f64,
+        );
         // Without `--mtp auto` there is nothing to give way to.
         if !has_pace {
             by_sure.keep_on();

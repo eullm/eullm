@@ -44,6 +44,8 @@
 //! way, takes hundreds of steps to tell 5% apart: the tokens of a step vary
 //! from one to all of them.
 
+use super::costs::{self, CopyCost, Start};
+
 /// The most drafts `--mtp auto` asks an MTP head for, which makes one pass
 /// per draft. On the GPUs measured a third draft pays on some models and
 /// texts (Q8_0, code) and a fourth on none (`docs/engine-guide.md`).
@@ -63,9 +65,6 @@ const PRIOR_WEIGHT: f64 = 12.0;
 /// How many observations the share of all the drafts is worth in the share of
 /// one place.
 const POOL_WEIGHT: f64 = 30.0;
-/// How much longer a step takes with 0, 1, 2, ... drafts, until measured; a
-/// draft more than these adds the last difference again.
-const COST_PRIOR: [f64; 3] = [1.0, 1.45, 1.65];
 /// Steps timed with the length probed, and with the one in use on each side.
 const PROBE_STEPS: usize = 16;
 /// Steps after a change that are slower for it, and not timed with the others.
@@ -76,6 +75,8 @@ const CHANGE_STEPS: u32 = 2;
 const DOUBT_FIRST: f64 = 0.3;
 const DOUBT_MORE: f64 = 0.1;
 const DOUBT_EACH: f64 = 0.06;
+/// How many times more where no machine of the kind was measured.
+const DOUBT_CAUTIOUS: f64 = 1.5;
 /// What a length's time may drift from one probe to the next.
 const DRIFT: f64 = 0.02;
 /// The least a probe may be wrong by, and how many times more than its steps
@@ -85,10 +86,6 @@ const IN_BURSTS: f64 = 2.0;
 /// A length is known, and can be taken, once its time against the one in use
 /// is less doubtful than this.
 const KNOWN: f64 = 0.10;
-/// Seconds a byte copied from RAM adds to a step, until measured (a PCIe 4.0
-/// x16 card's), and the weight of that, as the square of some bytes.
-const COPY_PRIOR: f64 = 1.0 / 27.0e9;
-const COPY_TRUST: f64 = 4.0e15;
 /// How the experts copied grow with the drafts: as if by these more tokens.
 /// Measured with 2 to 5 drafts, on four kinds of text.
 const COPY_BASE: f64 = 3.0;
@@ -139,11 +136,8 @@ pub struct DraftPace {
     /// computes, and the bytes of experts it waits for.
     work: Option<f64>,
     copied: f64,
-    /// What a byte copied adds to a step, from how the two move together
-    /// between a step and the next: the sums of their products and squares.
-    together: f64,
-    alone: f64,
-    last: Option<(f64, f64)>,
+    /// What a byte copied adds to a step.
+    copies: CopyCost,
     /// Prompts until a length is timed again, and the wait after that.
     until_review: u32,
     review: u32,
@@ -175,29 +169,34 @@ pub struct DraftPace {
 
 impl DraftPace {
     /// Up to `max` drafts, starting from two, or from three where five are
-    /// within reach: a block drafted in one pass.
-    pub fn new(max: u32) -> Self {
+    /// within reach: a block drafted in one pass. `start` is what the kind of
+    /// backend is known to take; where it was never measured, from one.
+    pub fn new(max: u32, start: &Start) -> Self {
         let max = max as usize;
-        let start = if max > AUTO_MAX_DRAFTS as usize { 3 } else { 2 };
-        let cost = |n: usize| {
-            let last = COST_PRIOR.len() - 1;
-            let more = n.saturating_sub(last) as f64;
-            (COST_PRIOR[n.min(last)] + more * (COST_PRIOR[last] - COST_PRIOR[last - 1])).ln()
+        let block = max > AUTO_MAX_DRAFTS as usize;
+        let (table, now) = if block {
+            (start.block, 3)
+        } else {
+            (start.head, 2)
+        };
+        let now = if start.cautious { 1 } else { now };
+        let wide = if start.cautious {
+            DOUBT_CAUTIOUS * DOUBT_CAUTIOUS
+        } else {
+            1.0
         };
         Self {
             kept: vec![(0.0, 0.0); max],
-            cost: (0..=max).map(cost).collect(),
+            cost: (0..=max).map(|n| costs::at(table, n).ln()).collect(),
             doubt: (0..=max)
-                .map(|n| (0..=max).map(|m| assumed_doubt(n, m)).collect())
+                .map(|n| (0..=max).map(|m| wide * assumed_doubt(n, m)).collect())
                 .collect(),
             work: None,
             copied: 0.0,
-            together: COPY_PRIOR * COPY_TRUST,
-            alone: COPY_TRUST,
-            last: None,
+            copies: CopyCost::new(start.copy_secs),
             until_review: REVIEW_FIRST,
             review: REVIEW_FIRST,
-            now: max.min(start),
+            now: max.min(now),
             phase: Phase::Steady,
             unsettled: CHANGE_STEPS,
             changed: false,
@@ -289,10 +288,10 @@ impl DraftPace {
         if asked != self.drafts() || !secs.is_finite() || secs <= 0.0 {
             return false;
         }
-        let work = (secs - copied * self.copy_secs()).max(0.1 * secs);
+        let work = (secs - copied * self.copies.secs()).max(0.1 * secs);
         if self.unsettled > 0 {
             self.unsettled -= 1;
-            self.last = None;
+            self.copies.apart();
             if self.changed {
                 // Against the time expected of this length.
                 let length = self.drafts();
@@ -306,11 +305,7 @@ impl DraftPace {
             }
             return false;
         }
-        if let Some((secs_before, copied_before)) = self.last.replace((secs, copied)) {
-            let more = copied - copied_before;
-            self.together = 0.999 * self.together + more * (secs - secs_before);
-            self.alone = 0.999 * self.alone + more * more;
-        }
+        self.copies.record(secs, copied);
         match self.phase {
             Phase::Steady => {
                 self.copied +=
@@ -371,16 +366,12 @@ impl DraftPace {
     /// text's and the moment's.
     fn step(&self, n: usize) -> Option<f64> {
         let work = self.work? * (self.cost.get(n)? - self.cost[self.now]).exp();
-        Some(work + self.copied * self.more_copied(n) * self.copy_secs())
+        Some(work + self.copied * self.more_copied(n) * self.copies.secs())
     }
 
     /// How many times more a step with `n` drafts copies than the one in use.
     fn more_copied(&self, n: usize) -> f64 {
         (n as f64 + COPY_BASE) / (self.now as f64 + COPY_BASE)
-    }
-
-    fn copy_secs(&self) -> f64 {
-        (self.together / self.alone).max(0.0)
     }
 
     /// What was chosen and why, for the log: the tokens per second expected
@@ -599,6 +590,11 @@ fn scatter(steps: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inference::costs::Family;
+
+    fn new_pace(max: u32) -> DraftPace {
+        DraftPace::new(max, &Family::Cuda.start())
+    }
 
     /// The most drafts a `World` knows the cost of.
     const MOST: usize = 5;
@@ -711,7 +707,7 @@ mod tests {
             [9.1e-3, 12.5e-3, 14.0e-3, 19.0e-3, 23.0e-3, 27.0e-3],
             [0.8, 0.75, 0.7, 0.7, 0.7],
         );
-        let mut pace = DraftPace::new(3);
+        let mut pace = new_pace(3);
         assert_eq!(pace.drafts(), 2);
         let used = world.write(&mut pace, 3000, STEADY);
         assert!(used[2] > 2700, "{used:?}");
@@ -725,7 +721,7 @@ mod tests {
             [9.0e-3, 11.0e-3, 13.0e-3, 14.5e-3, 18.5e-3, 22.5e-3],
             [0.95, 0.93, 0.92, 0.92, 0.92],
         );
-        let mut pace = DraftPace::new(3);
+        let mut pace = new_pace(3);
         world.write(&mut pace, 600, STEADY);
         assert_eq!(pace.drafts(), 3);
         world.kept = [0.55, 0.25, 0.2, 0.2, 0.2];
@@ -746,7 +742,7 @@ mod tests {
             let secs = [7.5e-3, 10.6e-3, 12.9e-3, 15.0e-3, 19.0e-3, 23.0e-3];
             let mut world = World::new(secs, [0.95, 0.93, 0.92, 0.4, 0.4]);
             world.seed = seed;
-            let mut pace = DraftPace::new(3);
+            let mut pace = new_pace(3);
             let slow = |step: u32| if step < 150 { 1.5 } else { 1.0 };
             world.write(&mut pace, 500, slow);
             assert_eq!(pace.now, 3, "code, seed {seed}");
@@ -769,7 +765,7 @@ mod tests {
             [7.5e-3, 10.6e-3, 12.9e-3, 15.0e-3, 19.0e-3, 23.0e-3],
             [0.7, 0.6, 0.5, 0.5, 0.5],
         );
-        let mut pace = DraftPace::new(3);
+        let mut pace = new_pace(3);
         for _ in 0..200 {
             pace.at_prompt();
             world.write(&mut pace, 20, STEADY);
@@ -790,7 +786,7 @@ mod tests {
                 [0.63, 0.56, 0.45, 0.45, 0.45],
             );
             world.seed = seed;
-            let mut pace = DraftPace::new(3);
+            let mut pace = new_pace(3);
             for _ in 0..4 {
                 pace.at_prompt();
                 world.write(&mut pace, 900, |step| 1.0 + (-f64::from(step) / 60.0).exp());
@@ -808,7 +804,7 @@ mod tests {
             [50e-3, 85e-3, 118e-3, 150e-3, 154.0e-3, 158.0e-3],
             [0.5, 0.45, 0.4, 0.4, 0.4],
         );
-        let mut pace = DraftPace::new(3);
+        let mut pace = new_pace(3);
         world.write(&mut pace, 200, STEADY);
         assert!(!pace.head_reads());
         assert_eq!(pace.drafts(), 0);
@@ -834,7 +830,7 @@ mod tests {
                 [0.8, 0.7, 0.65, 0.65, 0.65],
             );
             world.seed = seed;
-            let mut pace = DraftPace::new(3);
+            let mut pace = new_pace(3);
             let warming = |step: u32| 1.0 + 3.0 * (-f64::from(step) / 25.0).exp();
             world.write(&mut pace, 300, warming);
             assert!(pace.head_reads(), "seed {seed}");
@@ -854,7 +850,7 @@ mod tests {
             [9.1e-3, 12.5e-3, 14.0e-3, 19.0e-3, 23.0e-3, 27.0e-3],
             [0.85, 0.8, 0.7, 0.7, 0.7],
         );
-        let mut pace = DraftPace::new(3);
+        let mut pace = new_pace(3);
         world.write(&mut pace, 60, STEADY);
         let before = pace.drafts();
         assert_eq!(before, 2);
@@ -869,7 +865,7 @@ mod tests {
             [9.0e-3, 9.1e-3, 9.2e-3, 9.3e-3, 13.3e-3, 17.3e-3],
             [0.9, 0.9, 0.9, 0.9, 0.9],
         );
-        let mut pace = DraftPace::new(1);
+        let mut pace = new_pace(1);
         let used = world.write(&mut pace, 500, STEADY);
         assert_eq!((used[2], used[3]), (0, 0));
         assert!(used[1] > 440, "{used:?}");
@@ -890,7 +886,7 @@ mod tests {
         ];
         let (mut gain, mut changes) = (0.0, 0);
         for seed in 0..50 {
-            let mut pace = DraftPace::new(5);
+            let mut pace = new_pace(5);
             let mut world = World::new([7.5e-3; 6], [0.5; 5]);
             world.change = [5e-3, 8e-3];
             world.seed = seed;
@@ -919,7 +915,7 @@ mod tests {
     #[test]
     fn copies_of_experts_are_not_taken_for_the_time_of_a_length() {
         for seed in 0..100 {
-            let mut pace = DraftPace::new(5);
+            let mut pace = new_pace(5);
             let mut world = World::new(
                 [7.4e-3, 11.0e-3, 12.0e-3, 13.2e-3, 15.0e-3, 16.5e-3],
                 [0.72; 5],
@@ -949,7 +945,7 @@ mod tests {
     #[test]
     fn no_length_is_ruled_out_for_good() {
         for seed in 0..100 {
-            let mut pace = DraftPace::new(5);
+            let mut pace = new_pace(5);
             let mut world = World::new(
                 [7.4e-3, 11.0e-3, 12.4e-3, 13.2e-3, 15.6e-3, 18.0e-3],
                 [0.78; 5],

@@ -1,6 +1,7 @@
 # Calibration: the engine learns the machine it runs on
 
-Status: approved 2 January 2027. Phase A written; B and C next.
+Status: approved 2 January 2027. Phases A and B written, to be measured on the
+RTX 5070 Ti; C next.
 
 The goal: install EuLLM, download a model, and get the best configuration
 found for that hardware, without knowing a single technical parameter. Flags
@@ -85,6 +86,17 @@ without and 6.32 with n-gram drafts. The calibration must be able to answer
 choice gains 9.5% on three drafts always with the right times, 9.0% with
 slightly steeper ones, 5.7% with nearly flat ones and 5.0% with much steeper
 ones.
+
+With the table of phase B the start hardly matters. Replayed in the same way,
+against three drafts always, the machine's real times on the left:
+
+| Machine | Times of the 5070 Ti, never corrected (A) | B from CUDA's start | B from the cautious start | B from the CPU's start |
+|---|---|---|---|---|
+| RTX 5070 Ti | +9.9% | +9.7% | +9.8% | +9.5% |
+| flatter times | +10.3% | +10.1% | +10.0% | +9.5% |
+| steeper times | +9.1% | +9.3% | +7.3% | +9.0% |
+
+These are simulations; the measure is the GPU's.
 
 ## Phases
 

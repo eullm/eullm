@@ -16,6 +16,7 @@
 //! (`<arch>.block_count`, …) with a small, bounds-checked binary parser, and
 //! the on-disk file size is used as a proxy for total weight bytes.
 
+use crate::inference::costs::Family;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
@@ -2922,6 +2923,22 @@ pub const FIRST_GPU_ALONE_LINE: &str = "MoE model with an expert cache: loading 
      alone, the expert cache there; a GPU of another backend beside it computes a MoE layer more \
      slowly than the cache saves (a dense model uses every GPU)";
 
+/// The kind of backend the model computes on, for what its steps are expected
+/// to take until they are timed: none of the known ones where GPUs of
+/// different kinds share it.
+pub(crate) fn backend_family(gpu_layers: i32, first_gpu_only: bool) -> Family {
+    backend_family_of(&gpu_names(), gpu_layers, first_gpu_only)
+}
+
+fn backend_family_of(gpus: &[String], gpu_layers: i32, first_gpu_only: bool) -> Family {
+    let Some(first) = gpus.first().filter(|_| gpu_layers != 0) else {
+        return Family::Cpu;
+    };
+    let family = Family::of(Some(first));
+    let same = |gpu: &String| Family::of(Some(gpu)) == family;
+    if first_gpu_only || gpus.iter().all(same) { family } else { Family::Unknown }
+}
+
 /// Whether every layer on a GPU computes on ggml's CUDA backend proper, which
 /// captures its graphs and replays them: where choosing the drafts of every
 /// step (`inference::draft_sure`) was measured. ROCm builds leave the capture
@@ -4087,6 +4104,13 @@ mod tests {
     #[test]
     fn the_expert_cache_runs_where_the_first_gpu_is_of_the_cuda_backend() {
         let gpus = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let family = |names: &[&str], layers, first| backend_family_of(&gpus(names), layers, first);
+        assert_eq!(family(&["CUDA0", "CUDA1"], -1, false), Family::Cuda);
+        assert_eq!(family(&["CUDA0", "Vulkan1"], -1, true), Family::Cuda);
+        assert_eq!(family(&["CUDA0", "Vulkan1"], -1, false), Family::Unknown);
+        assert_eq!(family(&["Vulkan0"], 20, false), Family::Vulkan);
+        assert_eq!(family(&["CUDA0"], 0, false), Family::Cpu);
+        assert_eq!(family(&[], -1, false), Family::Cpu);
         assert!(on_cuda_alone_of(&gpus(&["CUDA0"]), false));
         assert!(on_cuda_alone_of(&gpus(&["CUDA0", "CUDA1"]), false));
         assert!(on_cuda_alone_of(&gpus(&["CUDA0", "Vulkan1"]), true));

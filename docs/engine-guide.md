@@ -1088,7 +1088,11 @@ number above by itself: for good where changing length turns out to cost more
 than a third of a step or the draft model does not say how sure it is, and for
 the rest of an answer that keeps few drafts. On other GPUs, and where a card of
 another make holds part of the model, the number is measured as above: the
-choice at every step was not measured there yet. `EULLM_DRAFT_BY_SURE=2,5`
+choice at every step was not measured there yet. What a step takes is
+not assumed from that card: each kind of backend starts from values of its
+own, careful ones where none was measured, and what the steps take on your
+machine replaces them within an answer or two. Some answers start with sixteen
+steps without drafts, to know whether drafting pays at all. `EULLM_DRAFT_BY_SURE=2,5`
 asks for it anywhere, `off` never uses it.
 
 The head comes from, in this order:
